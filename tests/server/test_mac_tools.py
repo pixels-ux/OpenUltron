@@ -331,6 +331,30 @@ def test_desktop_type_refuses_when_the_check_fails(desktop):
     assert mac_desktop.run("desktop_type", {"text": "hello"}, "") == "no access"
 
 
+def test_dialog_probe_ignores_web_page_buttons(desktop):
+    # A shop page may show Cancel and Save; that is not a save panel.
+    stdout = "AXWindow|AXStandardWindow|My shop|Cancel|Save|__WEBCONTENT__|Email"
+    desktop.setattr(mac_desktop, "_osa", lambda *a, **k: done(stdout=stdout))
+    assert mac_desktop._dialog_probe("Safari") == (False, None)
+
+
+def test_dialog_probe_uses_a_web_page_title_named_save(desktop):
+    stdout = "AXWindow|AXStandardWindow|Save|Cancel|Save|__WEBCONTENT__"
+    desktop.setattr(mac_desktop, "_osa", lambda *a, **k: done(stdout=stdout))
+    assert mac_desktop._dialog_probe("Safari") == (True, None)
+
+
+def test_desktop_type_puts_the_caret_in_a_text_area(desktop):
+    desktop.setattr(mac_desktop, "_dialog_probe", lambda _app: (False, None))
+    desktop.setattr(mac_desktop, "_focused_role", lambda _app: "AXWindow")
+    desktop.setattr(mac_desktop, "_focused_subrole", lambda _app: None)
+    desktop.setattr(mac_desktop, "_focus_text_area", lambda _app: True)
+    desktop.setattr(mac_desktop, "_type", lambda _text: None)
+    desktop.setattr(mac_desktop, "_focused_value", lambda _app: "hello")
+    out = mac_desktop.run("desktop_type", {"text": "hello"}, "")
+    assert out == "Typed into Safari."
+
+
 def test_desktop_type_refuses_an_open_dialog(desktop):
     desktop.setattr(mac_desktop, "_dialog_probe", lambda _app: (True, None))
     out = mac_desktop.run("desktop_type", {"text": "hello"}, "")

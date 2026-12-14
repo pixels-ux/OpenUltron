@@ -247,7 +247,7 @@ using terms from application "System Events"
     + """
   on walk(el, depth)
     set out to {}
-    if depth > 4 then return out
+    if depth > 6 then return out
     try
       set kids to UI elements of el
     on error
@@ -258,6 +258,7 @@ using terms from application "System Events"
       try
         set r to role of c
         set n to my labelOf(c)
+        if r is "AXWebArea" then set end of out to "__WEBCONTENT__"
         if n is not "" then
           if r is "AXButton" or r is "AXLink" or r is "AXMenuItem" or r is "AXCheckBox" or r is "AXRadioButton" or r is "AXTextField" or r is "AXTextArea" or r is "AXPopUpButton" or r is "AXTabGroup" or r is "AXRow" then
             set end of out to n
@@ -327,7 +328,7 @@ def _names(app: str, limit: int = 200) -> tuple[list[str], str | None]:
     seen: list[str] = []
     for name in (r.stdout or "").split(","):
         name = name.strip()
-        if name and name not in seen:
+        if name and not name.startswith("__") and name not in seen:
             seen.append(name)
     return seen[:limit], None
 
@@ -406,6 +407,10 @@ def _dialog_probe(app: str) -> tuple[bool, str | None]:
     labels = {x.strip().lower() for x in (parts[3] if len(parts) > 3 else "").split("|")}
     if role in _DIALOG_ROLES or subrole in _DIALOG_ROLES:
         return True, None
+    # A web page can have its own Cancel and Save buttons, so never judge the
+    # buttons of web content: only the panel title counts there.
+    if "__webcontent__" in labels:
+        return title in _PANEL_TITLES and bool(labels & _CANCEL_BUTTONS), None
     if labels & _CANCEL_BUTTONS and labels & _PANEL_BUTTONS:
         return True, None
     return title in _PANEL_TITLES and bool(labels & _CANCEL_BUTTONS), None
@@ -419,6 +424,67 @@ def _focused_value(app: str) -> str | None:
     )
     value = (r.stdout or "").strip()
     return None if value in ("", "missing value") else value
+
+
+_TEXT_ROLES = {"AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"}
+
+_FOCUS_TEXT = """
+using terms from application "System Events"
+  on findText(el, depth)
+    if depth > 6 then return missing value
+    try
+      set kids to UI elements of el
+    on error
+      return missing value
+    end try
+    repeat with i from 1 to count of kids
+      set c to item i of kids
+      try
+        if role of c is "AXTextArea" then return c
+      end try
+      set hit to my findText(c, depth + 1)
+      if hit is not missing value then return hit
+    end repeat
+    return missing value
+  end findText
+end using terms from
+"""
+
+
+def _focused_role(app: str) -> str | None:
+    r = _osa(
+        'tell application "System Events" to tell application process "%s" '
+        'to get role of (value of attribute "AXFocusedUIElement")' % _safe(app)
+    )
+    return (r.stdout or "").strip() or None
+
+
+def _focus_text_area(app: str) -> bool:
+    """Put the caret in the app's first text area with no mouse click."""
+    script = (
+        _FOCUS_TEXT
+        + 'tell application "System Events"\n  tell application process "%s"\n'
+        % _safe(app)
+        + "    try\n"
+        "      set t to my findText(window 1, 0)\n"
+        "    on error\n"
+        '      return "missing"\n'
+        "    end try\n"
+        "    if t is missing value then return \"missing\"\n"
+        "    try\n"
+        "      set focused of t to true\n"
+        "    on error\n"
+        '      return "missing"\n'
+        "    end try\n"
+        "  end tell\n"
+        "end tell\n"
+        'return "focused"'
+    )
+    try:
+        r = _osa(script)
+    except subprocess.TimeoutExpired:
+        return False
+    return r.returncode == 0 and (r.stdout or "").strip() == "focused"
 
 
 def _focused_subrole(app: str) -> str | None:
@@ -564,7 +630,11 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
                 (n for n in elements if n.lower() == field.lower()), None
             ) or next((n for n in elements if field.lower() in n.lower()), None)
             if match is None:
-                return f"I couldn't find a field called {field} in {app}."
+                return (
+                    f"I couldn't find a field called {field} in {app}. If it is on "
+                    "a web page, click it first and ask me to type without the "
+                    "field name."
+                )
             clicked = _click_element(app, match)
             if not clicked.startswith("Clicked"):
                 return clicked
@@ -579,6 +649,10 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
                     f"The front window of {app} is an open or save dialog, so I "
                     "didn't type. Close the dialog, or tell me which field to use."
                 )
+        if not field and _focused_role(app) not in _TEXT_ROLES:
+            # No field has the caret (Notes shows a note but focuses the list),
+            # so put it in the window's text area before typing.
+            _focus_text_area(app)
         error = _type(text)
         if error:
             return error
