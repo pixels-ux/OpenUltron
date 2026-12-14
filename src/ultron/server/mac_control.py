@@ -411,9 +411,12 @@ def _run_shortcut(name: str) -> str:
     )
     if r.returncode == 0:
         return f"Ran the shortcut {name}."
-    if "could not find" in (r.stderr or "").lower():
+    detail = (r.stderr or "").strip()
+    low = detail.lower()
+    # The Shortcuts app says "Couldn't find shortcut" for an unknown name.
+    if "couldn't find" in low or "could not find" in low or "no such" in low:
         return f"No shortcut called {name} exists."
-    return f"The shortcut {name} didn't run: {(r.stderr or '').strip()[:200]}"
+    return f"The shortcut {name} didn't run" + (f": {detail.splitlines()[-1][:200]}" if detail else ".")
 
 
 # -- tools (called by the brain) ------------------------------------------------
