@@ -1131,7 +1131,7 @@ class UltronApp:
                         "mic": self.s.get("mic", ""),
                         "mics": list_mics(),
                         "autostart": autostart_on(),
-                        "start_label": START_LABEL,
+                        "start_label": "Start at login" if _MAC else "Start with Windows",
                         "pos": self.s.get("widget_pos"),
                     }
                 )

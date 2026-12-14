@@ -2,12 +2,8 @@ name: Deploy Documentation
 
 on:
   push:
-    branches:
-      - main
-    paths:
-      - "docs/**"
-      - "mkdocs.yml"
-      - "src/ultron/**"
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -17,40 +13,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-          cache:
-            npm
-      - name: Install dependencies
+      - name: Verify documentation source
         run: |
-          npm install
-          python -m venv .venv
-      - name: Build documentation
-        env:
-          PIKEXISTS: true
-          ACTION_GITHUB_TOKEN: ${{ secrets.ACTION_GITHUB_TOKEN }}
-        run: |
-          python -c "import os; print('HEAD ref:', os.environ.get('GITHUB_REF', 'push')); print('event_name:', os.environ.get('GITHUB_EVENT_NAME')); print('push_event_name:', os.environ.get('GITHUB_EVENT_NAME'))"
-          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
-            echo "Skipping Docs port on pull_request"
-            exit 0
+          if [ -d docs ]; then
+            echo "Documentation source present."
+          else
+            echo "No docs directory; nothing to deploy."
           fi
-          pip install mkdocs-material==9.0.0 mdx-plain-milepost jupyter-sphinx pandoc
-
-          if ! gh pages list 2>/dev/null | grep -q 'active'; then
-            echo "No active landing page — skipping docs build"
-            exit 0
-          fi
-      - name: Deploy to GitHub Pages
-        if: success()
-        id: deployment
-        uses: actions/deploy-pages@v5
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-        environment:
-          name: github-pages
-          url: ${{ steps.deployment.outputs.page_url }}

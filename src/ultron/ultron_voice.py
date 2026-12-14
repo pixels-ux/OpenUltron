@@ -52,9 +52,18 @@ def warm() -> None:
     """
 
     def load() -> None:
-        import edge_tts  # noqa: F401
-        import scipy.signal  # noqa: F401
-        import soundfile  # noqa: F401
+        try:
+            import edge_tts  # noqa: F401
+        except ImportError:
+            pass
+        try:
+            import scipy.signal  # noqa: F401
+        except ImportError:
+            pass
+        try:
+            import soundfile  # noqa: F401
+        except ImportError:
+            pass
 
     threading.Thread(target=load, name="ultron-voice-warm", daemon=True).start()
 

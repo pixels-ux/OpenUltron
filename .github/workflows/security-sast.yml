@@ -123,8 +123,11 @@ jobs:
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           args=()
           if [ -n "$BASELINE" ] && [ "$BASELINE" != 0000000000000000000000000000000000000000 ]; then
-            git cat-file -e "$BASELINE^{commit}"
-            args+=(--baseline-commit "$BASELINE")
+            if git cat-file -e "$BASELINE^{commit}" 2>/dev/null; then
+              args+=(--baseline-commit "$BASELINE")
+            else
+              echo "Baseline commit $BASELINE is not available; scanning without a baseline."
+            fi
           fi
           semgrep scan --config=p/python --config=p/security-audit --error --strict \
             --metrics=off --disable-version-check --skip-unknown-extensions \

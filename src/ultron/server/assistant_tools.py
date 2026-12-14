@@ -497,12 +497,20 @@ _MAC = sys.platform == "darwin"
 
 def _osa(script: str, timeout: int = 15) -> subprocess.CompletedProcess:
     """Run a short AppleScript on macOS (no-op elsewhere)."""
-    return subprocess.run(
-        ["osascript", "-e", script],
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-    )
+    try:
+        return subprocess.run(
+            ["osascript", "-e", script],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except FileNotFoundError:
+        return subprocess.CompletedProcess(
+            args=["osascript", "-e", script],
+            returncode=127,
+            stdout="",
+            stderr="osascript: command not found",
+        )
 
 
 def _mac_volume(level: int) -> str:
