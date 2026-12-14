@@ -80,6 +80,25 @@ def _is_mic(name: str):
     return lambda _item: _state().get("mic", "") == name
 
 
+def _menu_items():
+    """The menu as (title, command, payload). Shared with the AppKit orb menu."""
+    state = _state()
+    items = [
+        ("Open Ultron", "open", {}),
+        ("Floating widget", "toggle_widget", {}),
+        ('Listening ("Ultron")', "toggle", {"key": "listening"}),
+        ("Private voice (offline, robotic)", "toggle", {"key": "private_voice"}),
+    ]
+    for name in state.get("mics", []):
+        items.append((f"Microphone: {name}", "mic", {"name": name}))
+    items += [
+        (state.get("start_label", "Start at login"), "autostart", {}),
+        ("-", "", {}),
+        ("Quit Ultron", "quit", {}),
+    ]
+    return items
+
+
 def _menu():
     mics = [
         Item(
@@ -133,6 +152,19 @@ def _follow(icon: pystray.Icon) -> None:
 
 def main() -> None:
     state = _state()
+    try:
+        # The orb needs the shared NSApplication, so create it before the
+        # window and before pystray starts the loop.
+        from AppKit import NSApplication
+
+        NSApplication.sharedApplication()
+        from ultron.ultron_orb import start as start_orb
+
+        start_orb()
+    except Exception:  # the tray still works without the orb
+        import traceback
+
+        traceback.print_exc()
     name = state.get("state") or "starting"
     icon = pystray.Icon(
         "ultron",

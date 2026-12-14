@@ -127,11 +127,11 @@ Each tool says what is missing, for example:
 
 ### The desktop orb
 
-The same floating orb as on Windows now runs on macOS. It needs Tk and the
-desktop extra:
+The same floating orb as on Windows runs on macOS. It is drawn with AppKit, so
+it is truly see-through: only the orb and the ULTRON label show, with no box
+behind them. Only the desktop extra is needed:
 
 ```bash
-brew install python-tk@3.13
 uv sync --extra desktop --group desktop-native --extra ultron-desktop
 .venv/bin/python -m ultron.ultron_desktop --open
 ```
@@ -150,12 +150,11 @@ click (or Control-click) opens the same menu as the Windows tray:
 - Start at login (a `~/Library/LaunchAgents/com.ultron.desktop.plist` file)
 - Quit Ultron
 
-The menu-bar icon matches the Windows tray icon: the same items, the same
-colour per state, and the same tooltip. macOS cannot run Tk and the tray in one
-process (they fight over the application event loop and Tk crashes), so the
-tray runs as a small child process and the two exchange two files in
-`~/.openjarvis`: `tray_state.json` and `tray_cmd.json`. Clicking an item there
-changes the running app, and the app updates the icon.
+The menu-bar icon and the orb run in one small child process (`ultron_tray.py`,
+which also draws the AppKit orb), and the assistant itself runs in the desktop
+process. They exchange two files in `~/.openjarvis`: `tray_state.json` and
+`tray_cmd.json`. Clicking a menu item changes the running app, and the app
+updates the icon and the orb.
 
 Private voice uses the built-in macOS `say` voice, so private replies never
 leave the Mac.

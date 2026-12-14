@@ -1132,6 +1132,7 @@ class UltronApp:
                         "mics": list_mics(),
                         "autostart": autostart_on(),
                         "start_label": START_LABEL,
+                        "pos": self.s.get("widget_pos"),
                     }
                 )
             )
@@ -1166,6 +1167,9 @@ class UltronApp:
                     self.toggle_widget()
                 elif cmd == "toggle":
                     self.toggle(str(data.get("key", "")))
+                elif cmd == "move":
+                    self.s["widget_pos"] = list(data.get("pos") or [])
+                    save_settings(self.s)
                 elif cmd == "mic":
                     self.s["mic"] = str(data.get("name", ""))
                     save_settings(self.s)
@@ -1297,7 +1301,10 @@ class UltronApp:
                 target=self._boot, daemon=True, name="ultron-boot"
             ).start()
             try:
-                Widget(self).run()
+                while not self.done:  # the tray process owns the AppKit loop
+                    time.sleep(0.5)
+            except KeyboardInterrupt:
+                pass
             finally:
                 if self.tray is not None:
                     self.tray.terminate()
