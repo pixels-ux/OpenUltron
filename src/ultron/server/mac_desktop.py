@@ -543,8 +543,38 @@ def _press(combo: str) -> None:
         raise RuntimeError(_failure(r, f"press {combo}"))
 
 
+# Characters osascript keystroke delivers correctly. Quotes, backslashes and
+# anything outside plain ASCII arrive mangled ("hi" -> 'hi', café -> cafa), so
+# those go through the clipboard instead.
+_TYPEABLE = re.compile(r"^[\x20-\x7e\n]*$")
+
+
+def _paste(text: str) -> str | None:
+    """Paste text through the clipboard so every character arrives exactly."""
+    old = subprocess.run(["pbpaste"], capture_output=True, text=True, timeout=5)
+    keep = (old.stdout or "") if old.returncode == 0 else ""
+    try:
+        r = subprocess.run(["pbcopy"], input=text.encode("utf-8"), timeout=5)
+        if r.returncode != 0:
+            return "macOS didn't let me put the text on the clipboard."
+        press = _osa(
+            'tell application "System Events" to keystroke "v" using command down'
+        )
+        if press.returncode != 0:
+            return _failure(press, "paste the text")
+        time.sleep(0.3)
+        return None
+    finally:
+        # Put the user's text clipboard back. An empty one is left alone, so an
+        # image the user copied is not thrown away.
+        if keep:
+            subprocess.run(["pbcopy"], input=keep.encode("utf-8"), timeout=5)
+
+
 def _type(text: str) -> str | None:
     """Type text line by line; AppleScript keystroke has no newline character."""
+    if not _TYPEABLE.match(text) or '"' in text or "\\" in text:
+        return _paste(text)
     for number, line in enumerate(text.split("\n")):
         if number:
             r = _osa('tell application "System Events" to key code 36')

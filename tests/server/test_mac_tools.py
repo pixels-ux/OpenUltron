@@ -479,6 +479,40 @@ def test_browser_key_refuses_an_unknown_key(monkeypatch):
     assert _FakePage.keys == []
 
 
+def test_type_pastes_quotes_and_unicode_exactly(desktop):
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append((cmd, kwargs.get("input")))
+        if cmd[0] == "pbpaste":
+            return done(stdout="old clip")
+        return done()
+
+    desktop.setattr(mac_desktop.subprocess, "run", fake_run)
+    desktop.setattr(mac_desktop, "_osa", lambda *a, **k: done())
+    desktop.setattr(mac_desktop.time, "sleep", lambda _s: None)
+    assert mac_desktop._type('say "hi" 🙂') is None
+    assert (["pbcopy"], 'say "hi" 🙂'.encode()) in calls
+    assert calls[-1] == (["pbcopy"], b"old clip")  # clipboard put back
+
+
+def test_type_keeps_plain_text_on_the_keyboard(desktop):
+    cmd_calls = []
+
+    def fake_run(cmd, **kwargs):
+        cmd_calls.append(cmd)
+        return done()
+
+    typed = []
+    desktop.setattr(mac_desktop.subprocess, "run", fake_run)
+    desktop.setattr(
+        mac_desktop, "_osa", lambda script, **_k: typed.append(script) or done()
+    )
+    assert mac_desktop._type("plain text") is None
+    assert cmd_calls == []
+    assert any("keystroke" in s for s in typed)
+
+
 def test_browser_open_rejects_a_bad_host(monkeypatch):
     out = browser_control.run("browser_open", {"url": "not a url"}, "open it")
     assert "isn't a web address" in out
