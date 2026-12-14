@@ -42,6 +42,9 @@ ROOT = Path(__file__).resolve().parents[2]
 HOME_DIR = get_config_dir()
 KEYS = HOME_DIR / "cloud-keys.env"
 SETTINGS = HOME_DIR / "desktop.json"
+_MAC = sys.platform == "darwin"
+START_LABEL = "Start at login" if _MAC else "Start with Windows"
+LAUNCH_AGENT = Path.home() / "Library" / "LaunchAgents" / "com.ultron.desktop.plist"
 API = "http://127.0.0.1:8000"
 HUD_PORT = 5173  # ensure_services moves API/HUD to free ports if other apps hold these
 HUD = "http://localhost:5173/ultron"  # vite binds IPv6 localhost; 127.0.0.1 gives a network error
@@ -165,12 +168,27 @@ def _api_port() -> int:
     return _pick_port(8000, _is_ultron, "ULTRON_API_PORT")
 
 
+def _venv_cmd(name: str) -> Path:
+    """Path of a command in the project's virtualenv, per platform."""
+    if _MAC:
+        return ROOT / ".venv" / "bin" / name
+    return ROOT / ".venv" / "Scripts" / f"{name}.exe"
+
+
+def _omniroute_cmd() -> str:
+    if _MAC:
+        import shutil
+
+        return shutil.which("omniroute") or "omniroute"
+    return str(Path(os.environ.get("APPDATA", "")) / "npm" / "omniroute.cmd")
+
+
 def ensure_services() -> None:
     """Start OmniRoute and the Ultron server (hidden) unless already running."""
     global API, HUD, HUD_PORT
     out = open(HOME_DIR / "desktop-services.log", "ab")  # noqa: SIM115 -- lives as long as the children
     if not _port_open(20128):
-        omni = Path(os.environ.get("APPDATA", "")) / "npm" / "omniroute.cmd"
+        omni = _omniroute_cmd()
         log.info("Starting OmniRoute")
         _CHILDREN.append(
             subprocess.Popen(
@@ -197,7 +215,7 @@ def ensure_services() -> None:
         _CHILDREN.append(
             subprocess.Popen(
                 [
-                    str(ROOT / ".venv" / "Scripts" / "ultron.exe"),
+                    str(_venv_cmd("ultron")),
                     "gui",
                     "--no-browser",
                     "--api-port",
@@ -231,7 +249,32 @@ def stop_services() -> None:
             pass
 
 
+def _mac_autostart(on: bool) -> None:
+    if not on:
+        LAUNCH_AGENT.unlink(missing_ok=True)
+        return
+    python = ROOT / ".venv" / "bin" / "python"
+    LAUNCH_AGENT.parent.mkdir(parents=True, exist_ok=True)
+    LAUNCH_AGENT.write_text(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
+        '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
+        '<plist version="1.0"><dict>\n'
+        "  <key>Label</key><string>com.ultron.desktop</string>\n"
+        "  <key>ProgramArguments</key><array>\n"
+        f"    <string>{python}</string>\n"
+        "    <string>-m</string><string>ultron.ultron_desktop</string>\n"
+        "  </array>\n"
+        f"  <key>WorkingDirectory</key><string>{ROOT}</string>\n"
+        "  <key>RunAtLoad</key><true/>\n"
+        "</dict></plist>\n"
+    )
+
+
 def set_autostart(on: bool) -> None:
+    if _MAC:
+        _mac_autostart(on)
+        return
     import winreg
 
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
@@ -248,6 +291,8 @@ def set_autostart(on: bool) -> None:
 
 
 def autostart_on() -> bool:
+    if _MAC:
+        return LAUNCH_AGENT.exists()
     import winreg
 
     try:
@@ -288,6 +333,9 @@ class Mouth:
 
         self.gen += 1
         sd.stop()
+        sayer = getattr(self, "_say", None)
+        if sayer is not None and sayer.poll() is None:
+            sayer.terminate()
         if self._sapi is not None:
             try:
                 self._sapi.Speak("", 3)  # SVSFlagsAsync | SVSFPurgeBeforeSpeak
@@ -304,6 +352,12 @@ class Mouth:
         return ultron_voice.synth(text, self.s.get("voice") or None)
 
     def _local(self, text: str, gen: int) -> None:
+        if _MAC:
+            # The built-in macOS voice, so private replies never leave the Mac.
+            self._say = subprocess.Popen(["say", text])  # noqa: S603, S607
+            while gen == self.gen and self._say.poll() is None:
+                time.sleep(0.05)
+            return
         import comtypes.client
 
         if self._sapi is None:
@@ -329,10 +383,12 @@ class Mouth:
             self.ready.put((gen, text, audio))
 
     def _loop(self) -> None:
-        import comtypes
         import sounddevice as sd
 
-        comtypes.CoInitialize()
+        if not _MAC:
+            import comtypes
+
+            comtypes.CoInitialize()
         while True:
             gen, text, audio = self.ready.get()
             if gen != self.gen:
@@ -424,14 +480,26 @@ class Brain:
 # -- ears ------------------------------------------------------------------------------------
 
 
+# MME is the Windows default. macOS uses Core Audio, Linux ALSA/PulseAudio.
+_HOST_PREFS = ("Core Audio", "MME", "ALSA", "PulseAudio", "WASAPI", "DirectSound")
+
+
+def _input_hostapi(sd) -> int | None:
+    names = [h["name"] for h in sd.query_hostapis()]
+    for want in _HOST_PREFS:
+        if want in names:
+            return names.index(want)
+    return None
+
+
 def pick_mic(wanted: str) -> int | None:
     import sounddevice as sd
 
-    mme = next(i for i, h in enumerate(sd.query_hostapis()) if h["name"] == "MME")
+    host = _input_hostapi(sd)
     mics = [
         (i, d["name"])
         for i, d in enumerate(sd.query_devices())
-        if d["max_input_channels"] > 0 and d["hostapi"] == mme
+        if d["max_input_channels"] > 0 and (host is None or d["hostapi"] == host)
     ]
     if wanted:
         hit = next((i for i, n in mics if wanted.lower() in n.lower()), None)
@@ -450,12 +518,12 @@ def pick_mic(wanted: str) -> int | None:
 def list_mics() -> list[str]:
     import sounddevice as sd
 
-    mme = next(i for i, h in enumerate(sd.query_hostapis()) if h["name"] == "MME")
+    host = _input_hostapi(sd)
     return [
         d["name"]
         for d in sd.query_devices()
         if d["max_input_channels"] > 0
-        and d["hostapi"] == mme
+        and (host is None or d["hostapi"] == host)
         and not _VIRTUAL.search(d["name"])
     ]
 
@@ -814,30 +882,49 @@ class Widget:
         import tkinter as tk
 
         self.app = app
-        self.SIZE = round(
-            96 * ctypes.windll.user32.GetDpiForSystem() / 96
-        )  # same look at any display scale
+        if _MAC:
+            self.SIZE = 96
+        else:
+            self.SIZE = round(
+                96 * ctypes.windll.user32.GetDpiForSystem() / 96
+            )  # same look at any display scale
         self.root = tk.Tk()
         self.root.withdraw()
         self.win = tk.Toplevel(self.root)
         self.win.overrideredirect(True)
-        self.win.attributes(
-            "-topmost", True, "-transparentcolor", self.KEY, "-alpha", 0.4
-        )
-        self.win.configure(bg=self.KEY)
+        if _MAC:
+            # macOS has no colour-key transparency; this makes the window's
+            # background see-through and keeps the orb and label.
+            self.win.configure(bg="systemTransparent")
+            self.win.attributes("-topmost", True, "-alpha", 0.4)
+            try:
+                self.win.attributes("-transparent", True)
+            except tk.TclError:
+                pass
+            bg = "systemTransparent"
+        else:
+            self.win.attributes(
+                "-topmost", True, "-transparentcolor", self.KEY, "-alpha", 0.4
+            )
+            self.win.configure(bg=self.KEY)
+            bg = self.KEY
         self.LABEL_H = round(self.SIZE * 0.3)
         self.canvas = tk.Canvas(
             self.win,
             width=self.SIZE,
             height=self.SIZE + self.LABEL_H,
-            bg=self.KEY,
+            bg=bg,
             highlightthickness=0,
             bd=0,
         )
         self.canvas.pack()
         self.img = self.canvas.create_image(0, 0, anchor="nw")
         # "ULTRON" under the orb — shadow first for legibility on any wallpaper.
-        font = ("Segoe UI", max(10, round(self.SIZE * 0.16)), "bold")
+        font = (
+            "Helvetica Neue" if _MAC else "Segoe UI",
+            max(10, round(self.SIZE * 0.16)),
+            "bold",
+        )
         ty = self.SIZE + self.LABEL_H // 2
         self.canvas.create_text(
             self.SIZE // 2 + 1, ty + 1, text="ULTRON", fill="#1a0202", font=font
@@ -847,13 +934,19 @@ class Widget:
         )
         sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
         x, y = app.s.get("widget_pos") or (sw - self.SIZE - 24, sh - self.SIZE - 90)
-        # keep it on screen, counting every monitor (the virtual desktop)
-        m = ctypes.windll.user32.GetSystemMetrics
-        vx, vy, vw, vh = m(76), m(77), m(78), m(79)
-        x, y = (
-            min(max(vx, x), vx + vw - self.SIZE),
-            min(max(vy, y), vy + vh - self.SIZE),
-        )
+        if _MAC:
+            x, y = (
+                min(max(0, x), sw - self.SIZE),
+                min(max(0, y), sh - self.SIZE - self.LABEL_H),
+            )
+        else:
+            # keep it on screen, counting every monitor (the virtual desktop)
+            m = ctypes.windll.user32.GetSystemMetrics
+            vx, vy, vw, vh = m(76), m(77), m(78), m(79)
+            x, y = (
+                min(max(vx, x), vx + vw - self.SIZE),
+                min(max(vy, y), vy + vh - self.SIZE),
+            )
         self.win.geometry(f"{self.SIZE}x{self.SIZE + self.LABEL_H}+{x}+{y}")
         self.frames: dict[str, list] = {}
         self.tick, self.press, self.shown = 0, None, None
@@ -882,11 +975,30 @@ class Widget:
         self.menu = tk.Menu(self.win, tearoff=0)
         self.menu.add_command(label="Open Ultron", command=open_hud)
         self.menu.add_command(label="Hide this widget", command=app.toggle_widget)
+        if _MAC:
+            # No menu-bar icon on macOS, so the orb's menu holds the tray items.
+            self.menu.add_command(
+                label='Listening ("Ultron")', command=lambda: app.toggle("listening")
+            )
+            self.menu.add_command(
+                label="Private voice (offline)",
+                command=lambda: app.toggle("private_voice"),
+            )
+            self.menu.add_command(
+                label=START_LABEL, command=lambda: set_autostart(not autostart_on())
+            )
+            self.menu.add_separator()
+            self.menu.add_command(label="Quit Ultron", command=app.quit)
         for ev, fn in (
             ("<ButtonPress-1>", self._down),
             ("<B1-Motion>", self._drag),
             ("<ButtonRelease-1>", self._up),
             ("<Button-3>", lambda e: self.menu.tk_popup(e.x_root, e.y_root)),
+            ("<Button-2>", lambda e: self.menu.tk_popup(e.x_root, e.y_root)),
+            (
+                "<Control-Button-1>",
+                lambda e: self.menu.tk_popup(e.x_root, e.y_root),
+            ),
         ):
             self.canvas.bind(ev, fn)
         self._frame()
@@ -1014,12 +1126,16 @@ class UltronApp:
 
     def _toggle(self, key: str):
         def fn(_icon, _item):
-            self.s[key] = not self.s[key]
-            save_settings(self.s)
-            if key == "listening" and not self.s[key]:
-                self.mouth.stop()
+            self.toggle(key)
 
         return fn
+
+    def toggle(self, key: str) -> None:
+        """Flip a setting and act on it (used by both the tray and the orb menu)."""
+        self.s[key] = not self.s[key]
+        save_settings(self.s)
+        if key == "listening" and not self.s[key]:
+            self.mouth.stop()
 
     def _set_mic(self, name: str):
         def fn(_icon, _item):
@@ -1061,7 +1177,7 @@ class UltronApp:
             ),
             Item("Microphone", pystray.Menu(*mics)),
             Item(
-                "Start with Windows",
+                START_LABEL,
                 lambda *_: set_autostart(not autostart_on()),
                 checked=lambda _i: autostart_on(),
             ),
@@ -1073,11 +1189,12 @@ class UltronApp:
         self.s["widget"] = not self.s.get("widget", True)
         save_settings(self.s)
 
-    def quit(self, icon, _item) -> None:
+    def quit(self, icon=None, _item=None) -> None:
         self.mouth.stop()
         stop_services()
         self.done = True
-        icon.stop()
+        if icon is not None:
+            icon.stop()
 
     def _boot(self) -> None:
         self.set_state("starting")
@@ -1087,6 +1204,14 @@ class UltronApp:
         self.mouth.say("Ultron online.")
 
     def run(self) -> None:
+        if _MAC:
+            # pystray and Tk both need the main thread, so macOS runs the orb
+            # (with its menu) and keeps the same features in that menu.
+            threading.Thread(
+                target=self._boot, daemon=True, name="ultron-boot"
+            ).start()
+            Widget(self).run()
+            return
         import pystray
 
         self.icon = pystray.Icon(
@@ -1109,16 +1234,30 @@ def main() -> None:
     )
     logging.getLogger("httpx").setLevel(logging.WARNING)  # no line per 4-second poll
     # One copy only (a second one would answer every question twice).
-    ctypes.windll.kernel32.CreateMutexW(None, False, "Local\\UltronDesktop")
-    if ctypes.windll.kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
+    lock = None
+    if _MAC:
+        import fcntl
+
+        lock = open(HOME_DIR / "desktop.lock", "w")  # noqa: SIM115 -- held for life
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            already = True
+        else:
+            already = False
+    else:
+        ctypes.windll.kernel32.CreateMutexW(None, False, "Local\\UltronDesktop")
+        already = ctypes.windll.kernel32.GetLastError() == 183  # ERROR_ALREADY_EXISTS
+    if already:
         if "--open" in sys.argv:  # already running: the shortcut just opens the window
             open_hud()
             time.sleep(3)
         return
-    try:  # draw the orb at real pixels (sharp) instead of letting Windows stretch it
-        ctypes.windll.shcore.SetProcessDpiAwareness(2)
-    except Exception:
-        pass
+    if not _MAC:
+        try:  # draw the orb at real pixels (sharp) instead of letting Windows stretch it
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        except Exception:
+            pass
     load_env()
     if "--open" in sys.argv:
         open_hud()

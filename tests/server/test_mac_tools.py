@@ -513,6 +513,42 @@ def test_type_keeps_plain_text_on_the_keyboard(desktop):
     assert any("keystroke" in s for s in typed)
 
 
+def test_autostart_round_trip_on_mac(tmp_path, monkeypatch):
+    from ultron import ultron_desktop as desktop
+
+    plist = tmp_path / "com.ultron.desktop.plist"
+    monkeypatch.setattr(desktop, "_MAC", True)
+    monkeypatch.setattr(desktop, "LAUNCH_AGENT", plist)
+    assert desktop.autostart_on() is False
+    desktop.set_autostart(True)
+    assert desktop.autostart_on() is True
+    assert "com.ultron.desktop" in plist.read_text()
+    desktop.set_autostart(False)
+    assert desktop.autostart_on() is False
+
+
+def test_mic_host_prefers_core_audio():
+    from ultron import ultron_desktop as desktop
+
+    class FakeSD:
+        @staticmethod
+        def query_hostapis():
+            return [{"name": "ALSA"}, {"name": "Core Audio"}]
+
+    assert desktop._input_hostapi(FakeSD) == 1
+
+
+def test_mic_host_is_none_when_nothing_matches():
+    from ultron import ultron_desktop as desktop
+
+    class FakeSD:
+        @staticmethod
+        def query_hostapis():
+            return [{"name": "Something Else"}]
+
+    assert desktop._input_hostapi(FakeSD) is None
+
+
 def test_browser_open_rejects_a_bad_host(monkeypatch):
     out = browser_control.run("browser_open", {"url": "not a url"}, "open it")
     assert "isn't a web address" in out

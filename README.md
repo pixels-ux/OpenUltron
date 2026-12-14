@@ -75,7 +75,7 @@ Everything listens on `127.0.0.1` only. Nothing is reachable from your network.
 
 | | |
 |---|---|
-| OS | Windows 10/11 or macOS 13+ for the assistant and PC control. The floating orb is Windows-only for now. Linux runs the server, CLI and HUD. |
+| OS | Windows 10/11 or macOS 13+ for the assistant and PC control. The floating orb runs on both (macOS needs `brew install python-tk@3.13`). Linux runs the server, CLI and HUD. |
 | Python | 3.11 – 3.13 |
 | [uv](https://docs.astral.sh/uv/getting-started/installation/) | Python package manager |
 | [Node.js](https://nodejs.org) 22+ | HUD frontend + OmniRoute |

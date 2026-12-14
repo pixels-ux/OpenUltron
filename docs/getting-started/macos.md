@@ -125,10 +125,36 @@ Each tool says what is missing, for example:
   refused, instead of reporting an empty list.
 - `desktop_click` and `desktop_keys` name the missing Accessibility permission.
 
+### The desktop orb
+
+The same floating orb as on Windows now runs on macOS. It needs Tk and the
+desktop extra:
+
+```bash
+brew install python-tk@3.13
+uv sync --extra desktop --group desktop-native --extra ultron-desktop
+.venv/bin/python -m ultron.ultron_desktop --open
+```
+
+The orb sits on top of every window, dims while paused and brightens while it
+hears, thinks and speaks. Drag it to move it, click it to open the HUD. Right
+click (or Control-click) opens the same menu as the Windows tray:
+
+- Open Ultron
+- Hide this widget
+- Listening ("Ultron")
+- Private voice (offline)
+- Start at login (a `~/Library/LaunchAgents/com.ultron.desktop.plist` file)
+- Quit Ultron
+
+One difference: macOS has no menu-bar icon, so those items live in the orb's
+menu instead of a tray icon. Private voice uses the built-in macOS `say` voice,
+so private replies never leave the Mac.
+
 ### Not available on macOS yet
 
-- The floating desktop orb and the tray app are Windows-only. The HUD in the
-  browser (`uv run ultron gui`, then `http://localhost:5173/ultron`) works.
+- The menu-bar tray icon is Windows-only; use the orb menu instead. The HUD in
+  the browser (`uv run ultron gui`, then `http://localhost:5173/ultron`) works.
 - Exact brightness needs `brew install brightness`. Without it, Ultron steps the
   brightness keys, which is approximate. If a step fails, Ultron puts the screen
   back to full brightness so it is never left dark.

@@ -487,6 +487,30 @@ def _focus_text_area(app: str) -> bool:
     return r.returncode == 0 and (r.stdout or "").strip() == "focused"
 
 
+def _focus_element(app: str, name: str) -> bool:
+    """Put the caret in a named element. AXPress often leaves a web field unfocused."""
+    script = (
+        _FIND
+        + 'tell application "System Events"\n  tell application process "%s"\n'
+        % _safe(app)
+        + '    set t to my findEl(window 1, "%s", 0)\n' % _safe(name)
+        + '    if t is missing value then return "missing"\n'
+        "    try\n"
+        "      set focused of t to true\n"
+        "    on error\n"
+        '      return "missing"\n'
+        "    end try\n"
+        "  end tell\n"
+        "end tell\n"
+        'return "focused"'
+    )
+    try:
+        r = _osa(script)
+    except subprocess.TimeoutExpired:
+        return False
+    return r.returncode == 0 and (r.stdout or "").strip() == "focused"
+
+
 def _focused_subrole(app: str) -> str | None:
     r = _osa(
         'tell application "System Events" to tell application process "%s" '
@@ -668,6 +692,9 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             clicked = _click_element(app, match)
             if not clicked.startswith("Clicked"):
                 return clicked
+            if _focused_role(app) not in _TEXT_ROLES:
+                # Web fields often ignore AXPress; put the caret in by attribute.
+                _focus_element(app, match)
         if _focused_subrole(app) == "AXSecureTextField":
             return "That's a password field, so I won't type into it. Please type it yourself."
         if not field:
