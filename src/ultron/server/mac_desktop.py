@@ -341,17 +341,74 @@ def _focus(app: str) -> str | None:
     return None if r.returncode == 0 else _failure(r, f"focus {app}")
 
 
-_DIALOG_ROLES = ("AXDialog", "AXSheet", "AXSystemDialog")
+_DIALOG_ROLES = {"axdialog", "axsheet", "axsystemdialog"}
+# Text on the open/save panels' buttons and titles, so a panel that macOS
+# reports as a plain window (TextEdit's file picker does) is still caught.
+_PANEL_BUTTONS = {"open", "save", "save as", "save as…", "choose", "select"}
+_CANCEL_BUTTONS = {"cancel"}
+_PANEL_TITLES = {
+    "open",
+    "save",
+    "save as",
+    "open file",
+    "choose file",
+    "open a file",
+    "open a document",
+}
+
+_DIALOG_PROBE = (
+    _WALK
+    + """
+tell application "System Events"
+  tell application process "%s"
+    set titleText to ""
+    set roleText to ""
+    set subroleText to ""
+    set labels to {}
+    try
+      set titleText to name of window 1 as text
+    end try
+    if titleText is "missing value" then set titleText to ""
+    try
+      set roleText to role of window 1 as text
+    end try
+    try
+      set subroleText to subrole of window 1 as text
+    end try
+    try
+      set labels to my walk(window 1, 0)
+    end try
+    set AppleScript's text item delimiters to "|"
+    set flat to labels as text
+    set AppleScript's text item delimiters to ""
+    return roleText & "|" & subroleText & "|" & titleText & "|" & flat
+  end tell
+end tell
+"""
+)
 
 
-def _front_window_dialog(app: str) -> bool:
-    """Is the app's front window an open/save dialog rather than a document?"""
-    r = _osa(
-        'tell application "System Events" to tell application process "%s" '
-        'to get {role of window 1, subrole of window 1}' % _safe(app)
-    )
-    text = (r.stdout or "").lower()
-    return any(role.lower() in text for role in _DIALOG_ROLES)
+def _dialog_probe(app: str) -> tuple[bool, str | None]:
+    """Is the app's front window an open/save panel? (bool, error message)."""
+    try:
+        r = _osa(_DIALOG_PROBE % _safe(app), timeout=30)
+    except subprocess.TimeoutExpired:
+        return False, (
+            f"I couldn't check {app}'s window in time, so I didn't type. "
+            "Is a dialog open?"
+        )
+    if r.returncode != 0:
+        return False, _failure(r, f"check {app}'s window")
+    parts = (r.stdout or "").split("|", 3)
+    role = parts[0].strip().lower() if parts else ""
+    subrole = parts[1].strip().lower() if len(parts) > 1 else ""
+    title = parts[2].strip().lower() if len(parts) > 2 else ""
+    labels = {x.strip().lower() for x in (parts[3] if len(parts) > 3 else "").split("|")}
+    if role in _DIALOG_ROLES or subrole in _DIALOG_ROLES:
+        return True, None
+    if labels & _CANCEL_BUTTONS and labels & _PANEL_BUTTONS:
+        return True, None
+    return title in _PANEL_TITLES and bool(labels & _CANCEL_BUTTONS), None
 
 
 def _focused_value(app: str) -> str | None:
@@ -513,11 +570,15 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
                 return clicked
         if _focused_subrole(app) == "AXSecureTextField":
             return "That's a password field, so I won't type into it. Please type it yourself."
-        if not field and _front_window_dialog(app):
-            return (
-                f"The front window of {app} is an open or save dialog, so I didn't "
-                "type. Close the dialog, or tell me which field to use."
-            )
+        if not field:
+            dialog, error = _dialog_probe(app)
+            if error:
+                return error
+            if dialog:
+                return (
+                    f"The front window of {app} is an open or save dialog, so I "
+                    "didn't type. Close the dialog, or tell me which field to use."
+                )
         error = _type(text)
         if error:
             return error

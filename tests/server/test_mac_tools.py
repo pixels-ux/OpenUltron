@@ -291,8 +291,48 @@ def test_desktop_type_refuses_secure_field(desktop):
     assert "password field" in out
 
 
+def test_dialog_probe_sees_the_textedit_open_panel(desktop):
+    # TextEdit reports its picker as a plain window named "Open".
+    desktop.setattr(
+        mac_desktop,
+        "_osa",
+        lambda *a, **k: done(
+            stdout="AXWindow|AXStandardWindow|Open|Cancel|Open|Where:|New Document"
+        ),
+    )
+    assert mac_desktop._dialog_probe("TextEdit") == (True, None)
+
+
+def test_dialog_probe_sees_a_save_sheet(desktop):
+    desktop.setattr(
+        mac_desktop,
+        "_osa",
+        lambda *a, **k: done(stdout="AXSheet|AXSheet|Untitled|Save|Cancel"),
+    )
+    assert mac_desktop._dialog_probe("TextEdit") == (True, None)
+
+
+def test_dialog_probe_allows_a_normal_document(desktop):
+    stdout = "AXWindow|AXStandardWindow|Untitled|shell|close button"
+    desktop.setattr(mac_desktop, "_osa", lambda *a, **k: done(stdout=stdout))
+    assert mac_desktop._dialog_probe("TextEdit") == (False, None)
+
+
+def test_dialog_probe_reports_a_permission_error(desktop):
+    desktop.setattr(mac_desktop, "_osa", lambda *a, **k: DENIED)
+    dialog, error = mac_desktop._dialog_probe("TextEdit")
+    assert dialog is False
+    assert "didn't check TextEdit's window" in error
+
+
+def test_desktop_type_refuses_when_the_check_fails(desktop):
+    desktop.setattr(mac_desktop, "_dialog_probe", lambda _app: (False, "no access"))
+    desktop.setattr(mac_desktop, "_type", lambda _text: pytest.fail("typed anyway"))
+    assert mac_desktop.run("desktop_type", {"text": "hello"}, "") == "no access"
+
+
 def test_desktop_type_refuses_an_open_dialog(desktop):
-    desktop.setattr(mac_desktop, "_front_window_dialog", lambda _app: True)
+    desktop.setattr(mac_desktop, "_dialog_probe", lambda _app: (True, None))
     out = mac_desktop.run("desktop_type", {"text": "hello"}, "")
     assert "open or save dialog" in out
     assert "didn't type" in out
@@ -300,7 +340,7 @@ def test_desktop_type_refuses_an_open_dialog(desktop):
 
 def test_desktop_type_reports_text_that_did_not_land(desktop):
     desktop.setattr(mac_desktop, "_focused_subrole", lambda _app: "AXTextField")
-    desktop.setattr(mac_desktop, "_front_window_dialog", lambda _app: False)
+    desktop.setattr(mac_desktop, "_dialog_probe", lambda _app: (False, None))
     desktop.setattr(mac_desktop, "_type", lambda _text: None)
     desktop.setattr(mac_desktop, "_focused_value", lambda _app: "")
     out = mac_desktop.run("desktop_type", {"text": "hello"}, "")
@@ -309,7 +349,7 @@ def test_desktop_type_reports_text_that_did_not_land(desktop):
 
 def test_desktop_type_says_when_it_cannot_confirm(desktop):
     desktop.setattr(mac_desktop, "_focused_subrole", lambda _app: "AXTextField")
-    desktop.setattr(mac_desktop, "_front_window_dialog", lambda _app: False)
+    desktop.setattr(mac_desktop, "_dialog_probe", lambda _app: (False, None))
     desktop.setattr(mac_desktop, "_type", lambda _text: None)
     desktop.setattr(mac_desktop, "_focused_value", lambda _app: None)
     out = mac_desktop.run("desktop_type", {"text": "hello"}, "")
@@ -318,7 +358,7 @@ def test_desktop_type_says_when_it_cannot_confirm(desktop):
 
 def test_desktop_type_accepts_text_that_landed(desktop):
     desktop.setattr(mac_desktop, "_focused_subrole", lambda _app: "AXTextField")
-    desktop.setattr(mac_desktop, "_front_window_dialog", lambda _app: False)
+    desktop.setattr(mac_desktop, "_dialog_probe", lambda _app: (False, None))
     desktop.setattr(mac_desktop, "_type", lambda _text: None)
     desktop.setattr(mac_desktop, "_focused_value", lambda _app: "hello world")
     out = mac_desktop.run("desktop_type", {"text": "hello"}, "")
@@ -351,7 +391,7 @@ def test_media_message_names_browsers(monkeypatch):
 
 def test_desktop_type_reports_success(desktop):
     desktop.setattr(mac_desktop, "_focused_subrole", lambda _app: "AXTextField")
-    desktop.setattr(mac_desktop, "_front_window_dialog", lambda _app: False)
+    desktop.setattr(mac_desktop, "_dialog_probe", lambda _app: (False, None))
     desktop.setattr(mac_desktop, "_type", lambda _text: None)
     desktop.setattr(mac_desktop, "_focused_value", lambda _app: "hello there")
     assert (
