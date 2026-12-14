@@ -341,6 +341,29 @@ def _focus(app: str) -> str | None:
     return None if r.returncode == 0 else _failure(r, f"focus {app}")
 
 
+_DIALOG_ROLES = ("AXDialog", "AXSheet", "AXSystemDialog")
+
+
+def _front_window_dialog(app: str) -> bool:
+    """Is the app's front window an open/save dialog rather than a document?"""
+    r = _osa(
+        'tell application "System Events" to tell application process "%s" '
+        'to get {role of window 1, subrole of window 1}' % _safe(app)
+    )
+    text = (r.stdout or "").lower()
+    return any(role.lower() in text for role in _DIALOG_ROLES)
+
+
+def _focused_value(app: str) -> str | None:
+    """Text now in the focused field, or None when macOS does not expose it."""
+    r = _osa(
+        'tell application "System Events" to tell application process "%s" '
+        'to get value of (value of attribute "AXFocusedUIElement")' % _safe(app)
+    )
+    value = (r.stdout or "").strip()
+    return None if value in ("", "missing value") else value
+
+
 def _focused_subrole(app: str) -> str | None:
     r = _osa(
         'tell application "System Events" to tell application process "%s" '
@@ -490,8 +513,28 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
                 return clicked
         if _focused_subrole(app) == "AXSecureTextField":
             return "That's a password field, so I won't type into it. Please type it yourself."
+        if not field and _front_window_dialog(app):
+            return (
+                f"The front window of {app} is an open or save dialog, so I didn't "
+                "type. Close the dialog, or tell me which field to use."
+            )
         error = _type(text)
-        return error or f"Typed into {field or app}."
+        if error:
+            return error
+        # Check that the text really landed, instead of trusting the keystroke.
+        value = _focused_value(app)
+        first_line = next((line for line in text.splitlines() if line.strip()), "")
+        if value is not None and first_line and first_line not in value:
+            return (
+                f"I typed, but the text did not appear in the focused field of "
+                f"{app}. Click the field first, or tell me its name."
+            )
+        if value is None:
+            return (
+                f"I sent the text to {app}, but macOS didn't show me the field's "
+                "text, so I can't confirm it landed. Check the screen."
+            )
+        return f"Typed into {field or app}."
 
     return f"Unknown desktop tool {name}"
 

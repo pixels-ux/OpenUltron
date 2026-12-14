@@ -291,6 +291,64 @@ def test_desktop_type_refuses_secure_field(desktop):
     assert "password field" in out
 
 
+def test_desktop_type_refuses_an_open_dialog(desktop):
+    desktop.setattr(mac_desktop, "_front_window_dialog", lambda _app: True)
+    out = mac_desktop.run("desktop_type", {"text": "hello"}, "")
+    assert "open or save dialog" in out
+    assert "didn't type" in out
+
+
+def test_desktop_type_reports_text_that_did_not_land(desktop):
+    desktop.setattr(mac_desktop, "_focused_subrole", lambda _app: "AXTextField")
+    desktop.setattr(mac_desktop, "_front_window_dialog", lambda _app: False)
+    desktop.setattr(mac_desktop, "_type", lambda _text: None)
+    desktop.setattr(mac_desktop, "_focused_value", lambda _app: "")
+    out = mac_desktop.run("desktop_type", {"text": "hello"}, "")
+    assert "did not appear" in out
+
+
+def test_desktop_type_says_when_it_cannot_confirm(desktop):
+    desktop.setattr(mac_desktop, "_focused_subrole", lambda _app: "AXTextField")
+    desktop.setattr(mac_desktop, "_front_window_dialog", lambda _app: False)
+    desktop.setattr(mac_desktop, "_type", lambda _text: None)
+    desktop.setattr(mac_desktop, "_focused_value", lambda _app: None)
+    out = mac_desktop.run("desktop_type", {"text": "hello"}, "")
+    assert "can't confirm" in out
+
+
+def test_desktop_type_accepts_text_that_landed(desktop):
+    desktop.setattr(mac_desktop, "_focused_subrole", lambda _app: "AXTextField")
+    desktop.setattr(mac_desktop, "_front_window_dialog", lambda _app: False)
+    desktop.setattr(mac_desktop, "_type", lambda _text: None)
+    desktop.setattr(mac_desktop, "_focused_value", lambda _app: "hello world")
+    out = mac_desktop.run("desktop_type", {"text": "hello"}, "")
+    assert out == "Typed into Safari."
+
+
+def test_media_uses_nowplaying_cli_when_installed(monkeypatch):
+    monkeypatch.setattr(
+        assistant_tools.shutil, "which", lambda name: "/opt/homebrew/bin/nowplaying-cli"
+    )
+    seen = {}
+
+    def fake_run(cmd, **_kwargs):
+        seen["cmd"] = cmd
+        return done()
+
+    monkeypatch.setattr(assistant_tools.subprocess, "run", fake_run)
+    out = assistant_tools._mac_media("play_pause")
+    assert out == "Done: play pause."
+    assert seen["cmd"][1] == "togglePlayPause"
+
+
+def test_media_message_names_browsers(monkeypatch):
+    monkeypatch.setattr(assistant_tools.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(assistant_tools, "_mac_running", lambda _app: False)
+    out = assistant_tools._mac_media("play_pause")
+    assert "browser" in out
+    assert "nowplaying-cli" in out
+
+
 def test_desktop_type_reports_success(desktop):
     desktop.setattr(mac_desktop, "_focused_subrole", lambda _app: "AXTextField")
     desktop.setattr(mac_desktop, "_type", lambda _text: None)

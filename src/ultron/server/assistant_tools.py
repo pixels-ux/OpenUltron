@@ -511,6 +511,13 @@ _MAC_COMMANDS = {
     "previous": "previous track",
     "stop": "stop",
 }
+# nowplaying-cli (brew) drives whatever macOS shows as "Now Playing", which
+# includes browsers such as Brave and Chrome. Scriptable players are the fallback.
+_MAC_NOWPLAYING = {
+    "play_pause": "togglePlayPause",
+    "next": "nextTrack",
+    "previous": "previousTrack",
+}
 
 
 def _mac_running(app: str) -> bool:
@@ -533,6 +540,18 @@ def _mac_media(action: str, level: int | None = None) -> str:
     command = _MAC_COMMANDS.get(action)
     if not command:
         return f"Unknown media action {action}."
+    cli = shutil.which("nowplaying-cli")
+    subcommand = _MAC_NOWPLAYING.get(action)
+    if cli and subcommand:
+        r = subprocess.run(
+            [cli, subcommand], capture_output=True, text=True, timeout=10
+        )
+        if r.returncode == 0:
+            return f"Done: {action.replace('_', ' ')}."
+        detail = (r.stderr or "").strip().splitlines()
+        return f"nowplaying-cli couldn't {action.replace('_', ' ')}" + (
+            f": {detail[-1][:160]}" if detail else "."
+        )
     for player in _MAC_PLAYERS:
         if not _mac_running(player):  # Music launches on first command, so check first
             continue
@@ -544,8 +563,10 @@ def _mac_media(action: str, level: int | None = None) -> str:
             f": {detail[-1][:160]}" if detail else "."
         )
     return (
-        "No music player is playing, so there was nothing to control. "
-        "Open Music, Spotify or VLC first."
+        "macOS lets me script Music, Spotify and VLC only. A browser or another app "
+        "that is playing audio can't be controlled this way. Pause it in that app, "
+        "or install nowplaying-cli (brew install nowplaying-cli) so I can control any "
+        "app, including Brave and Chrome."
     )
 
 
