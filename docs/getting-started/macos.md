@@ -71,7 +71,8 @@ Each tool says what is missing, for example:
 - The floating desktop orb and the tray app are Windows-only. The HUD in the
   browser (`uv run ultron gui`, then `http://localhost:5173/ultron`) works.
 - Exact brightness needs `brew install brightness`. Without it, Ultron steps the
-  brightness keys, which is approximate.
+  brightness keys, which is approximate. If a step fails, Ultron puts the screen
+  back to full brightness so it is never left dark.
 - Some apps do not give their buttons to macOS. Ultron then says it could not
   find the button, and you can still click it yourself.
 

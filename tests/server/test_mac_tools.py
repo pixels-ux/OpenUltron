@@ -300,5 +300,89 @@ def test_read_screen_reports_capture_error(monkeypatch):
     assert "couldn't take a screenshot" in out["final"]
 
 
+# -- brightness ----------------------------------------------------------------
+
+
+def test_brightness_prefers_the_exact_tool(monkeypatch):
+    monkeypatch.setattr(
+        assistant_tools, "_brightness_tool", lambda: "/opt/homebrew/bin/brightness"
+    )
+    seen = {}
+
+    def fake_run(cmd, **_kwargs):
+        seen["cmd"] = cmd
+        return done()
+
+    monkeypatch.setattr(assistant_tools.subprocess, "run", fake_run)
+    assert assistant_tools._mac_brightness(40) == "Brightness set to 40%."
+    assert seen["cmd"][:2] == ["/opt/homebrew/bin/brightness", "0.40"]
+
+
+def test_brightness_reports_tool_failure(monkeypatch):
+    monkeypatch.setattr(assistant_tools, "_brightness_tool", lambda: "/x/brightness")
+    monkeypatch.setattr(
+        assistant_tools.subprocess,
+        "run",
+        lambda *a, **k: done(returncode=1, stderr="no such display"),
+    )
+    out = assistant_tools._mac_brightness(40)
+    assert "doesn't allow brightness control" in out
+    assert "no such display" in out
+
+
+def test_brightness_steps_keys_when_tool_is_missing(monkeypatch):
+    monkeypatch.setattr(assistant_tools, "_brightness_tool", lambda: None)
+    seen = []
+    monkeypatch.setattr(
+        assistant_tools,
+        "_brightness_keys",
+        lambda times, key: seen.append((times, key)) is None or True,
+    )
+    out = assistant_tools._mac_brightness(50)
+    assert seen == [(16, 144), (8, 145)]
+    assert "about 50%" in out
+
+
+def test_brightness_failed_up_step_restores_full(monkeypatch):
+    monkeypatch.setattr(assistant_tools, "_brightness_tool", lambda: None)
+    monkeypatch.setattr(
+        assistant_tools,
+        "_brightness_keys",
+        lambda times, key: not (key == 145 and times > 0),
+    )
+    restored = []
+    monkeypatch.setattr(
+        assistant_tools,
+        "_mac_brightness_restore",
+        lambda: restored.append(True) is None or True,
+    )
+    out = assistant_tools._mac_brightness(50)
+    assert restored == [True]
+    assert "back to full brightness" in out
+
+
+def test_brightness_restore_failure_asks_user(monkeypatch):
+    monkeypatch.setattr(assistant_tools, "_brightness_tool", lambda: None)
+    monkeypatch.setattr(
+        assistant_tools, "_brightness_keys", lambda times, key: key == 144
+    )
+    monkeypatch.setattr(assistant_tools, "_mac_brightness_restore", lambda: False)
+    out = assistant_tools._mac_brightness(50)
+    assert "Press the brightness up key" in out
+
+
+def test_brightness_down_step_failure_leaves_screen_alone(monkeypatch):
+    monkeypatch.setattr(assistant_tools, "_brightness_tool", lambda: None)
+    calls = []
+    monkeypatch.setattr(
+        assistant_tools,
+        "_brightness_keys",
+        lambda times, key: calls.append(key) or False,
+    )
+    out = assistant_tools._mac_brightness(50)
+    assert calls == [144]
+    assert "Accessibility" in out
+
+
 def test_screen_permission_message_names_the_setting():
     assert "Privacy & Security" in assistant_tools._screen_permission_message()

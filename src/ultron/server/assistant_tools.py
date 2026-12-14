@@ -549,12 +549,43 @@ def _mac_media(action: str, level: int | None = None) -> str:
     )
 
 
+# Homebrew locations, in case the app that runs Ultron has a short PATH.
+_BRIGHTNESS_PATHS = ("/opt/homebrew/bin/brightness", "/usr/local/bin/brightness")
+
+
+def _brightness_tool() -> str | None:
+    """Path of the exact 'brightness' tool, or None."""
+    found = shutil.which("brightness")
+    if found:
+        return found
+    for path in _BRIGHTNESS_PATHS:
+        if Path(path).exists():
+            return path
+    return None
+
+
+def _brightness_keys(times: int, key_code: int) -> bool:
+    """Press the brightness up (145) or down (144) key *times* times."""
+    if times <= 0:
+        return True
+    script = "\n".join(
+        [f'tell application "System Events" to key code {key_code}'] * times
+    )
+    return _osa(script).returncode == 0
+
+
+def _mac_brightness_restore() -> bool:
+    """Best effort: step back to full brightness, so the screen is never left dark."""
+    return _brightness_keys(16, 145)
+
+
 def _mac_brightness(level: int) -> str:
-    """Set brightness exactly with the 'brightness' tool, else step the keys."""
+    """Set brightness with the exact tool, or step the keys and undo a failure."""
     level = max(0, min(int(level), 100))
-    if shutil.which("brightness"):
+    tool = _brightness_tool()
+    if tool:
         r = subprocess.run(
-            ["brightness", f"{level / 100:.2f}"],
+            [tool, f"{level / 100:.2f}"],
             capture_output=True,
             text=True,
             timeout=10,
@@ -565,20 +596,25 @@ def _mac_brightness(level: int) -> str:
                 f": {detail[-1][:120]}" if detail else "."
             )
         return f"Brightness set to {level}%."
-    # No tool installed: the brightness keys change the built-in screen in 16
-    # steps, so go to 0 and step back up. This needs Accessibility permission.
-    down = "tell application \"System Events\" to key code 144"
-    up = "tell application \"System Events\" to key code 145"
+    # No tool installed: the brightness keys cover the range in 16 steps, so go
+    # to 0 and step back up. A failed up-step would leave the screen dark, so
+    # any failure here is undone with a full step up.
     steps = round(level / 100 * 16)
-    r = _osa("\n".join([down] * 16))
-    if r.returncode != 0:
+    if not _brightness_keys(16, 144):
         return (
-            "I couldn't change the brightness. Install the tool with "
-            "brew install brightness, or give Accessibility permission to the app "
-            "that runs Ultron."
+            "I couldn't change the brightness: macOS didn't accept the brightness "
+            "keys. Allow Accessibility for the app that runs Ultron, or install the "
+            "exact tool with brew install brightness."
         )
-    if steps:
-        _osa("\n".join([up] * steps))
+    if not _brightness_keys(steps, 145):
+        restored = _mac_brightness_restore()
+        return (
+            "I couldn't raise the brightness again, so I set the screen back to "
+            "full brightness."
+            if restored
+            else "I couldn't raise the brightness again. Press the brightness up "
+            "key on your keyboard to bring the screen back."
+        )
     return f"Brightness set to about {level}% (16 steps, so this is approximate)."
 
 
