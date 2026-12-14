@@ -400,15 +400,41 @@ def _notify(title: str, message: str) -> str:
     return "Showed the notification."
 
 
+def _shortcut_names() -> list[str] | None:
+    """Installed Shortcuts names, or None when the list can't be read."""
+    try:
+        r = subprocess.run(
+            ["shortcuts", "list"], capture_output=True, text=True, timeout=20
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode != 0:
+        return None
+    return [line.strip() for line in (r.stdout or "").splitlines() if line.strip()]
+
+
 def _run_shortcut(name: str) -> str:
     if not shutil.which("shortcuts"):
         return "The Shortcuts app isn't available on this Mac."
-    r = subprocess.run(
-        ["shortcuts", "run", name],
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
+    known = _shortcut_names()
+    # `shortcuts run` waits on a "Couldn't find shortcut" dialog for two minutes,
+    # so an unknown name is answered here instead.
+    if known is not None and name.lower() not in {n.lower() for n in known}:
+        return f"No shortcut called {name} exists."
+    try:
+        r = subprocess.run(
+            ["shortcuts", "run", name],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired:
+        return (
+            f"The shortcut {name} didn't finish within 2 minutes, so I stopped "
+            "waiting. Check the Shortcuts app for a question it is asking."
+        )
+    except OSError as exc:
+        return f"I couldn't run the shortcut {name}: {exc}"
     if r.returncode == 0:
         return f"Ran the shortcut {name}."
     detail = (r.stderr or "").strip()

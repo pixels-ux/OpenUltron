@@ -122,6 +122,31 @@ def test_set_startup_reports_applescript_error(mac):
 # -- apps and sites ------------------------------------------------------------
 
 
+def test_run_shortcut_rejects_unknown_name_fast(mac, monkeypatch):
+    monkeypatch.setattr(mac_control, "_shortcut_names", lambda: ["Morning Brief"])
+    out = mac_control.run("run_shortcut", {"name": "Ghost"}, "")
+    assert out == "No shortcut called Ghost exists."
+
+
+def test_run_shortcut_reports_timeout(mac, monkeypatch):
+    def hang(*_a, **_k):
+        raise subprocess.TimeoutExpired(cmd="shortcuts", timeout=120)
+
+    monkeypatch.setattr(mac_control.subprocess, "run", hang)
+    out = mac_control.run("run_shortcut", {"name": "Slow"}, "")
+    assert "didn't finish within 2 minutes" in out
+
+
+def test_run_shortcut_reports_missing_shortcut(mac, monkeypatch):
+    monkeypatch.setattr(
+        mac_control.subprocess,
+        "run",
+        lambda *a, **k: done(returncode=1, stderr="Error: Couldn't find shortcut"),
+    )
+    out = mac_control.run("run_shortcut", {"name": "Ghost"}, "")
+    assert out == "No shortcut called Ghost exists."
+
+
 def test_open_app_unknown_app(mac):
     mac.setattr(mac_control, "_app_bundles", lambda fresh=False: {})
     assert "couldn't find an app called Nope" in mac_control.run(
