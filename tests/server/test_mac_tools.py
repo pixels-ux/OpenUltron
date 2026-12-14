@@ -465,7 +465,8 @@ class _FakeWorker:
 def test_browser_key_presses_the_real_key(monkeypatch):
     _FakePage.keys = []
     monkeypatch.setattr(browser_control, "_w", lambda: _FakeWorker())
-    assert browser_control.run("browser_key", {"key": "pagedown"}, "") == "Pressed PageDown."
+    out = browser_control.run("browser_key", {"key": "pagedown"}, "")
+    assert out == "Pressed PageDown."
     assert browser_control.run("browser_key", {"key": "esc"}, "") == "Pressed Escape."
     assert _FakePage.keys == ["PageDown", "Escape"]
 
