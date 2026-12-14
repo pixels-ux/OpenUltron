@@ -445,6 +445,22 @@ def test_media_next_says_when_the_track_did_not_change(monkeypatch):
     assert "still the same track" in out
 
 
+def test_browser_open_rejects_a_bad_host(monkeypatch):
+    out = browser_control.run("browser_open", {"url": "not a url"}, "open it")
+    assert "isn't a web address" in out
+
+
+def test_browser_reports_a_failure_instead_of_crashing(monkeypatch):
+    class Boom:
+        def call(self, *_args, **_kwargs):
+            raise RuntimeError("net::ERR_CONNECTION_REFUSED")
+
+    monkeypatch.setattr(browser_control, "_w", lambda: Boom())
+    out = browser_control.run("browser_read", {}, "")
+    assert out.startswith("The Ultron browser couldn't do that:")
+    assert "ERR_CONNECTION_REFUSED" in out
+
+
 def test_browser_channel_uses_edge_on_windows(monkeypatch):
     monkeypatch.setattr(browser_control.sys, "platform", "win32")
     assert browser_control._browser_channel() == "msedge"

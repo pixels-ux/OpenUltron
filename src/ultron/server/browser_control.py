@@ -338,12 +338,30 @@ def _locate(page: Any, text: str) -> Any:
 # -- tools ------------------------------------------------------------------------
 
 
+def _error(exc: Exception) -> str:
+    """A clear reply for a browser failure instead of a crash."""
+    lines = str(exc).strip().splitlines()
+    first = lines[0][:200] if lines else exc.__class__.__name__
+    return f"The Ultron browser couldn't do that: {first}"
+
+
 def run(name: str, args: dict[str, Any], said: str) -> Any:
+    try:
+        return _run(name, args, said)
+    except Exception as exc:  # noqa: BLE001 - report it, never crash the server
+        return _error(exc)
+
+
+def _run(name: str, args: dict[str, Any], said: str) -> Any:
     if name == "browser_open":
         raw = str(args.get("url", "")).strip()[:500]
         url = raw if raw.startswith(("http://", "https://")) else f"https://{raw}"
         host = urlparse(url).hostname or ""
-        if urlparse(url).scheme not in ("http", "https") or not host:
+        if (
+            urlparse(url).scheme not in ("http", "https")
+            or not host
+            or not re.fullmatch(r"[A-Za-z0-9.\-]+", host)
+        ):
             return "That isn't a web address I can open."
         if not _named_by_user(host, said):
             return {
@@ -451,6 +469,13 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
 
 
 def execute(action: str, args: dict[str, Any]) -> str:
+    try:
+        return _execute(action, args)
+    except Exception as exc:  # noqa: BLE001 - report it, never crash the server
+        return _error(exc)
+
+
+def _execute(action: str, args: dict[str, Any]) -> str:
     if action == "browser_goto":
 
         def go(w: _Worker) -> str:
