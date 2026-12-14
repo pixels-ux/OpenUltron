@@ -129,7 +129,10 @@ TOOLS = [
             "description": "Show a macOS notification on the user's screen.",
             "parameters": {
                 "type": "object",
-                "properties": {"title": {"type": "string"}, "message": {"type": "string"}},
+                "properties": {
+                    "title": {"type": "string"},
+                    "message": {"type": "string"},
+                },
                 "required": ["message"],
             },
         },
@@ -331,7 +334,11 @@ return names"""
         detail = (r.stderr or "").strip().splitlines()
         return [], (
             "macOS didn't let me read login items"
-            + (f": {detail[-1][:160]}" if detail else " (allow Automation for System Events?)")
+            + (
+                f": {detail[-1][:160]}"
+                if detail
+                else " (allow Automation for System Events?)"
+            )
         )
     # One name per line, so a name with a comma stays one item.
     return [n.strip() for n in (r.stdout or "").splitlines() if n.strip()], None
@@ -442,7 +449,9 @@ def _run_shortcut(name: str) -> str:
     # The Shortcuts app says "Couldn't find shortcut" for an unknown name.
     if "couldn't find" in low or "could not find" in low or "no such" in low:
         return f"No shortcut called {name} exists."
-    return f"The shortcut {name} didn't run" + (f": {detail.splitlines()[-1][:200]}" if detail else ".")
+    return f"The shortcut {name} didn't run" + (
+        f": {detail.splitlines()[-1][:200]}" if detail else "."
+    )
 
 
 # -- tools (called by the brain) ------------------------------------------------
@@ -460,9 +469,7 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         r = subprocess.run(
             ["open", "-a", app], capture_output=True, text=True, timeout=30
         )
-        return (
-            f"Opened {app}." if r.returncode == 0 else f"I couldn't open {app}."
-        )
+        return f"Opened {app}." if r.returncode == 0 else f"I couldn't open {app}."
 
     if name == "open_website":
         raw = str(args.get("url_or_search", "")).strip()[:300]
@@ -511,7 +518,9 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         target = str(args.get("name", "")).strip()
         procs = _match_processes(target)
         if not procs:
-            return f"{target} isn't running (or it's a protected system app I won't quit)."
+            return (
+                f"{target} isn't running (or it's a protected system app I won't quit)."
+            )
         app = _app_name(target) or procs[0].info["name"].removesuffix(".app")
         return {
             "confirm": f"I'm about to quit {app} ({len(procs)} process{'es' if len(procs) > 1 else ''}). "
@@ -528,9 +537,7 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             total, count = total + s, count + c
         if not count:
             return "There are no old temp files to clean."
-        size = (
-            f"{total / 2**20:.0f} MB" if total >= 2**20 else f"{total / 1024:.0f} KB"
-        )
+        size = f"{total / 2**20:.0f} MB" if total >= 2**20 else f"{total / 1024:.0f} KB"
         return {
             "confirm": f"I can delete {count} temp files older than a day, freeing about {size}. "
             "Say yes to clean them, or cancel.",

@@ -45,6 +45,7 @@ def _browser_channel() -> str | None:
             return channel
     return None
 
+
 TOOLS = [
     {
         "type": "function",

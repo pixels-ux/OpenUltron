@@ -642,9 +642,7 @@ def _mac_media(action: str, level: int | None = None) -> str:
         if r.returncode == 0:
             return f"Done: {action.replace('_', ' ')} in {player}."
         detail = (r.stderr or "").strip().splitlines()
-        return f"{player} didn't respond" + (
-            f": {detail[-1][:160]}" if detail else "."
-        )
+        return f"{player} didn't respond" + (f": {detail[-1][:160]}" if detail else ".")
     return (
         "macOS lets me script Music, Spotify and VLC only. A browser or another app "
         "that is playing audio can't be controlled this way. Pause it in that app, "

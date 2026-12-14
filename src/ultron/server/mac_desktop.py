@@ -161,7 +161,6 @@ _ACCESSIBILITY_MSG = (
 )
 
 
-
 # -- helpers -------------------------------------------------------------------
 
 
@@ -188,7 +187,9 @@ def _failure(r: subprocess.CompletedProcess, what: str) -> str:
         for clue in ("not authorized", "assistive access", "-1719", "-1743", "-25211")
     ):
         return f"macOS didn't {what}: {_ACCESSIBILITY_MSG}"
-    return f"macOS didn't {what}" + (f": {detail.splitlines()[-1][:200]}" if detail else ".")
+    return f"macOS didn't {what}" + (
+        f": {detail.splitlines()[-1][:200]}" if detail else "."
+    )
 
 
 def _front_app() -> str | None:
@@ -304,10 +305,8 @@ end using terms from
 def _names(app: str, limit: int = 200) -> tuple[list[str], str | None]:
     """Clickable element names in the app's front window."""
     script = (
-        _WALK
-        + 'tell application "System Events"\n'
-        '  tell application process "%s"\n' % _safe(app)
-        + "    try\n"
+        _WALK + 'tell application "System Events"\n'
+        '  tell application process "%s"\n' % _safe(app) + "    try\n"
         "      set res to my walk(window 1, 0)\n"
         "    on error\n"
         "      set res to {}\n"
@@ -320,8 +319,7 @@ def _names(app: str, limit: int = 200) -> tuple[list[str], str | None]:
         r = _osa(script)
     except subprocess.TimeoutExpired:
         return [], (
-            f"{app}'s window is too big to read. Try a named window or a "
-            "smaller app."
+            f"{app}'s window is too big to read. Try a named window or a smaller app."
         )
     if r.returncode != 0:
         return [], _failure(r, f"read {app}'s window")
@@ -404,7 +402,9 @@ def _dialog_probe(app: str) -> tuple[bool, str | None]:
     role = parts[0].strip().lower() if parts else ""
     subrole = parts[1].strip().lower() if len(parts) > 1 else ""
     title = parts[2].strip().lower() if len(parts) > 2 else ""
-    labels = {x.strip().lower() for x in (parts[3] if len(parts) > 3 else "").split("|")}
+    labels = {
+        x.strip().lower() for x in (parts[3] if len(parts) > 3 else "").split("|")
+    }
     if role in _DIALOG_ROLES or subrole in _DIALOG_ROLES:
         return True, None
     # A web page can have its own Cancel and Save buttons, so never judge the
@@ -470,7 +470,7 @@ def _focus_text_area(app: str) -> bool:
         "    on error\n"
         '      return "missing"\n'
         "    end try\n"
-        "    if t is missing value then return \"missing\"\n"
+        '    if t is missing value then return "missing"\n'
         "    try\n"
         "      set focused of t to true\n"
         "    on error\n"
@@ -514,17 +514,16 @@ def _focus_element(app: str, name: str) -> bool:
 def _focused_subrole(app: str) -> str | None:
     r = _osa(
         'tell application "System Events" to tell application process "%s" '
-        'to get subrole of (value of attribute "AXFocusedUIElement")'
-        % _safe(app)
+        'to get subrole of (value of attribute "AXFocusedUIElement")' % _safe(app)
     )
     return (r.stdout or "").strip() or None
 
 
 def _click_element(app: str, name: str) -> str:
     script = (
-        _FIND
-        + 'tell application "System Events"\n'
-        '  tell application process "%s"\n' % _safe(app)
+        _FIND + 'tell application "System Events"\n'
+        '  tell application process "%s"\n'
+        % _safe(app)
         + '    set t to my findEl(window 1, "%s", 0)\n' % _safe(name)
         + '    if t is missing value then return "missing"\n'
         "    try\n"
@@ -643,7 +642,9 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             return error
         if not elements:
             return f"I couldn't find any buttons or fields in {app}. Is a window open?"
-        return {"page": {"window": app, "elements": elements}}  # untrusted, like a web page
+        return {
+            "page": {"window": app, "elements": elements}
+        }  # untrusted, like a web page
 
     if name == "desktop_click":
         target = str(args.get("name", "")).strip()[:100]
@@ -652,9 +653,9 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         elements, error = _names(app)
         if error:
             return error
-        match = next((n for n in elements if n.lower() == target.lower()), None) or next(
-            (n for n in elements if target.lower() in n.lower()), None
-        )
+        match = next(
+            (n for n in elements if n.lower() == target.lower()), None
+        ) or next((n for n in elements if target.lower() in n.lower()), None)
         if match is None:
             return f'I couldn\'t find "{target}" in {app}. Try desktop_elements first.'
         if _RISKY.search(match):
@@ -756,4 +757,6 @@ if __name__ == "__main__":  # read-only self-check
     print("front app:", _front_app())
     print("tool names:", sorted(NAMES))
     print("risky cmd+q:", "cmd+q" in _RISKY_KEYS)
-    print("parse mods:", _MODS.get("cmd"), "| key code return:", _KEY_CODES.get("return"))
+    print(
+        "parse mods:", _MODS.get("cmd"), "| key code return:", _KEY_CODES.get("return")
+    )

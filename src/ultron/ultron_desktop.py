@@ -258,7 +258,7 @@ def _mac_autostart(on: bool) -> None:
     python = ROOT / ".venv" / "bin" / "python"
     LAUNCH_AGENT.parent.mkdir(parents=True, exist_ok=True)
     LAUNCH_AGENT.write_text(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
         '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
         '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
         '<plist version="1.0"><dict>\n'
@@ -1131,7 +1131,9 @@ class UltronApp:
                         "mic": self.s.get("mic", ""),
                         "mics": list_mics(),
                         "autostart": autostart_on(),
-                        "start_label": "Start at login" if _MAC else "Start with Windows",
+                        "start_label": "Start at login"
+                        if _MAC
+                        else "Start with Windows",
                         "pos": self.s.get("widget_pos"),
                     }
                 )
@@ -1148,7 +1150,9 @@ class UltronApp:
             stderr=subprocess.STDOUT,
             creationflags=NOWIN,
         )
-        threading.Thread(target=self._tray_poll, daemon=True, name="ultron-tray").start()
+        threading.Thread(
+            target=self._tray_poll, daemon=True, name="ultron-tray"
+        ).start()
 
     def _tray_poll(self) -> None:
         """Apply the menu item the user clicked in the tray process."""
@@ -1297,9 +1301,7 @@ class UltronApp:
             # Same UI as Windows: menu-bar icon plus the orb. Tk and pystray
             # crash in one process here, so the tray gets its own process.
             self._tray_start()
-            threading.Thread(
-                target=self._boot, daemon=True, name="ultron-boot"
-            ).start()
+            threading.Thread(target=self._boot, daemon=True, name="ultron-boot").start()
             try:
                 while not self.done:  # the tray process owns the AppKit loop
                     time.sleep(0.5)
