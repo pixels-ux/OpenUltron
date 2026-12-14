@@ -399,10 +399,42 @@ def calendar_events(day: str | None = "today", days: int = 1) -> list[dict[str, 
 # -- screen ------------------------------------------------------------------------
 
 
-def read_screen(question: str) -> str:
-    from PIL import ImageGrab
+def _screen_recording_allowed() -> bool | None:
+    """macOS: is Screen Recording allowed for this process? None = unknown."""
+    if not _MAC:
+        return None
+    try:
+        cg = ctypes.CDLL(
+            "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
+        )
+        cg.CGPreflightScreenCaptureAccess.restype = ctypes.c_bool
+        return bool(cg.CGPreflightScreenCaptureAccess())
+    except (OSError, AttributeError):
+        return None
 
-    img = ImageGrab.grab()
+
+def _screen_permission_message() -> str:
+    return (
+        "I can't read the screen: Screen Recording permission is off. Open System "
+        "Settings > Privacy & Security > Screen Recording, turn on the app that "
+        "runs Ultron (Terminal or Ultron), then quit and reopen that app and ask "
+        "again."
+    )
+
+
+def read_screen(question: str) -> str:
+    if _screen_recording_allowed() is False:
+        raise RuntimeError(_screen_permission_message())
+    from PIL import ImageGrab
+    try:
+        img = ImageGrab.grab()
+    except Exception as exc:
+        if _MAC:
+            raise RuntimeError(
+                f"I couldn't take a screenshot: {exc}. If Screen Recording is off, "
+                "turn it on in System Settings > Privacy & Security."
+            ) from exc
+        raise
     # ponytail: 896 px reads ~5 s warm on a GTX 1650 (1280 px: ~9 s); first use adds model load time.
     img.thumbnail((896, 896))
     buf = io.BytesIO()
@@ -470,6 +502,22 @@ def _mac_volume(level: int) -> str:
     return f"Volume set to about {level}%."
 
 
+# Player apps that answer AppleScript play/next commands, in the order they
+# are tried. Browsers and other players have no scriptable transport.
+_MAC_PLAYERS = ("Music", "Spotify", "VLC")
+_MAC_COMMANDS = {
+    "play_pause": "playpause",
+    "next": "next track",
+    "previous": "previous track",
+    "stop": "stop",
+}
+
+
+def _mac_running(app: str) -> bool:
+    r = _osa(f'application "{app}" is running')
+    return (r.stdout or "").strip().lower() == "true"
+
+
 def _mac_media(action: str, level: int | None = None) -> str:
     """Media keys and volume through AppleScript, since macs have no VK codes here."""
     current = _osa("output volume of (get volume settings)")
@@ -482,40 +530,56 @@ def _mac_media(action: str, level: int | None = None) -> str:
     if action in ("volume_up", "volume_down"):
         step = 10 if action == "volume_up" else -10
         return _mac_volume(now + step)
-    scripts = {
-        "play_pause": 'tell application "Music" to playpause',
-        "next": 'tell application "Music" to next track',
-        "previous": 'tell application "Music" to previous track',
-        "stop": 'tell application "Music" to stop',
-    }
-    script = scripts.get(action)
-    if not script:
+    command = _MAC_COMMANDS.get(action)
+    if not command:
         return f"Unknown media action {action}."
-    r = _osa(script)
+    for player in _MAC_PLAYERS:
+        if not _mac_running(player):  # Music launches on first command, so check first
+            continue
+        r = _osa(f'tell application "{player}" to {command}')
+        if r.returncode == 0:
+            return f"Done: {action.replace('_', ' ')} in {player}."
+        detail = (r.stderr or "").strip().splitlines()
+        return f"{player} didn't respond" + (
+            f": {detail[-1][:160]}" if detail else "."
+        )
     return (
-        f"Done: {action.replace('_', ' ')}."
-        if r.returncode == 0
-        else "Music isn't open, so there was nothing to control."
+        "No music player is playing, so there was nothing to control. "
+        "Open Music, Spotify or VLC first."
     )
 
 
 def _mac_brightness(level: int) -> str:
-    if not shutil.which("brightness"):
-        return (
-            "Mac brightness control needs the small 'brightness' tool: "
-            "brew install brightness. Then ask again."
+    """Set brightness exactly with the 'brightness' tool, else step the keys."""
+    level = max(0, min(int(level), 100))
+    if shutil.which("brightness"):
+        r = subprocess.run(
+            ["brightness", f"{level / 100:.2f}"],
+            capture_output=True,
+            text=True,
+            timeout=10,
         )
-    r = subprocess.run(
-        ["brightness", f"{max(0, min(level, 100)) / 100:.2f}"],
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
-    return (
-        f"Brightness set to {level}%."
-        if r.returncode == 0
-        else "This screen doesn't allow brightness control."
-    )
+        if r.returncode != 0:
+            detail = (r.stderr or "").strip().splitlines()
+            return "This screen doesn't allow brightness control" + (
+                f": {detail[-1][:120]}" if detail else "."
+            )
+        return f"Brightness set to {level}%."
+    # No tool installed: the brightness keys change the built-in screen in 16
+    # steps, so go to 0 and step back up. This needs Accessibility permission.
+    down = "tell application \"System Events\" to key code 144"
+    up = "tell application \"System Events\" to key code 145"
+    steps = round(level / 100 * 16)
+    r = _osa("\n".join([down] * 16))
+    if r.returncode != 0:
+        return (
+            "I couldn't change the brightness. Install the tool with "
+            "brew install brightness, or give Accessibility permission to the app "
+            "that runs Ultron."
+        )
+    if steps:
+        _osa("\n".join([up] * steps))
+    return f"Brightness set to about {level}% (16 steps, so this is approximate)."
 
 
 def _open_path(path: str) -> None:
@@ -787,10 +851,11 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         ):
             return "Only look at the screen when the user asks about their screen."
         # The local model's answer goes straight to the user; the cloud model never sees it.
-        return {
-            "final": read_screen(str(args.get("question", "")))
-            or "I couldn't make out the screen."
-        }
+        try:
+            answer = read_screen(str(args.get("question", "")))
+        except RuntimeError as exc:
+            return {"final": str(exc)}
+        return {"final": answer or "I couldn't make out the screen."}
 
     if name == "media_control":
         action = str(args.get("action", "")).lower().replace(" ", "_").replace("-", "_")
@@ -893,10 +958,23 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
     if name == "lock_pc":
         if _MAC:
             # The macOS lock shortcut: Control + Command + Q.
-            _osa(
+            r = _osa(
                 'tell application "System Events" to keystroke "q" using {control down, command down}'
             )
-            return "Mac locked."
+            if r.returncode == 0:
+                return "Mac locked."
+            # Older macOS keeps a direct lock helper; use it when AppleScript
+            # is refused because Accessibility is off.
+            helper = Path(
+                "/System/Library/CoreServices/Menu Extras/User.menu/Contents/Resources/CGSession"
+            )
+            if helper.exists():
+                subprocess.run([str(helper), "-suspend"], check=False, timeout=10)
+                return "Mac locked."
+            return (
+                "macOS didn't lock the Mac. Turn on Accessibility for the app that "
+                "runs Ultron in System Settings > Privacy & Security > Accessibility."
+            )
         ctypes.windll.user32.LockWorkStation()
         return "PC locked."
 
@@ -933,14 +1011,23 @@ def execute(action: str, args: dict[str, Any]) -> str:
     if action == "power":
         if _MAC:
             if args["action"] == "sleep":
-                subprocess.Popen(["pmset", "sleepnow"])
-                return "Going to sleep."
+                r = subprocess.run(
+                    ["pmset", "sleepnow"], capture_output=True, text=True, timeout=15
+                )
+                return "Going to sleep." if r.returncode == 0 else "macOS didn't sleep."
             script = (
                 'tell application "System Events" to restart'
                 if args["action"] == "restart"
                 else 'tell application "System Events" to shut down'
             )
-            subprocess.Popen(["osascript", "-e", script])
+            r = subprocess.run(
+                ["osascript", "-e", script], capture_output=True, text=True, timeout=30
+            )
+            if r.returncode != 0:
+                return (
+                    f"macOS didn't {args['action']}. Allow Automation for System Events "
+                    "in System Settings > Privacy & Security > Automation, then try again."
+                )
             return f"Okay, {args['action']} now."
         cmd = {
             "sleep": ["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"],

@@ -1,0 +1,279 @@
+"""macOS tool failure paths.
+
+These tests never touch the real Mac: osascript, the app list and the
+permission checks are replaced, so they also run on Linux and Windows CI.
+They cover the cases that used to report success while macOS did nothing:
+notifications, login items, desktop control and screen reading.
+"""
+
+from __future__ import annotations
+
+import subprocess
+
+import pytest
+
+from ultron.server import assistant_tools, mac_control, mac_desktop
+
+
+def done(
+    returncode: int = 0, stdout: str = "", stderr: str = ""
+) -> subprocess.CompletedProcess:
+    return subprocess.CompletedProcess(
+        args=[], returncode=returncode, stdout=stdout, stderr=stderr
+    )
+
+
+DENIED = done(
+    returncode=1,
+    stderr="execution error: Not authorized to send Apple events (-1743)",
+)
+
+
+@pytest.fixture
+def mac(monkeypatch):
+    """Pretend osascript exists, with no Focus mode and no AppleScript errors."""
+    monkeypatch.setattr(mac_control.shutil, "which", lambda _name: "/usr/bin/osascript")
+    monkeypatch.setattr(mac_control, "_focus_mode", lambda: None)
+    monkeypatch.setattr(mac_control, "_osa", lambda *a, **k: done())
+    return monkeypatch
+
+
+# -- notifications -------------------------------------------------------------
+
+
+def test_notify_reports_missing_osascript(monkeypatch):
+    monkeypatch.setattr(mac_control.shutil, "which", lambda _name: None)
+    assert "osascript is missing" in mac_control.run("notify", {"message": "hi"}, "")
+
+
+def test_notify_reports_focus_mode(mac):
+    mac.setattr(mac_control, "_focus_mode", lambda: "Do Not Disturb")
+    out = mac_control.run("notify", {"title": "Ultron", "message": "hi"}, "")
+    assert "didn't show the notification" in out
+    assert "Do Not Disturb" in out
+
+
+def test_notify_reports_applescript_error(mac):
+    mac.setattr(mac_control, "_osa", lambda *a, **k: DENIED)
+    out = mac_control.run("notify", {"message": "hi"}, "")
+    assert "didn't show the notification" in out
+    assert "-1743" in out
+
+
+def test_notify_reports_success(mac):
+    assert (
+        mac_control.run("notify", {"message": "hi"}, "") == "Showed the notification."
+    )
+
+
+def test_notify_rejects_empty_message(mac):
+    assert "nothing to show" in mac_control.run("notify", {"message": "   "}, "")
+
+
+# -- login items ---------------------------------------------------------------
+
+
+def test_startup_apps_reports_permission_failure(mac):
+    mac.setattr(mac_control, "_osa", lambda *a, **k: DENIED)
+    out = mac_control.run("startup_apps", {}, "")
+    assert isinstance(out, str)
+    assert "didn't let me read login items" in out
+    assert "-1743" in out
+
+
+def test_startup_apps_lists_items(mac):
+    mac.setattr(mac_control, "_osa", lambda *a, **k: done(stdout="Spotify, Dropbox\n"))
+    out = mac_control.run("startup_apps", {}, "")
+    assert [item["name"] for item in out["startup_apps"]] == ["Spotify", "Dropbox"]
+
+
+def test_startup_apps_empty_is_not_an_error(mac):
+    mac.setattr(mac_control, "_osa", lambda *a, **k: done(stdout="\n"))
+    assert mac_control.run("startup_apps", {}, "") == {"startup_apps": []}
+
+
+def test_set_startup_app_reports_permission_failure(mac):
+    mac.setattr(mac_control, "_osa", lambda *a, **k: DENIED)
+    out = mac_control.run("set_startup_app", {"name": "Spotify", "enabled": False}, "")
+    assert "didn't let me read login items" in out
+
+
+def test_set_startup_app_prepares_change(mac):
+    mac.setattr(mac_control, "_osa", lambda *a, **k: done(stdout="Spotify\n"))
+    out = mac_control.run("set_startup_app", {"name": "Spotify", "enabled": False}, "")
+    assert out["confirm"].startswith("I'm about to remove Spotify")
+    assert out["action"] == "set_startup"
+    assert out["args"] == {"name": "Spotify", "enabled": False}
+
+
+def test_set_startup_unknown_app_is_refused(mac):
+    mac.setattr(mac_control, "_app_bundles", lambda fresh=False: {})
+    out = mac_control.execute("set_startup", {"name": "NotARealApp", "enabled": True})
+    assert "can't find NotARealApp" in out
+
+
+def test_set_startup_reports_applescript_error(mac):
+    mac.setattr(mac_control, "_osa", lambda *a, **k: DENIED)
+    out = mac_control.execute("set_startup", {"name": "Spotify", "enabled": False})
+    assert "didn't change Spotify" in out
+    assert "Login Items" in out
+
+
+# -- apps and sites ------------------------------------------------------------
+
+
+def test_open_app_unknown_app(mac):
+    mac.setattr(mac_control, "_app_bundles", lambda fresh=False: {})
+    assert "couldn't find an app called Nope" in mac_control.run(
+        "open_app", {"name": "Nope"}, ""
+    )
+
+
+def test_close_app_not_running(mac):
+    mac.setattr(mac_control, "_match_processes", lambda _name: [])
+    assert "isn't running" in mac_control.run("close_app", {"name": "Calculator"}, "")
+
+
+def test_open_unnamed_site_needs_confirmation(mac):
+    out = mac_control.run(
+        "open_website", {"url_or_search": "evil.example/steal"}, "open my mail"
+    )
+    assert out["action"] == "open_url"
+    assert "evil.example" in out["confirm"]
+
+
+def test_clean_temp_reports_nothing_when_empty(mac):
+    mac.setattr(mac_control, "_temp_dirs", lambda: [])
+    assert "no old temp files" in mac_control.run("clean_temp_files", {}, "")
+
+
+# -- desktop control -----------------------------------------------------------
+
+
+@pytest.fixture
+def desktop(monkeypatch):
+    monkeypatch.setattr(mac_desktop.shutil, "which", lambda _name: "/usr/bin/osascript")
+    monkeypatch.setattr(mac_desktop, "_osa", lambda *a, **k: done())
+    monkeypatch.setattr(mac_desktop, "_app", lambda _app: "Safari")
+    monkeypatch.setattr(mac_desktop, "_focus", lambda _app: None)
+    return monkeypatch
+
+
+def test_desktop_reports_missing_osascript(monkeypatch):
+    monkeypatch.setattr(mac_desktop.shutil, "which", lambda _name: None)
+    out = mac_desktop.run("desktop_keys", {"keys": "cmd+s"}, "")
+    assert "osascript is missing" in out
+
+
+def test_desktop_reports_missing_window(desktop):
+    desktop.setattr(mac_desktop, "_app", lambda _app: None)
+    assert "couldn't see an app window" in mac_desktop.run("desktop_elements", {}, "")
+
+
+def test_desktop_elements_reports_permission_failure(desktop):
+    desktop.setattr(mac_desktop, "_osa", lambda *a, **k: DENIED)
+    out = mac_desktop.run("desktop_elements", {}, "")
+    assert "Accessibility permission is off" in out
+
+
+def test_desktop_elements_lists_names(desktop):
+    desktop.setattr(
+        mac_desktop, "_names", lambda _app, limit=200: (["Reload", "Back"], None)
+    )
+    out = mac_desktop.run("desktop_elements", {}, "")
+    assert out["page"]["elements"] == ["Reload", "Back"]
+
+
+def test_desktop_click_unknown_target(desktop):
+    desktop.setattr(mac_desktop, "_names", lambda _app, limit=200: (["Reload"], None))
+    assert "couldn't find" in mac_desktop.run("desktop_click", {"name": "Buy"}, "")
+
+
+def test_desktop_click_risky_needs_confirmation(desktop):
+    desktop.setattr(
+        mac_desktop, "_names", lambda _app, limit=200: (["Delete Account"], None)
+    )
+    out = mac_desktop.run("desktop_click", {"name": "Delete Account"}, "")
+    assert out["action"] == "click"
+    assert "Say yes" in out["confirm"]
+
+
+def test_desktop_click_window_control_needs_confirmation(desktop):
+    desktop.setattr(
+        mac_desktop, "_names", lambda _app, limit=200: (["close button"], None)
+    )
+    out = mac_desktop.run("desktop_click", {"name": "close button"}, "")
+    assert out["action"] == "click"
+
+
+def test_desktop_click_safe_runs(desktop):
+    desktop.setattr(mac_desktop, "_names", lambda _app, limit=200: (["Reload"], None))
+    desktop.setattr(
+        mac_desktop, "_click_element", lambda _app, _name: 'Clicked "Reload" in Safari.'
+    )
+    assert mac_desktop.run("desktop_click", {"name": "Reload"}, "").startswith(
+        "Clicked"
+    )
+
+
+def test_desktop_risky_keys_need_confirmation(desktop):
+    out = mac_desktop.run("desktop_keys", {"keys": "cmd+q"}, "")
+    assert out["action"] == "keys"
+
+
+def test_desktop_unknown_key_is_a_failure(desktop):
+    out = mac_desktop.run("desktop_keys", {"keys": "cmd+nosuchkey"}, "")
+    assert "Unknown key" in out
+
+
+def test_desktop_type_refuses_password_field(desktop):
+    out = mac_desktop.run("desktop_type", {"text": "secret", "field": "Password"}, "")
+    assert "don't type passwords" in out
+
+
+def test_desktop_type_refuses_secure_field(desktop):
+    desktop.setattr(mac_desktop, "_focused_subrole", lambda _app: "AXSecureTextField")
+    out = mac_desktop.run("desktop_type", {"text": "secret"}, "")
+    assert "password field" in out
+
+
+def test_desktop_type_reports_success(desktop):
+    desktop.setattr(mac_desktop, "_focused_subrole", lambda _app: "AXTextField")
+    desktop.setattr(mac_desktop, "_type", lambda _text: None)
+    assert (
+        mac_desktop.run("desktop_type", {"text": "hello"}, "") == "Typed into Safari."
+    )
+
+
+def test_desktop_failure_names_accessibility(desktop):
+    desktop.setattr(mac_desktop, "_osa", lambda *a, **k: DENIED)
+    out = mac_desktop.execute("keys", {"keys": "cmd+s", "app": "Safari"})
+    assert "Accessibility permission is off" in out
+
+
+# -- screen reading ------------------------------------------------------------
+
+
+def test_read_screen_reports_missing_permission(monkeypatch):
+    monkeypatch.setattr(assistant_tools, "_screen_recording_allowed", lambda: False)
+    out = assistant_tools.run(
+        "read_screen", {"question": "what is this?"}, "what's on my screen"
+    )
+    assert "Screen Recording permission is off" in out["final"]
+    assert "System Settings" in out["final"]
+
+
+def test_read_screen_reports_capture_error(monkeypatch):
+    monkeypatch.setattr(assistant_tools, "_screen_recording_allowed", lambda: True)
+    monkeypatch.setattr(assistant_tools, "_MAC", True)
+
+    def boom(_question: str) -> str:
+        raise RuntimeError("I couldn't take a screenshot: nope")
+
+    monkeypatch.setattr(assistant_tools, "read_screen", boom)
+    out = assistant_tools.run("read_screen", {"question": "x"}, "read my screen")
+    assert "couldn't take a screenshot" in out["final"]
+
+
+def test_screen_permission_message_names_the_setting():
+    assert "Privacy & Security" in assistant_tools._screen_permission_message()

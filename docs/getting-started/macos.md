@@ -37,6 +37,10 @@ and nothing changes on Windows.
 | `lock_pc` | Locks the Mac (Control + Command + Q) |
 | `power` | Sleep, restart or shut down (asks you first) |
 | `read_screen` | Reads the screen with the local vision model |
+| `desktop_elements` | Lists the buttons, links, menus and fields in an app window |
+| `desktop_click` | Clicks a button or link by its name (asks you before risky ones) |
+| `desktop_type` | Types into a field (never into password fields) |
+| `desktop_keys` | Presses a key or shortcut, e.g. `cmd+s` (asks you before risky ones) |
 
 The app-usage tracker ("what apps did I use today?") also works on macOS. It
 reads the frontmost app with AppleScript and uses `ioreg` to see if you are
@@ -53,12 +57,23 @@ macOS asks for these the first time Ultron uses the related feature:
 Open **System Settings → Privacy & Security** and tick `Terminal` (or the app
 that runs Ultron) if a tool says macOS refused the action.
 
+Each tool says what is missing, for example:
+
+- `read_screen` says *"I can't read the screen: Screen Recording permission is off"*
+  and names the setting to change.
+- `notify` says when a Focus mode hides the banner, or shows the AppleScript error.
+- `startup_apps` says *"macOS didn't let me read login items"* when Automation is
+  refused, instead of reporting an empty list.
+- `desktop_click` and `desktop_keys` name the missing Accessibility permission.
+
 ### Not available on macOS yet
 
 - The floating desktop orb and the tray app are Windows-only. The HUD in the
   browser (`uv run ultron gui`, then `http://localhost:5173/ultron`) works.
-- Desktop click/type control (`desktop_control`) uses Windows UI Automation.
-  The browser tools still work, because Playwright runs on macOS.
+- Exact brightness needs `brew install brightness`. Without it, Ultron steps the
+  brightness keys, which is approximate.
+- Some apps do not give their buttons to macOS. Ultron then says it could not
+  find the button, and you can still click it yourself.
 
 ## Apple Silicon notes
 

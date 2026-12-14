@@ -376,6 +376,10 @@ def _modules() -> tuple[Any, ...]:
         from ultron.server import desktop_control
 
         mods.append(desktop_control)
+    elif sys.platform == "darwin":
+        from ultron.server import mac_desktop
+
+        mods.append(mac_desktop)
     mods += [assistant_tools, bugbounty]
     return tuple(mods)
 

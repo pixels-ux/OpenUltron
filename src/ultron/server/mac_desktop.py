@@ -1,0 +1,529 @@
+"""Ultron desktop control on macOS: real clicks and key presses in any app.
+
+macOS exposes the same accessibility tree that Voice Control uses through
+System Events. That lets Ultron list the buttons, links, menus and fields of an
+app window, press one, type into a field and send shortcuts - the macOS
+counterpart of ``desktop_control`` (Windows UI Automation).
+
+Same interface as ``desktop_control``: TOOLS, NAMES, run(name, args, said) and
+execute(action, args) for actions the user approved.
+
+Safety (OWASP LLM06), the same rules as Windows:
+- clicking anything that sounds destructive or outbound (delete, send, buy,
+  install, ...) and risky key combos (Cmd+Q, Cmd+Delete, ...) are only
+  *prepared* ({"confirm": ...}) and run after the user's "yes".
+- password fields are never typed into.
+- every macOS refusal (Accessibility permission, AppleScript error) is
+  reported as a clear failure instead of a silent success.
+"""
+
+from __future__ import annotations
+
+import re
+import shutil
+import subprocess
+import time
+from typing import Any
+
+TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "desktop_elements",
+            "description": "List the buttons, links, menus and fields visible in a desktop app window on the Mac. Use before desktop_click.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "app": {
+                        "type": "string",
+                        "description": "App name, e.g. Safari, Notes, Finder; empty = the frontmost app",
+                    }
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "desktop_click",
+            "description": "Really click (with the mouse) a button/link/menu item by its visible name in a desktop app window.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "app": {"type": "string"},
+                },
+                "required": ["name"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "desktop_type",
+            "description": "Type text with the real keyboard into a field (by its name) or the focused field of a desktop app.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "text": {"type": "string"},
+                    "field": {"type": "string"},
+                    "app": {"type": "string"},
+                },
+                "required": ["text"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "desktop_keys",
+            "description": "Press a real key or shortcut in a desktop app, e.g. 'f12', 'cmd+s', 'cmd+shift+i', 'return', 'alt+tab'.",
+            "parameters": {
+                "type": "object",
+                "properties": {"keys": {"type": "string"}, "app": {"type": "string"}},
+                "required": ["keys"],
+            },
+        },
+    },
+]
+NAMES = {t["function"]["name"] for t in TOOLS}
+
+_RISKY = re.compile(
+    r"\b(delete|remove|erase|format|uninstall|install|send|post|publish|submit|buy|pay|purchase|order|"
+    r"transfer|empty (trash|bin)|reset|sign out|log ?out|shut ?down|restart|turn off|allow|grant|accept|agree|"
+    r"close|quit|minimi[sz]e)\b",
+    re.I,
+)
+_RISKY_KEYS = {
+    "cmd+q",
+    "command+q",
+    "cmd+w",
+    "command+w",
+    "cmd+shift+w",
+    "cmd+delete",
+    "cmd+backspace",
+    "cmd+option+escape",
+    "cmd+ctrl+q",
+    "cmd+shift+delete",
+    "ctrl+cmd+q",
+    "delete",
+    "backspace",
+}
+
+_MODS = {
+    "cmd": "command down",
+    "command": "command down",
+    "ctrl": "control down",
+    "control": "control down",
+    "alt": "option down",
+    "option": "option down",
+    "shift": "shift down",
+    "fn": "fn down",
+}
+# System Events key codes for keys that have no printable character.
+_KEY_CODES = {
+    "return": 36,
+    "enter": 36,
+    "tab": 48,
+    "space": 49,
+    "delete": 51,
+    "backspace": 51,
+    "escape": 53,
+    "esc": 53,
+    "left": 123,
+    "right": 124,
+    "down": 125,
+    "up": 126,
+    "home": 115,
+    "end": 119,
+    "pageup": 116,
+    "pagedown": 121,
+    "f1": 122,
+    "f2": 120,
+    "f3": 99,
+    "f4": 118,
+    "f5": 96,
+    "f6": 97,
+    "f7": 98,
+    "f8": 100,
+    "f9": 101,
+    "f10": 109,
+    "f11": 103,
+    "f12": 111,
+}
+
+_ACCESSIBILITY_MSG = (
+    "macOS didn't allow it: Accessibility permission is off. Open System "
+    "Settings > Privacy & Security > Accessibility, turn on the app that runs "
+    "Ultron (Terminal or Ultron), then ask again."
+)
+_ELEMENT_TYPES = {
+    "AXButton",
+    "AXLink",
+    "AXMenuItem",
+    "AXCheckBox",
+    "AXRadioButton",
+    "AXTextField",
+    "AXTextArea",
+    "AXPopUpButton",
+    "AXTabGroup",
+    "AXRow",
+}
+
+
+# -- helpers -------------------------------------------------------------------
+
+
+def _osa(script: str, timeout: int = 20) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["osascript", "-e", script],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+
+
+def _failure(r: subprocess.CompletedProcess, what: str) -> str:
+    """Turn an AppleScript error into a message the user can act on."""
+    detail = (r.stderr or "").strip()
+    low = detail.lower()
+    if any(
+        clue in low
+        for clue in (
+            "not authorized",
+            "assistive access",
+            "-1719",
+            "-1743",
+            "-25211",
+            "1002",
+        )
+    ):
+        return f"macOS didn't {what}: {_ACCESSIBILITY_MSG}"
+    return f"macOS didn't {what}" + (f": {detail.splitlines()[-1][:200]}" if detail else ".")
+
+
+def _front_app() -> str | None:
+    r = _osa(
+        'tell application "System Events" to get name of first application process '
+        "whose frontmost is true"
+    )
+    name = (r.stdout or "").strip()
+    return name or None
+
+
+def _app(app: str) -> str | None:
+    """The process name to drive: the one asked for, else the frontmost app."""
+    want = (app or "").strip()
+    if not want or want.lower() in {"active", "current", "this", "front"}:
+        return _front_app()
+    r = _osa(
+        'tell application "System Events" to get name of every application process '
+        "whose background only is false"
+    )
+    names = [n.strip() for n in (r.stdout or "").split(",") if n.strip()]
+    hit = next((n for n in names if n.lower() == want.lower()), None)
+    if hit:
+        return hit
+    hit = next((n for n in names if want.lower() in n.lower()), None)
+    return hit or want
+
+
+# Accessibility terms (UI elements, role, name, perform action) belong to System
+# Events, so the handlers use "using terms from" or osascript reports
+# "Expected end of line but found identifier". The loops are indexed on purpose:
+# a reference from `repeat with c in kids` goes stale outside the loop and the
+# recursion then silently returns nothing.
+_LABEL = """
+  on labelOf(c)
+    set n to ""
+    try
+      set n to name of c as text
+    end try
+    if n is "missing value" then set n to ""
+    if n is "" then
+      try
+        set n to description of c as text
+      end try
+      if n is "missing value" then set n to ""
+    end if
+    return n
+  end labelOf
+"""
+
+_WALK = (
+    """
+using terms from application "System Events"
+"""
+    + _LABEL
+    + """
+  on walk(el, depth)
+    set out to {}
+    if depth > 4 then return out
+    try
+      set kids to UI elements of el
+    on error
+      return out
+    end try
+    repeat with i from 1 to count of kids
+      set c to item i of kids
+      try
+        set r to role of c
+        set n to my labelOf(c)
+        if n is not "" then
+          if r is "AXButton" or r is "AXLink" or r is "AXMenuItem" or r is "AXCheckBox" or r is "AXRadioButton" or r is "AXTextField" or r is "AXTextArea" or r is "AXPopUpButton" or r is "AXTabGroup" or r is "AXRow" then
+            set end of out to n
+          end if
+        end if
+        set out to out & my walk(c, depth + 1)
+      end try
+    end repeat
+    return out
+  end walk
+end using terms from
+"""
+)
+
+_FIND = (
+    """
+using terms from application "System Events"
+"""
+    + _LABEL
+    + """
+  on findEl(el, want, depth)
+    if depth > 6 then return missing value
+    try
+      set kids to UI elements of el
+    on error
+      return missing value
+    end try
+    repeat with i from 1 to count of kids
+      set c to item i of kids
+      try
+        if my labelOf(c) is want then return c
+      end try
+      set hit to my findEl(c, want, depth + 1)
+      if hit is not missing value then return hit
+    end repeat
+    return missing value
+  end findEl
+end using terms from
+"""
+)
+
+
+def _names(app: str, limit: int = 200) -> tuple[list[str], str | None]:
+    """Clickable element names in the app's front window."""
+    script = (
+        _WALK
+        + 'tell application "System Events"\n'
+        '  tell application process "%s"\n' % app.replace('"', "'")
+        + "    try\n"
+        "      set res to my walk(window 1, 0)\n"
+        "    on error\n"
+        "      set res to {}\n"
+        "    end try\n"
+        "  end tell\n"
+        "end tell\n"
+        "return res"
+    )
+    try:
+        r = _osa(script)
+    except subprocess.TimeoutExpired:
+        return [], (
+            f"{app}'s window is too big to read. Try a named window or a "
+            "smaller app."
+        )
+    if r.returncode != 0:
+        return [], _failure(r, f"read {app}'s window")
+    seen: list[str] = []
+    for name in (r.stdout or "").split(","):
+        name = name.strip()
+        if name and name not in seen:
+            seen.append(name)
+    return seen[:limit], None
+
+
+def _focus(app: str) -> str | None:
+    r = _osa(
+        'tell application "System Events" to tell application process "%s" to set frontmost to true'
+        % app.replace('"', "'")
+    )
+    time.sleep(0.2)
+    return None if r.returncode == 0 else _failure(r, f"focus {app}")
+
+
+def _focused_subrole(app: str) -> str | None:
+    r = _osa(
+        'tell application "System Events" to tell application process "%s" '
+        'to get subrole of (value of attribute "AXFocusedUIElement")'
+        % app.replace('"', "'")
+    )
+    return (r.stdout or "").strip() or None
+
+
+def _click_element(app: str, name: str) -> str:
+    script = (
+        _FIND
+        + 'tell application "System Events"\n'
+        '  tell application process "%s"\n' % app.replace('"', "'")
+        + '    set t to my findEl(window 1, "%s", 0)\n' % name.replace('"', "'")
+        + '    if t is missing value then return "missing"\n'
+        "    try\n"
+        '      perform action "AXPress" of t\n'
+        "    on error\n"
+        "      click t\n"
+        "    end try\n"
+        "  end tell\n"
+        "end tell\n"
+        'return "clicked"'
+    )
+    r = _osa(script)
+    if r.returncode != 0:
+        return _failure(r, f'click "{name}"')
+    if (r.stdout or "").strip() == "missing":
+        return f'I couldn\'t find "{name}" in {app}. Try desktop_elements to see what is there.'
+    return f'Clicked "{name}" in {app}.'
+
+
+def _press(combo: str) -> None:
+    """Press a key or shortcut with real key events through System Events."""
+    keys = [k.strip().lower() for k in combo.split("+") if k.strip()]
+    if not keys:
+        raise ValueError("no keys")
+    *mods, last = keys
+    events = []
+    for mod in mods:
+        if mod not in _MODS:
+            raise ValueError(f"Unknown key: {mod}")
+        events.append(_MODS[mod])
+    using = "{" + ", ".join(events) + "}" if events else "{}"
+    if last in _KEY_CODES:
+        body = f"key code {_KEY_CODES[last]} using {using}"
+    elif len(last) == 1:
+        body = f'keystroke "{last}" using {using}'
+    else:
+        raise ValueError(f"Unknown key: {last}")
+    r = _osa(f'tell application "System Events" to {body}')
+    if r.returncode != 0:
+        raise RuntimeError(_failure(r, f"press {combo}"))
+
+
+def _type(text: str) -> str | None:
+    r = _osa(
+        "tell application \"System Events\" to keystroke \"%s\""
+        % text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+    )
+    return None if r.returncode == 0 else _failure(r, "type the text")
+
+
+# -- tools -------------------------------------------------------------------------
+
+
+def run(name: str, args: dict[str, Any], said: str) -> Any:
+    if not shutil.which("osascript"):
+        return "macOS didn't allow it: osascript is missing."
+
+    app = _app(str(args.get("app", "") or ""))
+    if not app:
+        return "I couldn't see an app window to work with."
+
+    if name == "desktop_keys":
+        combo = str(args.get("keys", "")).strip().lower().replace(" ", "")
+        if not combo:
+            return "Tell me which keys to press."
+        if combo in _RISKY_KEYS:
+            return {
+                "confirm": f"I'm about to press {combo} in {app}. That can close or "
+                "delete things. Say yes to press it, or cancel.",
+                "action": "keys",
+                "args": {"keys": combo, "app": app},
+            }
+        return execute("keys", {"keys": combo, "app": app})
+
+    if name == "desktop_elements":
+        elements, error = _names(app)
+        if error:
+            return error
+        if not elements:
+            return f"I couldn't find any buttons or fields in {app}. Is a window open?"
+        return {"page": {"window": app, "elements": elements}}  # untrusted, like a web page
+
+    if name == "desktop_click":
+        target = str(args.get("name", "")).strip()[:100]
+        if not target:
+            return "Tell me what to click."
+        elements, error = _names(app)
+        if error:
+            return error
+        match = next((n for n in elements if n.lower() == target.lower()), None) or next(
+            (n for n in elements if target.lower() in n.lower()), None
+        )
+        if match is None:
+            return f'I couldn\'t find "{target}" in {app}. Try desktop_elements first.'
+        if _RISKY.search(match):
+            return {
+                "confirm": f'I\'m about to click "{match}" in {app}. That may delete, '
+                "send, buy, install or change something. Say yes to click it, or cancel.",
+                "action": "click",
+                "args": {"name": match, "app": app},
+            }
+        return execute("click", {"name": match, "app": app})
+
+    if name == "desktop_type":
+        text = str(args.get("text", ""))[:2000]
+        field = str(args.get("field", "") or "").strip()
+        if not text:
+            return "There is nothing to type."
+        if re.search(r"pass(word|code)?|\bpin\b|otp|cvv|card number", field, re.I):
+            return "I don't type passwords, PINs, codes or card numbers. Please type that yourself."
+        error = _focus(app)
+        if error:
+            return error
+        if field:
+            elements, error = _names(app)
+            if error:
+                return error
+            match = next(
+                (n for n in elements if n.lower() == field.lower()), None
+            ) or next((n for n in elements if field.lower() in n.lower()), None)
+            if match is None:
+                return f"I couldn't find a field called {field} in {app}."
+            clicked = _click_element(app, match)
+            if not clicked.startswith("Clicked"):
+                return clicked
+        if _focused_subrole(app) == "AXSecureTextField":
+            return "That's a password field, so I won't type into it. Please type it yourself."
+        error = _type(text)
+        return error or f"Typed into {field or app}."
+
+    return f"Unknown desktop tool {name}"
+
+
+def execute(action: str, args: dict[str, Any]) -> str:
+    app = _app(str(args.get("app", "") or ""))
+    if not app:
+        return "That window is gone."
+    if action == "keys":
+        error = _focus(app)
+        if error:
+            return error
+        try:
+            _press(args["keys"])
+        except ValueError as exc:
+            return str(exc)
+        except RuntimeError as exc:
+            return str(exc)
+        return f"Pressed {args['keys']} in {app}."
+    if action == "click":
+        error = _focus(app)
+        if error:
+            return error
+        return _click_element(app, str(args["name"]))
+    return f"Unknown desktop action {action}"
+
+
+if __name__ == "__main__":  # read-only self-check
+    print("front app:", _front_app())
+    print("tool names:", sorted(NAMES))
+    print("risky cmd+q:", "cmd+q" in _RISKY_KEYS)
+    print("parse mods:", _MODS.get("cmd"), "| key code return:", _KEY_CODES.get("return"))
