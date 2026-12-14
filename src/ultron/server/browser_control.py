@@ -16,13 +16,34 @@ from __future__ import annotations
 
 import queue
 import re
+import sys
 import threading
+from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
 
 from ultron.core.paths import get_config_dir
 
 PROFILE_DIR = get_config_dir() / "ultron-edge-profile"
+
+# Edge ships with Windows, so Ultron drives it there. macOS has no Edge unless
+# the user installed it, so use the first Chromium build that is installed.
+_MAC_CHANNELS = (
+    ("/Applications/Google Chrome.app", "chrome"),
+    ("/Applications/Microsoft Edge.app", "msedge"),
+    ("/Applications/Brave Browser.app", "brave"),
+    ("/Applications/Chromium.app", "chromium"),
+)
+
+
+def _browser_channel() -> str | None:
+    """Which Chromium build to drive; None = Playwright's own Chromium."""
+    if sys.platform == "win32":
+        return "msedge"
+    for path, channel in _MAC_CHANNELS:
+        if Path(path).exists():
+            return channel
+    return None
 
 TOOLS = [
     {
@@ -140,6 +161,22 @@ class _Worker:
             raise value
         return value
 
+    def _launch(self, channel: str | None, devtools: bool) -> Any:
+        kwargs: dict[str, Any] = {
+            "headless": False,
+            "no_viewport": True,
+            # Keep the Chromium sandbox ON (Playwright disables it by default):
+            # this browser visits untrusted pages.
+            "chromium_sandbox": True,
+            # No "Restore pages" bubble after an unclean exit: it's a separate
+            # window that can steal keys meant for the page.
+            "args": ["--start-maximized", "--hide-crash-restore-bubble"]
+            + (["--auto-open-devtools-for-tabs"] if devtools else []),
+        }
+        if channel:
+            kwargs["channel"] = channel
+        return self._pw.chromium.launch_persistent_context(str(PROFILE_DIR), **kwargs)
+
     def _page(self, devtools: bool = False) -> Any:
         from playwright.sync_api import sync_playwright
 
@@ -158,19 +195,14 @@ class _Worker:
             if not hasattr(self, "_pw"):
                 self._pw = sync_playwright().start()
             PROFILE_DIR.mkdir(parents=True, exist_ok=True)
-            self._ctx = self._pw.chromium.launch_persistent_context(
-                str(PROFILE_DIR),
-                channel="msedge",
-                headless=False,
-                no_viewport=True,
-                # Keep Edge's sandbox ON (Playwright disables it by default):
-                # this browser visits untrusted pages.
-                chromium_sandbox=True,
-                # No "Restore pages" bubble after an unclean exit: it's a separate
-                # window that can steal keys meant for the page.
-                args=["--start-maximized", "--hide-crash-restore-bubble"]
-                + (["--auto-open-devtools-for-tabs"] if devtools else []),
-            )
+            channel = _browser_channel()
+            try:
+                self._ctx = self._launch(channel, devtools)
+            except Exception:
+                if channel is None:
+                    raise
+                # The chosen browser is gone; try Playwright's own Chromium.
+                self._ctx = self._launch(None, devtools)
             self._devtools = devtools
             # One clean tab: drop tabs restored from the last session so Ultron
             # never acts on a tab the user can't see.
@@ -395,6 +427,7 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
 
     if name == "browser_key":
         key = str(args.get("key", "")).strip().lower().replace(" ", "")
+        key = {"esc": "escape"}.get(key, key)
         if key == "f12":
             return execute("browser_devtools", {})
         if key not in _KEYS:

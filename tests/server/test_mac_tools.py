@@ -13,7 +13,7 @@ import subprocess
 
 import pytest
 
-from ultron.server import assistant_tools, mac_control, mac_desktop
+from ultron.server import assistant_tools, browser_control, mac_control, mac_desktop
 
 
 def done(
@@ -443,6 +443,65 @@ def test_media_next_says_when_the_track_did_not_change(monkeypatch):
     )
     out = assistant_tools._mac_media("next")
     assert "still the same track" in out
+
+
+def test_browser_channel_uses_edge_on_windows(monkeypatch):
+    monkeypatch.setattr(browser_control.sys, "platform", "win32")
+    assert browser_control._browser_channel() == "msedge"
+
+
+def test_browser_channel_picks_an_installed_browser_on_mac(monkeypatch):
+    monkeypatch.setattr(browser_control.sys, "platform", "darwin")
+    monkeypatch.setattr(
+        browser_control.Path,
+        "exists",
+        lambda self: str(self).endswith("Google Chrome.app"),
+    )
+    assert browser_control._browser_channel() == "chrome"
+
+
+def test_browser_channel_falls_back_to_playwright(monkeypatch):
+    monkeypatch.setattr(browser_control.sys, "platform", "darwin")
+    monkeypatch.setattr(browser_control.Path, "exists", lambda _self: False)
+    assert browser_control._browser_channel() is None
+
+
+def test_media_stop_pauses_the_track(monkeypatch):
+    seen = _fake_nowplaying(
+        monkeypatch,
+        [
+            {"title": "Song A", "artist": "Singer", "playbackRate": "1"},
+            {"title": "Song A", "artist": "Singer", "playbackRate": "0"},
+        ],
+    )
+    assert assistant_tools._mac_media("stop") == "Stopped Song A."
+    assert ["/opt/homebrew/bin/nowplaying-cli", "pause"] in seen
+
+
+def test_mute_toggles_and_reports(monkeypatch):
+    state = {"muted": "false"}
+
+    def fake_osa(script, **_kwargs):
+        if "set volume output muted" in script:
+            state["muted"] = "true" if script.strip().endswith("true") else "false"
+            return done()
+        if "output muted" in script:
+            return done(stdout=state["muted"])
+        return done()
+
+    monkeypatch.setattr(assistant_tools, "_osa", fake_osa)
+    assert assistant_tools._mac_media("mute") == "Muted."
+    assert assistant_tools._mac_media("mute") == "Sound on."
+
+
+def test_volume_set_reads_the_level_back(monkeypatch):
+    def fake_osa(script, **_kwargs):
+        if script.startswith("output volume"):
+            return done(stdout="30")
+        return done()
+
+    monkeypatch.setattr(assistant_tools, "_osa", fake_osa)
+    assert assistant_tools._mac_media("set_volume", 30) == "Volume set to 30%."
 
 
 def test_media_treats_the_usage_text_as_a_failure(monkeypatch):

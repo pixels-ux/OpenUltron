@@ -499,8 +499,26 @@ def _osa(script: str, timeout: int = 15) -> subprocess.CompletedProcess:
 
 
 def _mac_volume(level: int) -> str:
-    _osa(f"set volume output volume {max(0, min(level, 100))}")
-    return f"Volume set to about {level}%."
+    want = max(0, min(level, 100))
+    _osa(f"set volume output volume {want}")
+    r = _osa("output volume of (get volume settings)")
+    got = (r.stdout or "").strip()
+    if got.isdigit():
+        return f"Volume set to {got}%."
+    return f"I set the volume to {want}%, but macOS didn't show me the new level."
+
+
+def _mac_mute() -> str:
+    """Toggle mute, like the Windows mute key, and report the result."""
+    r = _osa("output muted of (get volume settings)")
+    muted = (r.stdout or "").strip().lower() == "true"
+    want = "false" if muted else "true"
+    _osa(f"set volume output muted {want}")
+    r = _osa("output muted of (get volume settings)")
+    now = (r.stdout or "").strip().lower()
+    if now == want:
+        return "Sound on." if want == "false" else "Muted."
+    return "macOS didn't change the mute setting."
 
 
 # Player apps that answer AppleScript play/next commands, in the order they
@@ -518,6 +536,8 @@ _MAC_NOWPLAYING = {
     "play_pause": "togglePlayPause",
     "next": "next",
     "previous": "previous",
+    # macOS has no stop for the system player, so stop pauses the track.
+    "stop": "pause",
 }
 
 
@@ -556,19 +576,19 @@ def _nowplaying_media(cli: str, action: str, subcommand: str) -> str:
     for _ in range(8):
         time.sleep(0.5)
         after = _nowplaying_state(cli)
-        if action == "play_pause":
+        if action in ("play_pause", "stop"):
             if after.get("playbackRate") != before.get("playbackRate"):
                 break
         elif after.get("title") != before.get("title"):
             break
     title = after.get("title") or before.get("title") or "the track"
-    if action == "play_pause":
+    if action in ("play_pause", "stop"):
         rate = after.get("playbackRate")
         if rate == "0":
-            return f"Paused {title}."
+            return f"Stopped {title}." if action == "stop" else f"Paused {title}."
         if rate == "1":
             return f"Playing {title}."
-        return f"Sent play/pause to {title}, but I couldn't see its new state."
+        return f"Sent {action.replace('_', ' ')} to {title}, but I couldn't see its new state."
     if after.get("title") and after.get("title") != before.get("title"):
         return f"Now playing {title}."
     return (
@@ -589,8 +609,7 @@ def _mac_media(action: str, level: int | None = None) -> str:
     if action == "set_volume":
         return _mac_volume(max(0, min(int(level or 0), 100)))
     if action == "mute":
-        _osa("set volume output muted true")
-        return "Done: mute."
+        return _mac_mute()
     if action in ("volume_up", "volume_down"):
         step = 10 if action == "volume_up" else -10
         return _mac_volume(now + step)

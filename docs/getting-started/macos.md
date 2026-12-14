@@ -59,12 +59,21 @@ brew install nowplaying-cli
 Without it, Ultron scripts Music, Spotify and VLC directly, and tells you that a
 browser cannot be controlled this way.
 
+This works with every app that tells macOS what it is playing: Music, Spotify,
+VLC, Brave, Chrome, Edge and other browsers. Tested on this Mac with Brave and
+with Chrome.
+
 Every media command is checked. Ultron reads the track before and after the
 command and reports what really happened:
 
 - `Paused Mann Mera - Original Version.`
 - `Now playing Sanam Re.`
 - `I sent next to …, but it is still the same track.` (the player had nothing queued)
+
+Volume, mute and stop work without nowplaying-cli. `set_volume` and mute read
+the setting back, so the reply shows the real level and whether the sound is on
+(`Muted.` / `Sound on.`). macOS has no stop for the system player, so `stop`
+pauses the track and says `Stopped <song>.`
 
 ### Typing into app windows
 
