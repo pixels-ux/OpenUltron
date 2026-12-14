@@ -16,6 +16,7 @@ injected text can't use the browser to leak data to an attacker's URL.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -209,8 +210,18 @@ _APP_DIRS = [
 # -- helpers -------------------------------------------------------------------
 
 
-def _app_bundles() -> dict[str, Path]:
-    """Installed .app bundles by lower-case name."""
+# The instant-command path asks for the app list on every utterance, and a
+# scan of /Applications takes ~100 ms, so the result is kept for a minute.
+_BUNDLES: dict[str, Any] = {"at": 0.0, "map": {}}
+_BUNDLES_TTL_S = 60
+
+
+def _app_bundles(fresh: bool = False) -> dict[str, Path]:
+    """Installed .app bundles by lower-case name (cached for a minute)."""
+    now = time.time()
+    cached = _BUNDLES["map"]
+    if not fresh and cached and now - _BUNDLES["at"] < _BUNDLES_TTL_S:
+        return cached
     found: dict[str, Path] = {}
     for root in _APP_DIRS:
         if not root.is_dir():
@@ -220,6 +231,7 @@ def _app_bundles() -> dict[str, Path]:
         # One level deeper (vendor folders such as /Applications/Adobe ...)
         for app in root.glob("*/*.app"):
             found.setdefault(app.stem.lower(), app)
+    _BUNDLES.update(at=now, map=found)
     return found
 
 
@@ -287,24 +299,89 @@ def _temp_dirs() -> list[Path]:
     return [d for d in dict.fromkeys(dirs) if str(d) and d.is_dir()]
 
 
-def _login_items() -> list[str]:
-    r = _osa('tell application "System Events" to get the name of every login item')
+def _login_items() -> tuple[list[str], str | None]:
+    """Login item names, and a reason when macOS refused to answer.
+
+    An empty list and an error both used to look like "no login items", which
+    made a blocked Automation permission report success. The error is now
+    returned so the tool can say what really happened.
+    """
+    if not shutil.which("osascript"):
+        return [], "macOS didn't let me read login items: osascript is missing."
+    try:
+        r = _osa('tell application "System Events" to get the name of every login item')
+    except (OSError, subprocess.SubprocessError) as exc:
+        return [], f"macOS didn't let me read login items: {exc}"
     if r.returncode != 0:
-        return []
-    return [n.strip() for n in (r.stdout or "").split(",") if n.strip()]
+        detail = (r.stderr or "").strip().splitlines()
+        return [], (
+            "macOS didn't let me read login items"
+            + (f": {detail[-1][:160]}" if detail else " (allow Automation for System Events?)")
+        )
+    return [n.strip() for n in (r.stdout or "").split(",") if n.strip()], None
+
+
+def _focus_mode() -> str | None:
+    """The active Focus mode's name, or None when notifications can show."""
+    try:
+        path = Path.home() / "Library/DoNotDisturb/DB/Assertions.json"
+        if path.exists():
+            data = json.loads(path.read_text(encoding="utf-8"))
+            for entry in data.get("data") or []:
+                for record in entry.get("storeAssertionRecords") or []:
+                    details = record.get("assertionDetails") or {}
+                    reason = details.get("storeAssertionReason") or details.get(
+                        "assertionReason"
+                    )
+                    if reason:
+                        return str(reason)
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    try:  # macOS 11 and older
+        r = subprocess.run(
+            [
+                "defaults",
+                "-currentHost",
+                "read",
+                "com.apple.notificationcenterui",
+                "doNotDisturb",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if r.returncode == 0 and (r.stdout or "").strip().endswith("1"):
+            return "Do Not Disturb"
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
 
 
 def _notify(title: str, message: str) -> str:
-    safe_title = (title or "Ultron").replace('"', "'")
-    safe_message = (message or "").replace('"', "'")
-    r = _osa(
-        f'display notification "{safe_message}" with title "{safe_title}"',
-    )
-    return (
-        "Showed the notification."
-        if r.returncode == 0
-        else "macOS didn't allow the notification."
-    )
+    """Show a notification, or say what stopped it.
+
+    osascript returns 0 even when the banner is hidden, so the reasons macOS
+    will not show it are checked here and reported as failures.
+    """
+    if not shutil.which("osascript"):
+        return "macOS didn't show the notification: osascript is missing."
+    safe_title = " ".join((title or "Ultron").split()).replace('"', "'")[:120]
+    safe_message = " ".join((message or "").split()).replace('"', "'")[:300]
+    if not safe_message:
+        return "There is nothing to show in the notification."
+    focus = _focus_mode()
+    if focus:
+        return (
+            "macOS didn't show the notification: a Focus mode "
+            f"({focus}) is on, so banners are hidden."
+        )
+    r = _osa(f'display notification "{safe_message}" with title "{safe_title}"')
+    if r.returncode != 0:
+        detail = (r.stderr or "").strip().splitlines()
+        return "macOS didn't show the notification" + (
+            f": {detail[-1][:160]}" if detail else "."
+        )
+    return "Showed the notification."
 
 
 def _run_shortcut(name: str) -> str:
@@ -414,12 +491,17 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         }
 
     if name == "startup_apps":
-        return {"startup_apps": [{"name": n, "enabled": True} for n in _login_items()]}
+        items, error = _login_items()
+        if error:
+            return error
+        return {"startup_apps": [{"name": n, "enabled": True} for n in items]}
 
     if name == "set_startup_app":
         target = str(args.get("name", "")).strip().lower()
         enable = bool(args.get("enabled"))
-        items = _login_items()
+        items, error = _login_items()
+        if error:
+            return error
         hit = next((n for n in items if target and target in n.lower()), None)
         if not enable and hit is None:
             return f"No login item matches {target}."
@@ -483,17 +565,31 @@ def execute(action: str, args: dict[str, Any]) -> str:
         return f"Done. Deleted {deleted} temp files and freed about {freed / 2**20:.0f} MB. Files in use were skipped."
 
     if action == "set_startup":
-        name = args["name"].replace('"', "'")
-        script = (
-            f'tell application "System Events" to delete login item "{name}"'
-            if not args["enabled"]
-            else f'tell application "System Events" to make login item at end with properties {{name:"{name}", path:"{_app_bundles().get(name.lower(), Path("/Applications") / (name + ".app"))}"}}'
-        )
+        name = str(args["name"]).replace('"', "'")
+        if args["enabled"]:
+            bundle = _app_bundles().get(name.lower()) or _app_bundles(fresh=True).get(
+                name.lower()
+            )
+            script = (
+                'tell application "System Events" to make login item at end '
+                'with properties {name:"%s", path:"%s"}' % (name, bundle)
+            )
+            if bundle is None:
+                return (
+                    f"I can't find {name} in Applications, so I can't add it to "
+                    "login items."
+                )
+        else:
+            script = 'tell application "System Events" to delete login item "%s"' % (
+                name,
+            )
         r = _osa(script)
         if r.returncode != 0:
+            detail = (r.stderr or "").strip().splitlines()
             return (
-                f"macOS wouldn't change {name}: open System Settings > General > "
-                f"Login Items and change it there. {(r.stderr or '').strip()[:120]}"
+                f"macOS didn't change {name}: open System Settings > General > "
+                "Login Items and change it there"
+                + (f". {detail[-1][:120]}" if detail else ".")
             )
         return f"{name} will {'now' if args['enabled'] else 'no longer'} open at login."
 

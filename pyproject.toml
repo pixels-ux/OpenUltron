@@ -14,7 +14,19 @@ readme = "README.md"
 requires-python = ">=3.11,<3.14"
 license = {text = "Apache-2.0"}
 authors = [
-    {name = "Shaurya"},
+    {name = "Shaurya Rajput", email = "rshaurya2023@gmail.com"},
+]
+maintainers = [
+    {name = "Shaurya Rajput", email = "rshaurya2023@gmail.com"},
+]
+keywords = [
+    "ai",
+    "assistant",
+    "voice-assistant",
+    "local-first",
+    "macos",
+    "windows",
+    "llm",
 ]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -53,6 +65,12 @@ dependencies = [
     "tzdata>=2025.3",
     "websockets>=15.0.1",
 ]
+
+[project.urls]
+Homepage = "https://github.com/pixels-ux/OpenUltron"
+Repository = "https://github.com/pixels-ux/OpenUltron"
+Issues = "https://github.com/pixels-ux/OpenUltron/issues"
+Changelog = "https://github.com/pixels-ux/OpenUltron/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 dev = [

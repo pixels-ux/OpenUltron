@@ -9,6 +9,8 @@
 Say **"Ultron"**. Ask anything. Get a spoken answer in under a second.<br>
 Free cloud models when they're faster, a local model when you're offline, and your data stays on your machine.
 
+**Built and maintained by [Shaurya Rajput](https://github.com/pixels-ux).**
+
 [![Stars](https://img.shields.io/github/stars/pixels-ux/OpenUltron?style=social)](https://github.com/pixels-ux/OpenUltron/stargazers)
 [![License](https://img.shields.io/badge/license-Apache%202.0-green)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.11%E2%80%933.13-blue)](pyproject.toml)
@@ -342,4 +344,4 @@ Ultron is an independent project and is not affiliated with or endorsed by the O
 
 ## License
 
-[Apache 2.0](LICENSE)
+[Apache 2.0](LICENSE) © 2026 [Shaurya Rajput](https://github.com/pixels-ux)
