@@ -75,6 +75,19 @@ the setting back, so the reply shows the real level and whether the sound is on
 (`Muted.` / `Sound on.`). macOS has no stop for the system player, so `stop`
 pauses the track and says `Stopped <song>.`
 
+### Ultron's own browser
+
+`browser_open`, `browser_read`, `browser_click`, `browser_type`, `browser_key`
+and `browser_devtools` drive a separate browser window that Ultron owns, with its
+own profile. On Windows that is Microsoft Edge. On a Mac it is the first one
+found in `/Applications`: Google Chrome, then Microsoft Edge, then Brave, then
+Chromium. If none is installed, Ultron uses Playwright's own Chromium
+(`playwright install chromium`).
+
+The tools say "Ultron browser", not the name of a browser, because the browser
+depends on the machine. `browser_devtools` relaunches the Ultron browser with
+the developer tools open and keeps the page you were on.
+
 ### Typing into app windows
 
 `desktop_type` puts the caret in the window's text area when no field has it, so

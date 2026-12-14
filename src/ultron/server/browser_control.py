@@ -1,8 +1,8 @@
-"""Ultron browser control: a visible, separate "Ultron Edge" (own profile).
+"""Ultron browser control: a visible, separate "Ultron browser" (own profile).
 
 The user signs in to sites once, by hand, in this window; Ultron reuses those
 sessions but never types passwords (password fields are refused in code) and
-never touches the user's everyday Edge profile.
+never touches the user's everyday browser profile.
 
 Safety (OWASP LLM01/LLM06): page text is untrusted. Opening a site the user
 didn't name, and clicking anything that looks like buy/pay/send/delete/submit,
@@ -51,7 +51,7 @@ TOOLS = [
         "function": {
             "name": "browser_open",
             "description": (
-                "Open a URL in Ultron's own visible Edge window. Use this whenever the user says 'your browser' or "
+                "Open a URL in Ultron's own visible browser window. Use this whenever the user says 'your browser' or "
                 "'Ultron browser' (or 'Ultron browser'), or when you'll read, click, type or press keys (F12) on the site afterwards. "
                 "The user signs in to sites there once, by hand."
             ),
@@ -145,7 +145,7 @@ _KEYS = {
 
 
 class _Worker:
-    """Owns Playwright + the persistent Edge context on one thread."""
+    """Owns Playwright + the persistent browser context on one thread."""
 
     def __init__(self) -> None:
         self._jobs: queue.Queue = queue.Queue()
@@ -500,7 +500,7 @@ def _execute(action: str, args: dict[str, Any]) -> str:
         return _w().call(click)
 
     if action == "browser_devtools":
-        # Real F12: bring the Ultron Edge to the front and press F12 at the OS
+        # Real F12: bring the Ultron browser to the front and press F12 at the OS
         # level (instant, keeps the page and its state).
         import sys
         import time
