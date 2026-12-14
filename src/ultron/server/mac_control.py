@@ -528,8 +528,11 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             total, count = total + s, count + c
         if not count:
             return "There are no old temp files to clean."
+        size = (
+            f"{total / 2**20:.0f} MB" if total >= 2**20 else f"{total / 1024:.0f} KB"
+        )
         return {
-            "confirm": f"I can delete {count} temp files older than a day, freeing about {total / 2**20:.0f} MB. "
+            "confirm": f"I can delete {count} temp files older than a day, freeing about {size}. "
             "Say yes to clean them, or cancel.",
             "action": "clean_temp",
             "args": {},
@@ -542,16 +545,26 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         return {"startup_apps": [{"name": n, "enabled": True} for n in items]}
 
     if name == "set_startup_app":
-        target = str(args.get("name", "")).strip().lower()
+        target = str(args.get("name", "")).strip()
+        key = target.lower()
         enable = bool(args.get("enabled"))
         items, error = _login_items()
         if error:
             return error
-        hit = next((n for n in items if target and target in n.lower()), None)
+        hit = next((n for n in items if key and key in n.lower()), None)
         if not enable and hit is None:
             return f"No login item matches {target}."
         if enable and hit is not None:
             return f"{hit} already opens at login."
+        if enable:
+            # Use the app's real name, so the login item is not "calculator".
+            app = _app_name(target)
+            if app is None:
+                return (
+                    f"I can't find {target} in Applications, so I can't add it to "
+                    "login items."
+                )
+            target = app
         verb = "add" if enable else "remove"
         return {
             "confirm": f"I'm about to {verb} {hit or target} as a login item. Say yes to confirm, or cancel.",

@@ -98,6 +98,35 @@ def test_set_startup_app_reports_permission_failure(mac):
     assert "didn't let me read login items" in out
 
 
+def test_set_startup_enable_uses_the_app_name(mac):
+    mac.setattr(mac_control, "_osa", lambda *a, **k: done(stdout="\n"))
+    mac.setattr(mac_control, "_app_name", lambda _name: "Calculator")
+    args = {"name": "calculator", "enabled": True}
+    out = mac_control.run("set_startup_app", args, "")
+    assert out["args"]["name"] == "Calculator"
+    assert "add Calculator" in out["confirm"]
+
+
+def test_set_startup_enable_refuses_unknown_app(mac):
+    mac.setattr(mac_control, "_osa", lambda *a, **k: done(stdout="\n"))
+    mac.setattr(mac_control, "_app_name", lambda _name: None)
+    out = mac_control.run("set_startup_app", {"name": "Nope", "enabled": True}, "")
+    assert "can't find Nope" in out
+
+
+def test_clean_temp_shows_kilobytes_for_tiny_amounts(mac):
+    mac.setattr(mac_control, "_temp_dirs", lambda: [mac_control.Path("/tmp")])
+    mac.setattr(mac_control, "_dir_size", lambda _path, _cutoff: (2048, 2))
+    out = mac_control.run("clean_temp_files", {}, "")
+    assert "2 KB" in out["confirm"]
+
+
+def test_power_wording_names_the_mac(monkeypatch):
+    monkeypatch.setattr(assistant_tools, "_MAC", True)
+    out = assistant_tools.run("power", {"action": "sleep"}, "sleep")
+    assert "the Mac" in out["confirm"]
+
+
 def test_set_startup_app_prepares_change(mac):
     mac.setattr(mac_control, "_osa", lambda *a, **k: done(stdout="Spotify\n"))
     out = mac_control.run("set_startup_app", {"name": "Spotify", "enabled": False}, "")

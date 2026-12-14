@@ -1021,10 +1021,11 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             "shut_down": "shut down",
             "reboot": "restart",
         }.get(action, action)
+        device = "Mac" if _MAC else "PC"
         if action not in ("sleep", "restart", "shut down"):
-            return "I can sleep, restart or shut down the PC."
+            return f"I can sleep, restart or shut down the {device}."
         return {
-            "confirm": f"I'm about to {action} the PC. Unsaved work may be lost. Say yes to {action}, or cancel.",
+            "confirm": f"I'm about to {action} the {device}. Unsaved work may be lost. Say yes to {action}, or cancel.",
             "action": "power",
             "args": {"action": action},
         }
