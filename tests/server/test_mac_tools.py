@@ -82,7 +82,7 @@ def test_startup_apps_reports_permission_failure(mac):
 
 
 def test_startup_apps_lists_items(mac):
-    mac.setattr(mac_control, "_osa", lambda *a, **k: done(stdout="Spotify, Dropbox\n"))
+    mac.setattr(mac_control, "_osa", lambda *a, **k: done(stdout="Spotify\nDropbox\n"))
     out = mac_control.run("startup_apps", {}, "")
     assert [item["name"] for item in out["startup_apps"]] == ["Spotify", "Dropbox"]
 

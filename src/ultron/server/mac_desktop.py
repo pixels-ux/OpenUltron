@@ -106,6 +106,9 @@ _RISKY_KEYS = {
     "cmd+ctrl+q",
     "cmd+shift+delete",
     "ctrl+cmd+q",
+    "ctrl+command+q",
+    "control+command+q",
+    "cmd+alt+escape",
     "delete",
     "backspace",
 }
@@ -118,7 +121,6 @@ _MODS = {
     "alt": "option down",
     "option": "option down",
     "shift": "shift down",
-    "fn": "fn down",
 }
 # System Events key codes for keys that have no printable character.
 _KEY_CODES = {
@@ -157,18 +159,7 @@ _ACCESSIBILITY_MSG = (
     "Settings > Privacy & Security > Accessibility, turn on the app that runs "
     "Ultron (Terminal or Ultron), then ask again."
 )
-_ELEMENT_TYPES = {
-    "AXButton",
-    "AXLink",
-    "AXMenuItem",
-    "AXCheckBox",
-    "AXRadioButton",
-    "AXTextField",
-    "AXTextArea",
-    "AXPopUpButton",
-    "AXTabGroup",
-    "AXRow",
-}
+
 
 
 # -- helpers -------------------------------------------------------------------
@@ -183,20 +174,18 @@ def _osa(script: str, timeout: int = 20) -> subprocess.CompletedProcess:
     )
 
 
+def _safe(name: str) -> str:
+    """Keep a name inside an AppleScript string: no quotes, slashes or newlines."""
+    return re.sub(r'["\\\\\r\n]', "", name)
+
+
 def _failure(r: subprocess.CompletedProcess, what: str) -> str:
     """Turn an AppleScript error into a message the user can act on."""
     detail = (r.stderr or "").strip()
     low = detail.lower()
     if any(
         clue in low
-        for clue in (
-            "not authorized",
-            "assistive access",
-            "-1719",
-            "-1743",
-            "-25211",
-            "1002",
-        )
+        for clue in ("not authorized", "assistive access", "-1719", "-1743", "-25211")
     ):
         return f"macOS didn't {what}: {_ACCESSIBILITY_MSG}"
     return f"macOS didn't {what}" + (f": {detail.splitlines()[-1][:200]}" if detail else ".")
@@ -316,7 +305,7 @@ def _names(app: str, limit: int = 200) -> tuple[list[str], str | None]:
     script = (
         _WALK
         + 'tell application "System Events"\n'
-        '  tell application process "%s"\n' % app.replace('"', "'")
+        '  tell application process "%s"\n' % _safe(app)
         + "    try\n"
         "      set res to my walk(window 1, 0)\n"
         "    on error\n"
@@ -346,7 +335,7 @@ def _names(app: str, limit: int = 200) -> tuple[list[str], str | None]:
 def _focus(app: str) -> str | None:
     r = _osa(
         'tell application "System Events" to tell application process "%s" to set frontmost to true'
-        % app.replace('"', "'")
+        % _safe(app)
     )
     time.sleep(0.2)
     return None if r.returncode == 0 else _failure(r, f"focus {app}")
@@ -356,7 +345,7 @@ def _focused_subrole(app: str) -> str | None:
     r = _osa(
         'tell application "System Events" to tell application process "%s" '
         'to get subrole of (value of attribute "AXFocusedUIElement")'
-        % app.replace('"', "'")
+        % _safe(app)
     )
     return (r.stdout or "").strip() or None
 
@@ -365,8 +354,8 @@ def _click_element(app: str, name: str) -> str:
     script = (
         _FIND
         + 'tell application "System Events"\n'
-        '  tell application process "%s"\n' % app.replace('"', "'")
-        + '    set t to my findEl(window 1, "%s", 0)\n' % name.replace('"', "'")
+        '  tell application process "%s"\n' % _safe(app)
+        + '    set t to my findEl(window 1, "%s", 0)\n' % _safe(name)
         + '    if t is missing value then return "missing"\n'
         "    try\n"
         '      perform action "AXPress" of t\n'
@@ -409,11 +398,19 @@ def _press(combo: str) -> None:
 
 
 def _type(text: str) -> str | None:
-    r = _osa(
-        "tell application \"System Events\" to keystroke \"%s\""
-        % text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
-    )
-    return None if r.returncode == 0 else _failure(r, "type the text")
+    """Type text line by line; AppleScript keystroke has no newline character."""
+    for number, line in enumerate(text.split("\n")):
+        if number:
+            r = _osa('tell application "System Events" to key code 36')
+            if r.returncode != 0:
+                return _failure(r, "type the text")
+        if not line:
+            continue
+        safe = line.replace("\\", "").replace('"', "'")
+        r = _osa(f'tell application "System Events" to keystroke "{safe}"')
+        if r.returncode != 0:
+            return _failure(r, "type the text")
+    return None
 
 
 # -- tools -------------------------------------------------------------------------
@@ -509,9 +506,7 @@ def execute(action: str, args: dict[str, Any]) -> str:
             return error
         try:
             _press(args["keys"])
-        except ValueError as exc:
-            return str(exc)
-        except RuntimeError as exc:
+        except (ValueError, RuntimeError) as exc:
             return str(exc)
         return f"Pressed {args['keys']} in {app}."
     if action == "click":

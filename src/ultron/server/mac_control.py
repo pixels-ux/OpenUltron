@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -152,8 +153,6 @@ _PROTECTED = {
     "tccd",
     "securityd",
     "python",
-    "python3",
-    "python3.13",
     "node",
     "uv",
     "ollama",
@@ -253,6 +252,11 @@ def _osa(script: str, timeout: int = 15) -> subprocess.CompletedProcess:
     )
 
 
+def _safe(name: str) -> str:
+    """Keep a name inside an AppleScript string: no quotes, slashes or newlines."""
+    return re.sub(r'["\\\\\r\n]', "", name)
+
+
 def _app_name(name: str) -> str | None:
     """Resolve a spoken app name to an installed app's display name."""
     key = name.lower().strip().removesuffix(".app")
@@ -273,7 +277,11 @@ def _match_processes(name: str) -> list[psutil.Process]:
     procs = []
     for p in psutil.process_iter(["name", "username"]):
         exe = (p.info["name"] or "").lower().removesuffix(".app")
-        if exe in _PROTECTED or not p.info.get("username"):
+        if (
+            exe in _PROTECTED
+            or exe.startswith(("python", "node"))
+            or not p.info.get("username")
+        ):
             continue
         if exe in {want, alias.lower()} or (len(want) >= 4 and want in exe):
             procs.append(p)
@@ -308,8 +316,15 @@ def _login_items() -> tuple[list[str], str | None]:
     """
     if not shutil.which("osascript"):
         return [], "macOS didn't let me read login items: osascript is missing."
+    script = """
+tell application "System Events"
+  set AppleScript's text item delimiters to linefeed
+  set names to (name of every login item) as text
+  set AppleScript's text item delimiters to ""
+end tell
+return names"""
     try:
-        r = _osa('tell application "System Events" to get the name of every login item')
+        r = _osa(script)
     except (OSError, subprocess.SubprocessError) as exc:
         return [], f"macOS didn't let me read login items: {exc}"
     if r.returncode != 0:
@@ -318,7 +333,8 @@ def _login_items() -> tuple[list[str], str | None]:
             "macOS didn't let me read login items"
             + (f": {detail[-1][:160]}" if detail else " (allow Automation for System Events?)")
         )
-    return [n.strip() for n in (r.stdout or "").split(",") if n.strip()], None
+    # One name per line, so a name with a comma stays one item.
+    return [n.strip() for n in (r.stdout or "").splitlines() if n.strip()], None
 
 
 def _focus_mode() -> str | None:
@@ -540,7 +556,7 @@ def execute(action: str, args: dict[str, Any]) -> str:
         if app:
             # Ask the app to quit, so it can save or show its own dialog.
             _osa(f'tell application "{app}" to quit')
-        gone, alive = psutil.wait_procs(procs, timeout=5)
+        _gone, alive = psutil.wait_procs(procs, timeout=5)
         return (
             f"Closed {app or args['name']}."
             if not alive
@@ -565,20 +581,20 @@ def execute(action: str, args: dict[str, Any]) -> str:
         return f"Done. Deleted {deleted} temp files and freed about {freed / 2**20:.0f} MB. Files in use were skipped."
 
     if action == "set_startup":
-        name = str(args["name"]).replace('"', "'")
+        name = _safe(str(args["name"]))
         if args["enabled"]:
             bundle = _app_bundles().get(name.lower()) or _app_bundles(fresh=True).get(
                 name.lower()
-            )
-            script = (
-                'tell application "System Events" to make login item at end '
-                'with properties {name:"%s", path:"%s"}' % (name, bundle)
             )
             if bundle is None:
                 return (
                     f"I can't find {name} in Applications, so I can't add it to "
                     "login items."
                 )
+            script = (
+                'tell application "System Events" to make login item at end '
+                'with properties {name:"%s", path:"%s"}' % (name, bundle)
+            )
         else:
             script = 'tell application "System Events" to delete login item "%s"' % (
                 name,
