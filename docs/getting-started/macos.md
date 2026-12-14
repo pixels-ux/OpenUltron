@@ -88,6 +88,10 @@ The tools say "Ultron browser", not the name of a browser, because the browser
 depends on the machine. `browser_devtools` relaunches the Ultron browser with
 the developer tools open and keeps the page you were on.
 
+`browser_key` presses Enter, Tab, Escape (or `esc`), PageDown, PageUp, the arrow
+keys, Home, End, Backspace, Space and F5. F12 opens the developer tools. Any
+other key is refused with the list of keys Ultron can press.
+
 ### Typing into app windows
 
 `desktop_type` puts the caret in the window's text area when no field has it, so

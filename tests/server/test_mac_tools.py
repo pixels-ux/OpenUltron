@@ -445,6 +445,39 @@ def test_media_next_says_when_the_track_did_not_change(monkeypatch):
     assert "still the same track" in out
 
 
+class _FakePage:
+    keys: list[str] = []
+
+    class keyboard:
+        @staticmethod
+        def press(key):
+            _FakePage.keys.append(key)
+
+
+class _FakeWorker:
+    def _page(self):
+        return _FakePage()
+
+    def call(self, fn, timeout=60):
+        return fn(self)
+
+
+def test_browser_key_presses_the_real_key(monkeypatch):
+    _FakePage.keys = []
+    monkeypatch.setattr(browser_control, "_w", lambda: _FakeWorker())
+    assert browser_control.run("browser_key", {"key": "pagedown"}, "") == "Pressed PageDown."
+    assert browser_control.run("browser_key", {"key": "esc"}, "") == "Pressed Escape."
+    assert _FakePage.keys == ["PageDown", "Escape"]
+
+
+def test_browser_key_refuses_an_unknown_key(monkeypatch):
+    _FakePage.keys = []
+    monkeypatch.setattr(browser_control, "_w", lambda: _FakeWorker())
+    out = browser_control.run("browser_key", {"key": "ctrl+alt+del"}, "")
+    assert "I can press" in out
+    assert _FakePage.keys == []
+
+
 def test_browser_open_rejects_a_bad_host(monkeypatch):
     out = browser_control.run("browser_open", {"url": "not a url"}, "open it")
     assert "isn't a web address" in out
