@@ -31,7 +31,7 @@ and nothing changes on Windows.
 | `set_startup_app` | Adds or removes a login item (asks you first) |
 | `run_shortcut` | Runs an Apple Shortcut by name |
 | `notify` | Shows a macOS notification |
-| `media_control` | Music play/pause and next/previous, plus system volume |
+| `media_control` | Play/pause, next and previous for whatever is playing (Music, Spotify, VLC, Brave, Chrome, Safari), plus system volume |
 | `set_brightness` | Sets screen brightness (needs `brew install brightness`) |
 | `read_clipboard` | Reads the clipboard with `pbpaste` |
 | `lock_pc` | Locks the Mac (Control + Command + Q) |
@@ -45,6 +45,39 @@ and nothing changes on Windows.
 The app-usage tracker ("what apps did I use today?") also works on macOS. It
 reads the frontmost app with AppleScript and uses `ioreg` to see if you are
 away.
+
+### Music playing in a browser
+
+macOS shows only one "Now Playing" item. Ultron reads and controls it with
+[`nowplaying-cli`](https://github.com/kirtan-shah/nowplaying-cli), so the same
+commands work for Music, Spotify, VLC and browser players:
+
+```bash
+brew install nowplaying-cli
+```
+
+Without it, Ultron scripts Music, Spotify and VLC directly, and tells you that a
+browser cannot be controlled this way.
+
+Every media command is checked. Ultron reads the track before and after the
+command and reports what really happened:
+
+- `Paused Mann Mera - Original Version.`
+- `Now playing Sanam Re.`
+- `I sent next to …, but it is still the same track.` (the player had nothing queued)
+
+### Typing into app windows
+
+`desktop_type` puts the caret in the window's text area when no field has it, so
+Notes and TextEdit get the text. Before typing it checks the front window: if an
+open or save dialog is showing (TextEdit shows one on its first launch), it does
+not type and asks you to close the dialog or name a field. After typing it reads
+the field back and says when the text did not land.
+
+Safari gives its web page fields to macOS, so `desktop_elements` and
+`desktop_type` work on them. Brave and Chrome hide page contents unless you turn
+on web accessibility at `brave://accessibility` or `chrome://accessibility`;
+Ultron then says it could not find the field, and you can click it yourself.
 
 ### macOS permissions
 

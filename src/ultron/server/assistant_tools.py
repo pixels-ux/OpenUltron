@@ -20,6 +20,7 @@ from __future__ import annotations
 import base64
 import ctypes
 import io
+import json
 import logging
 import os
 import re
@@ -515,9 +516,65 @@ _MAC_COMMANDS = {
 # includes browsers such as Brave and Chrome. Scriptable players are the fallback.
 _MAC_NOWPLAYING = {
     "play_pause": "togglePlayPause",
-    "next": "nextTrack",
-    "previous": "previousTrack",
+    "next": "next",
+    "previous": "previous",
 }
+
+
+def _nowplaying_state(cli: str) -> dict[str, str]:
+    """Title, artist and playback rate of the track macOS shows as playing."""
+    r = subprocess.run(
+        [cli, "get", "--json", "title", "artist", "playbackRate"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    if r.returncode != 0:
+        return {}
+    try:
+        data = json.loads(r.stdout or "{}")
+    except ValueError:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {k: "" if v is None else str(v) for k, v in data.items()}
+
+
+def _nowplaying_media(cli: str, action: str, subcommand: str) -> str:
+    """Run a media command and report what really changed."""
+    label = action.replace("_", " ")
+    before = _nowplaying_state(cli)
+    r = subprocess.run([cli, subcommand], capture_output=True, text=True, timeout=15)
+    printed = (r.stdout or "") + (r.stderr or "")
+    # The tool prints its usage and exits 0 for an unknown command.
+    if r.returncode != 0 or "Example Usage" in printed:
+        detail = (r.stderr or "").strip().splitlines()
+        return f"nowplaying-cli couldn't {label}" + (
+            f": {detail[-1][:160]}" if detail else "."
+        )
+    after = before
+    for _ in range(8):
+        time.sleep(0.5)
+        after = _nowplaying_state(cli)
+        if action == "play_pause":
+            if after.get("playbackRate") != before.get("playbackRate"):
+                break
+        elif after.get("title") != before.get("title"):
+            break
+    title = after.get("title") or before.get("title") or "the track"
+    if action == "play_pause":
+        rate = after.get("playbackRate")
+        if rate == "0":
+            return f"Paused {title}."
+        if rate == "1":
+            return f"Playing {title}."
+        return f"Sent play/pause to {title}, but I couldn't see its new state."
+    if after.get("title") and after.get("title") != before.get("title"):
+        return f"Now playing {title}."
+    return (
+        f"I sent {action} to {title}, but it is still the same track. Some players "
+        "ignore next and previous when they have nothing queued."
+    )
 
 
 def _mac_running(app: str) -> bool:
@@ -543,15 +600,7 @@ def _mac_media(action: str, level: int | None = None) -> str:
     cli = shutil.which("nowplaying-cli")
     subcommand = _MAC_NOWPLAYING.get(action)
     if cli and subcommand:
-        r = subprocess.run(
-            [cli, subcommand], capture_output=True, text=True, timeout=10
-        )
-        if r.returncode == 0:
-            return f"Done: {action.replace('_', ' ')}."
-        detail = (r.stderr or "").strip().splitlines()
-        return f"nowplaying-cli couldn't {action.replace('_', ' ')}" + (
-            f": {detail[-1][:160]}" if detail else "."
-        )
+        return _nowplaying_media(cli, action, subcommand)
     for player in _MAC_PLAYERS:
         if not _mac_running(player):  # Music launches on first command, so check first
             continue

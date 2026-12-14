@@ -8,6 +8,7 @@ notifications, login items, desktop control and screen reading.
 
 from __future__ import annotations
 
+import json
 import subprocess
 
 import pytest
@@ -389,20 +390,66 @@ def test_desktop_type_accepts_text_that_landed(desktop):
     assert out == "Typed into Safari."
 
 
-def test_media_uses_nowplaying_cli_when_installed(monkeypatch):
+def _fake_nowplaying(monkeypatch, states, stdout="", returncode=0):
+    """Fake nowplaying-cli: one state per `get`, then the states run out."""
     monkeypatch.setattr(
-        assistant_tools.shutil, "which", lambda name: "/opt/homebrew/bin/nowplaying-cli"
+        assistant_tools.shutil,
+        "which",
+        lambda _name: "/opt/homebrew/bin/nowplaying-cli",
     )
-    seen = {}
+    monkeypatch.setattr(assistant_tools.time, "sleep", lambda _s: None)
+    seen = []
 
     def fake_run(cmd, **_kwargs):
-        seen["cmd"] = cmd
-        return done()
+        seen.append(cmd)
+        if cmd[1] == "get":
+            reads = sum(1 for c in seen if c[1] == "get")
+            state = states[min(reads - 1, len(states) - 1)]
+            return done(stdout=json.dumps(state))
+        return done(returncode=returncode, stdout=stdout)
 
     monkeypatch.setattr(assistant_tools.subprocess, "run", fake_run)
+    return seen
+
+
+def test_media_pauses_and_names_the_track(monkeypatch):
+    seen = _fake_nowplaying(
+        monkeypatch,
+        [
+            {"title": "Song A", "artist": "Singer", "playbackRate": "1"},
+            {"title": "Song A", "artist": "Singer", "playbackRate": "0"},
+        ],
+    )
+    assert assistant_tools._mac_media("play_pause") == "Paused Song A."
+    assert ["/opt/homebrew/bin/nowplaying-cli", "togglePlayPause"] in seen
+
+
+def test_media_next_reports_the_new_track(monkeypatch):
+    seen = _fake_nowplaying(
+        monkeypatch,
+        [
+            {"title": "Song A", "artist": "Singer", "playbackRate": "1"},
+            {"title": "Song B", "artist": "Singer", "playbackRate": "1"},
+        ],
+    )
+    assert assistant_tools._mac_media("next") == "Now playing Song B."
+    assert ["/opt/homebrew/bin/nowplaying-cli", "next"] in seen
+
+
+def test_media_next_says_when_the_track_did_not_change(monkeypatch):
+    _fake_nowplaying(
+        monkeypatch,
+        [{"title": "Song A", "artist": "Singer", "playbackRate": "1"}],
+    )
+    out = assistant_tools._mac_media("next")
+    assert "still the same track" in out
+
+
+def test_media_treats_the_usage_text_as_a_failure(monkeypatch):
+    usage = "Example Usage:\n\tnowplaying-cli get"
+    _fake_nowplaying(monkeypatch, [{"title": "Song A"}], stdout=usage)
     out = assistant_tools._mac_media("play_pause")
-    assert out == "Done: play pause."
-    assert seen["cmd"][1] == "togglePlayPause"
+    assert "couldn't play pause" in out
 
 
 def test_media_message_names_browsers(monkeypatch):
