@@ -136,6 +136,9 @@ uv sync --extra desktop --group desktop-native --extra ultron-desktop
 .venv/bin/python -m ultron.ultron_desktop --open
 ```
 
+Or double-click **`Start Ultron.command`** in the project folder, the macOS twin
+of `Start Ultron.cmd`.
+
 The orb sits on top of every window, dims while paused and brightens while it
 hears, thinks and speaks. Drag it to move it, click it to open the HUD. Right
 click (or Control-click) opens the same menu as the Windows tray:
@@ -160,7 +163,9 @@ leave the Mac.
 ### Not available on macOS yet
 
 - The HUD in the browser works (`uv run ultron gui`, then
-  `http://localhost:5173/ultron`), but the Tauri window is not built for macOS.
+  `http://localhost:5173/ultron`). The release workflow also builds the Tauri
+  window for macOS (`macos-15`, universal), but I have not tested that window on
+  a Mac; the orb is the tested desktop UI.
 - Exact brightness needs `brew install brightness`. Without it, Ultron steps the
   brightness keys, which is approximate. If a step fails, Ultron puts the screen
   back to full brightness so it is never left dark.

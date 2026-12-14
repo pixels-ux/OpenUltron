@@ -55,7 +55,22 @@ def capture_screen_to_temp() -> str:
             )
         return path
 
-    # Non-Windows: optional backends.
+    if sys.platform == "darwin":
+        # macOS ships screencapture, so no extra package is needed here.
+        proc = subprocess.run(
+            ["screencapture", "-x", path],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        if proc.returncode == 0 and os.path.exists(path) and os.path.getsize(path):
+            return path
+        raise RuntimeError(
+            "screen capture failed: "
+            + (proc.stderr.strip() or "no image written (Screen Recording off?)")
+        )
+
+    # Other platforms: optional backends.
     try:
         import mss  # type: ignore
 

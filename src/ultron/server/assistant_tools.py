@@ -426,7 +426,14 @@ def _screen_permission_message() -> str:
 def read_screen(question: str) -> str:
     if _screen_recording_allowed() is False:
         raise RuntimeError(_screen_permission_message())
-    from PIL import ImageGrab
+    try:
+        from PIL import ImageGrab
+    except ImportError as exc:
+        raise RuntimeError(
+            "I can't read the screen: the image library (Pillow) is missing. "
+            "Install it with 'uv pip install pillow', or run "
+            "'uv sync --extra desktop'."
+        ) from exc
     try:
         img = ImageGrab.grab()
     except Exception as exc:

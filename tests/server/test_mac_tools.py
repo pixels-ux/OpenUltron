@@ -9,6 +9,7 @@ notifications, login items, desktop control and screen reading.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 
 import pytest
@@ -511,6 +512,34 @@ def test_type_keeps_plain_text_on_the_keyboard(desktop):
     assert mac_desktop._type("plain text") is None
     assert cmd_calls == []
     assert any("keystroke" in s for s in typed)
+
+
+def test_cli_screen_capture_uses_screencapture_on_mac(monkeypatch):
+    from ultron.cli import _screen
+
+    def fake_run(cmd, **_kwargs):
+        assert cmd[0] == "screencapture"
+        with open(cmd[-1], "wb") as fh:
+            fh.write(b"png")
+        return done()
+
+    monkeypatch.setattr(_screen.sys, "platform", "darwin")
+    monkeypatch.setattr(_screen.subprocess, "run", fake_run)
+    path = _screen.capture_screen_to_temp()
+    assert path.endswith(".png")
+    os.remove(path)
+
+
+def test_screen_capture_error_is_clear(monkeypatch):
+    from ultron.cli import _screen
+
+    def fake_run(cmd, **_kwargs):
+        return done(returncode=1, stderr="permission denied")
+
+    monkeypatch.setattr(_screen.sys, "platform", "darwin")
+    monkeypatch.setattr(_screen.subprocess, "run", fake_run)
+    with pytest.raises(RuntimeError, match="permission denied"):
+        _screen.capture_screen_to_temp()
 
 
 def test_tray_state_file_has_the_windows_menu_items(tmp_path, monkeypatch):
