@@ -351,7 +351,9 @@ def test_media_message_names_browsers(monkeypatch):
 
 def test_desktop_type_reports_success(desktop):
     desktop.setattr(mac_desktop, "_focused_subrole", lambda _app: "AXTextField")
+    desktop.setattr(mac_desktop, "_front_window_dialog", lambda _app: False)
     desktop.setattr(mac_desktop, "_type", lambda _text: None)
+    desktop.setattr(mac_desktop, "_focused_value", lambda _app: "hello there")
     assert (
         mac_desktop.run("desktop_type", {"text": "hello"}, "") == "Typed into Safari."
     )
