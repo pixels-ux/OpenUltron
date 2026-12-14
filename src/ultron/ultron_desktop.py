@@ -45,6 +45,8 @@ SETTINGS = HOME_DIR / "desktop.json"
 _MAC = sys.platform == "darwin"
 START_LABEL = "Start at login" if _MAC else "Start with Windows"
 LAUNCH_AGENT = Path.home() / "Library" / "LaunchAgents" / "com.ultron.desktop.plist"
+TRAY_STATE = HOME_DIR / "tray_state.json"
+TRAY_CMD = HOME_DIR / "tray_cmd.json"
 API = "http://127.0.0.1:8000"
 HUD_PORT = 5173  # ensure_services moves API/HUD to free ports if other apps hold these
 HUD = "http://localhost:5173/ultron"  # vite binds IPv6 localhost; 127.0.0.1 gives a network error
@@ -1087,6 +1089,7 @@ class UltronApp:
         self.conversing = False
         self.state = ""
         self.icon = None
+        self.tray = None
         self.done = False
 
     def _image(self, rgb):
@@ -1099,11 +1102,83 @@ class UltronApp:
         return img
 
     def set_state(self, state: str) -> None:
-        if state == self.state or self.icon is None:
+        if state == self.state:
             return
         self.state = state
+        if self.tray is not None:
+            self._tray_state()
+            return
+        if self.icon is None:
+            return
         self.icon.icon = self._image(self.COLORS[state])
         self.icon.title = self.TIPS[state]
+
+    # -- macOS menu-bar icon (own process) ------------------------------------
+
+    def _tray_state(self) -> None:
+        """Tell the tray process what to show and tick in its menu."""
+        if not _MAC:
+            return
+        try:
+            TRAY_STATE.write_text(
+                json.dumps(
+                    {
+                        "state": self.state or "starting",
+                        "tip": self.TIPS.get(self.state or "starting", "Ultron"),
+                        "widget": self.s.get("widget", True),
+                        "listening": self.s["listening"],
+                        "private_voice": self.s["private_voice"],
+                        "mic": self.s.get("mic", ""),
+                        "mics": list_mics(),
+                        "autostart": autostart_on(),
+                        "start_label": START_LABEL,
+                    }
+                )
+            )
+        except OSError:
+            log.warning("Could not write the tray state", exc_info=True)
+
+    def _tray_start(self) -> None:
+        self._tray_state()
+        self.tray = subprocess.Popen(  # noqa: S603
+            [sys.executable, "-m", "ultron.ultron_tray"],
+            cwd=ROOT,
+            stdout=open(HOME_DIR / "desktop-tray.log", "ab"),  # noqa: SIM115
+            stderr=subprocess.STDOUT,
+            creationflags=NOWIN,
+        )
+        threading.Thread(target=self._tray_poll, daemon=True, name="ultron-tray").start()
+
+    def _tray_poll(self) -> None:
+        """Apply the menu item the user clicked in the tray process."""
+        while not self.done:
+            try:
+                data = json.loads(TRAY_CMD.read_text())
+                TRAY_CMD.unlink(missing_ok=True)
+            except (OSError, ValueError):
+                time.sleep(0.4)
+                continue
+            cmd = data.get("cmd")
+            try:
+                if cmd == "open":
+                    open_hud()
+                elif cmd == "toggle_widget":
+                    self.toggle_widget()
+                elif cmd == "toggle":
+                    self.toggle(str(data.get("key", "")))
+                elif cmd == "mic":
+                    self.s["mic"] = str(data.get("name", ""))
+                    save_settings(self.s)
+                    self.ears.restart.set()
+                    self._tray_state()
+                elif cmd == "autostart":
+                    set_autostart(not autostart_on())
+                    self._tray_state()
+                elif cmd == "quit":
+                    self.quit()
+            except Exception as exc:  # one bad click must not stop the tray
+                log.warning("Tray action %s failed: %s", cmd, exc)
+            time.sleep(0.4)
 
     def _events(self) -> None:
         """Speak reminders / morning brief and pause while the HUD listens."""
@@ -1132,16 +1207,20 @@ class UltronApp:
 
     def toggle(self, key: str) -> None:
         """Flip a setting and act on it (used by both the tray and the orb menu)."""
+        if key not in self.s:
+            return
         self.s[key] = not self.s[key]
         save_settings(self.s)
         if key == "listening" and not self.s[key]:
             self.mouth.stop()
+        self._tray_state()
 
     def _set_mic(self, name: str):
         def fn(_icon, _item):
             self.s["mic"] = name
             save_settings(self.s)
             self.ears.restart.set()
+            self._tray_state()
 
         return fn
 
@@ -1188,11 +1267,17 @@ class UltronApp:
     def toggle_widget(self) -> None:
         self.s["widget"] = not self.s.get("widget", True)
         save_settings(self.s)
+        self._tray_state()
 
     def quit(self, icon=None, _item=None) -> None:
         self.mouth.stop()
         stop_services()
         self.done = True
+        if self.tray is not None:
+            self.tray.terminate()
+            self.tray = None
+            for path in (TRAY_STATE, TRAY_CMD):
+                path.unlink(missing_ok=True)
         if icon is not None:
             icon.stop()
 
@@ -1205,12 +1290,18 @@ class UltronApp:
 
     def run(self) -> None:
         if _MAC:
-            # pystray and Tk both need the main thread, so macOS runs the orb
-            # (with its menu) and keeps the same features in that menu.
+            # Same UI as Windows: menu-bar icon plus the orb. Tk and pystray
+            # crash in one process here, so the tray gets its own process.
+            self._tray_start()
             threading.Thread(
                 target=self._boot, daemon=True, name="ultron-boot"
             ).start()
-            Widget(self).run()
+            try:
+                Widget(self).run()
+            finally:
+                if self.tray is not None:
+                    self.tray.terminate()
+                    self.tray = None
             return
         import pystray
 

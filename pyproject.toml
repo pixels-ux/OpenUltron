@@ -196,6 +196,8 @@ browser = [
 # screenshots for local screen reading, calendar feed, natural voice.
 ultron-desktop = [
     "pystray>=0.19",
+    # pystray's macOS tray uses AppKit; without it the tray cannot start.
+    "pyobjc-framework-Cocoa>=10; sys_platform == 'darwin'",
     "pillow>=10.0",
     "openwakeword>=0.6",
     "edge-tts>=7.0",

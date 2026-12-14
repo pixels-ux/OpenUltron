@@ -1,0 +1,148 @@
+"""The Ultron menu-bar icon, as its own process on macOS.
+
+Tk and pystray cannot share one process on a Mac: both want the application
+event loop and Tk crashes when pystray's NSApplication is created first. The
+desktop app therefore starts this file as a child process, and the two talk
+through two small files:
+
+- ``tray_state.json`` (desktop -> tray): state, tooltip, menu ticks, microphones
+- ``tray_cmd.json`` (tray -> desktop): the menu item the user clicked
+
+Windows keeps its normal in-process tray; nothing here runs there.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+
+import pystray
+from PIL import Image, ImageDraw
+from pystray import MenuItem as Item
+
+from ultron.core.paths import get_config_dir
+
+HOME = get_config_dir()
+STATE = HOME / "tray_state.json"
+CMD = HOME / "tray_cmd.json"
+
+COLORS = {
+    "idle": (255, 40, 30),
+    "follow": (255, 90, 40),
+    "hearing": (255, 70, 50),
+    "thinking": (255, 150, 30),
+    "speaking": (255, 30, 20),
+    "paused": (110, 110, 110),
+    "error": (180, 0, 200),
+    "starting": (110, 110, 110),
+}
+TIPS = {
+    "idle": 'Ultron: say "Ultron"',
+    "follow": "Ultron: listening for your follow-up",
+    "hearing": "Ultron: hearing you",
+    "thinking": "Ultron: thinking",
+    "speaking": "Ultron: speaking",
+    "paused": "Ultron: microphone off",
+    "error": "Ultron: microphone problem (see desktop.log)",
+    "starting": "Ultron: starting up",
+}
+
+
+def _state() -> dict:
+    try:
+        return json.loads(STATE.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _send(cmd: str, **data) -> None:
+    data.update({"cmd": cmd, "ts": time.time()})
+    try:
+        CMD.write_text(json.dumps(data))
+    except OSError:
+        pass
+
+
+def _image(rgb) -> Image.Image:
+    img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.ellipse((4, 4, 60, 60), outline=rgb + (255,), width=6)
+    d.ellipse((22, 22, 42, 42), fill=rgb + (255,))
+    return img
+
+
+def _flag(key: str):
+    return lambda _item: bool(_state().get(key))
+
+
+def _is_mic(name: str):
+    return lambda _item: _state().get("mic", "") == name
+
+
+def _menu():
+    mics = [
+        Item(
+            name,
+            lambda *_a, n=name: _send("mic", name=n),
+            checked=_is_mic(name),
+            radio=True,
+        )
+        for name in _state().get("mics", [])
+    ]
+    return pystray.Menu(
+        Item("Open Ultron", lambda *_: _send("open"), default=True),
+        Item(
+            "Floating widget",
+            lambda *_: _send("toggle_widget"),
+            checked=_flag("widget"),
+        ),
+        Item(
+            'Listening ("Ultron")',
+            lambda *_: _send("toggle", key="listening"),
+            checked=_flag("listening"),
+        ),
+        Item(
+            "Private voice (offline, robotic)",
+            lambda *_: _send("toggle", key="private_voice"),
+            checked=_flag("private_voice"),
+        ),
+        Item("Microphone", pystray.Menu(*mics) if mics else pystray.Menu()),
+        Item(
+            _state().get("start_label", "Start at login"),
+            lambda *_: _send("autostart"),
+            checked=_flag("autostart"),
+        ),
+        pystray.Menu.SEPARATOR,
+        Item("Quit Ultron", lambda *_: _send("quit")),
+    )
+
+
+def _follow(icon: pystray.Icon) -> None:
+    """Keep the icon and tooltip in step with the desktop app."""
+    while True:
+        time.sleep(1.0)
+        state = _state()
+        name = state.get("state") or "starting"
+        try:
+            icon.icon = _image(COLORS.get(name, COLORS["starting"]))
+            icon.title = state.get("tip") or TIPS.get(name, "Ultron")
+        except Exception:  # the icon may be going away; keep trying
+            pass
+
+
+def main() -> None:
+    state = _state()
+    name = state.get("state") or "starting"
+    icon = pystray.Icon(
+        "ultron",
+        _image(COLORS.get(name, COLORS["starting"])),
+        state.get("tip") or TIPS.get(name, "Ultron"),
+        _menu(),
+    )
+    threading.Thread(target=_follow, args=(icon,), daemon=True).start()
+    icon.run()
+
+
+if __name__ == "__main__":
+    main()

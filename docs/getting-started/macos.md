@@ -147,14 +147,20 @@ click (or Control-click) opens the same menu as the Windows tray:
 - Start at login (a `~/Library/LaunchAgents/com.ultron.desktop.plist` file)
 - Quit Ultron
 
-One difference: macOS has no menu-bar icon, so those items live in the orb's
-menu instead of a tray icon. Private voice uses the built-in macOS `say` voice,
-so private replies never leave the Mac.
+The menu-bar icon matches the Windows tray icon: the same items, the same
+colour per state, and the same tooltip. macOS cannot run Tk and the tray in one
+process (they fight over the application event loop and Tk crashes), so the
+tray runs as a small child process and the two exchange two files in
+`~/.openjarvis`: `tray_state.json` and `tray_cmd.json`. Clicking an item there
+changes the running app, and the app updates the icon.
+
+Private voice uses the built-in macOS `say` voice, so private replies never
+leave the Mac.
 
 ### Not available on macOS yet
 
-- The menu-bar tray icon is Windows-only; use the orb menu instead. The HUD in
-  the browser (`uv run ultron gui`, then `http://localhost:5173/ultron`) works.
+- The HUD in the browser works (`uv run ultron gui`, then
+  `http://localhost:5173/ultron`), but the Tauri window is not built for macOS.
 - Exact brightness needs `brew install brightness`. Without it, Ultron steps the
   brightness keys, which is approximate. If a step fails, Ultron puts the screen
   back to full brightness so it is never left dark.

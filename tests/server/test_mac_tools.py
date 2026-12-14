@@ -513,6 +513,26 @@ def test_type_keeps_plain_text_on_the_keyboard(desktop):
     assert any("keystroke" in s for s in typed)
 
 
+def test_tray_state_file_has_the_windows_menu_items(tmp_path, monkeypatch):
+    from ultron import ultron_desktop as desktop
+
+    target = tmp_path / "tray_state.json"
+    monkeypatch.setattr(desktop, "_MAC", True)
+    monkeypatch.setattr(desktop, "TRAY_STATE", target)
+    monkeypatch.setattr(desktop, "list_mics", lambda: ["Mic A"])
+    monkeypatch.setattr(desktop, "autostart_on", lambda: False)
+    app = desktop.UltronApp.__new__(desktop.UltronApp)
+    app.s = {"widget": False, "listening": True, "private_voice": True, "mic": "Mic A"}
+    app.state = "thinking"
+    app._tray_state()
+    data = json.loads(target.read_text())
+    assert data["state"] == "thinking"
+    assert data["mics"] == ["Mic A"]
+    assert data["private_voice"] is True
+    assert data["widget"] is False
+    assert data["start_label"] == "Start at login"
+
+
 def test_autostart_round_trip_on_mac(tmp_path, monkeypatch):
     from ultron import ultron_desktop as desktop
 
