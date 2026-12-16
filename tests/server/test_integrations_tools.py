@@ -270,6 +270,139 @@ def test_watch_rejects_unsupported_app(app_env):
         store.close()
 
 
+def test_app_adapter_error_paths(app_env, monkeypatch):
+    from ultron.server import assistant_tools, ultron_brain
+
+    perform = integrations.perform_app_action
+    with pytest.raises(ValueError, match="Unknown app"):
+        perform("bogus", "read", {})
+    with pytest.raises(ValueError, match="params must be an object"):
+        perform("github", "read", "bad")
+
+    with pytest.raises(ValueError, match="does not support"):
+        perform("gmail", "archive", {})
+    with pytest.raises(ValueError, match="needs 'to'"):
+        perform("gmail", "send_email", {})
+    with pytest.raises(ValueError, match="valid email"):
+        perform("gmail", "send_email", {"to": "bad", "body": "x"})
+    with pytest.raises(ValueError, match="needs a body"):
+        perform("gmail", "send_email", {"to": "a@b.co"})
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("SMTP down")
+
+    monkeypatch.setattr(
+        ultron_brain,
+        "check_email",
+        lambda limit: {"messages": [{"subject": "invoice"}]},
+    )
+    monkeypatch.setattr(ultron_brain, "send_email", boom)
+    assert perform("gmail", "read", {"query": "invoice"})["messages"]
+    with pytest.raises(RuntimeError, match="SMTP down"):
+        perform("gmail", "send_email", {"to": "a@b.co", "body": "hi"})
+
+    monkeypatch.setattr(
+        assistant_tools, "calendar_events", lambda day, days: {"events": []}
+    )
+    assert perform("google_calendar", "read", {}) == {"events": []}
+    with pytest.raises(ValueError, match="needs a title"):
+        perform("google_calendar", "schedule_event", {"start": "2030-01-01 10:00"})
+    with pytest.raises(ValueError, match="needs a start"):
+        perform("google_calendar", "schedule_event", {"title": "Meet"})
+    with pytest.raises(ValueError, match="does not support"):
+        perform("google_calendar", "delete", {})
+
+    with pytest.raises(ValueError, match="not set up"):
+        perform("slack", "read", {"channel": "#dev"})
+    monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-test")
+    with pytest.raises(ValueError, match="needs a channel"):
+        perform("slack", "send_message", {"text": "hi"})
+    with pytest.raises(ValueError, match="needs message text"):
+        perform("slack", "send_message", {"channel": "C123456789"})
+    with pytest.raises(ValueError, match="does not support"):
+        perform("slack", "delete", {"channel": "C123456789"})
+    monkeypatch.setattr(
+        integrations.httpx,
+        "post",
+        lambda *a, **k: _Response({"ok": False, "error": "channel_not_found"}),
+    )
+    with pytest.raises(RuntimeError, match="channel_not_found"):
+        perform("slack", "read", {"channel": "#missing"})
+    monkeypatch.setattr(
+        integrations.httpx, "post", lambda *a, **k: _Response({}, status=500)
+    )
+    with pytest.raises(RuntimeError, match="HTTP 500"):
+        perform("slack", "read", {"channel": "C123456789"})
+
+    with pytest.raises(ValueError, match="does not support"):
+        perform("notion", "delete", {})
+    with pytest.raises(ValueError, match="not set up"):
+        perform("notion", "search", {})
+    monkeypatch.setenv("NOTION_TOKEN", "ntn_test")
+    with pytest.raises(ValueError, match="needs page_id"):
+        perform("notion", "read_page", {})
+    with pytest.raises(ValueError, match="needs a parent_id"):
+        perform("notion", "create_page", {"title": "Row"})
+    with pytest.raises(ValueError, match="parent_type"):
+        perform(
+            "notion",
+            "create_page",
+            {"parent_id": "p", "parent_type": "block", "title": "Row"},
+        )
+    with pytest.raises(ValueError, match="needs a title"):
+        perform("notion", "create_page", {"parent_id": "p"})
+    with pytest.raises(ValueError, match="needs a title"):
+        perform("notion", "create_page", {"parent_id": "p", "title": " "})
+    monkeypatch.setattr(
+        integrations.httpx, "post", lambda *a, **k: _Response({}, status=401)
+    )
+    with pytest.raises(RuntimeError, match="HTTP 401"):
+        perform("notion", "search", {})
+
+    with pytest.raises(ValueError, match="does not support"):
+        perform("github", "delete", {})
+    with pytest.raises(ValueError, match="not set up"):
+        perform("github", "read", {})
+    monkeypatch.setenv("GITHUB_TOKEN", "test-token")
+    with pytest.raises(ValueError, match="need 'repo'"):
+        perform("github", "list_issues", {})
+    with pytest.raises(ValueError, match="owner/name"):
+        perform("github", "list_issues", {"repo": "not-a-repo/"})
+    with pytest.raises(ValueError, match="needs 'repo'"):
+        perform("github", "create_issue", {"title": "Bug"})
+    with pytest.raises(ValueError, match="needs a title"):
+        perform("github", "create_issue", {"repo": "o/r"})
+    monkeypatch.setattr(
+        integrations.httpx, "get", lambda *a, **k: _Response({}, status=403)
+    )
+    with pytest.raises(RuntimeError, match="HTTP 403"):
+        perform("github", "list_issues", {"repo": "o/r"})
+
+    with pytest.raises(ValueError, match="not set up"):
+        perform("linear", "list_issues", {})
+    with pytest.raises(ValueError, match="does not support"):
+        perform("linear", "delete", {})
+    monkeypatch.setenv("LINEAR_API_KEY", "lin_api_test")
+    with pytest.raises(ValueError, match="needs team_id"):
+        perform("linear", "create_issue", {"title": "Bug"})
+    with pytest.raises(ValueError, match="needs a title"):
+        perform("linear", "create_issue", {"team_id": "T1"})
+    monkeypatch.setattr(
+        integrations.httpx,
+        "post",
+        lambda *a, **k: _Response({"errors": [{"message": "bad query"}]}),
+    )
+    with pytest.raises(RuntimeError, match="bad query"):
+        perform("linear", "list_issues", {})
+    monkeypatch.setattr(
+        integrations.httpx,
+        "post",
+        lambda *a, **k: _Response({"data": {"issueCreate": {"success": False}}}),
+    )
+    with pytest.raises(RuntimeError, match="did not create"):
+        perform("linear", "create_issue", {"team_id": "T1", "title": "Bug"})
+
+
 def test_mcp_tool_write_requires_confirmation(app_env, monkeypatch):
     monkeypatch.setattr(integrations, "mcp_needs_approval", lambda name: True)
     pending = control.run(

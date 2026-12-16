@@ -11,6 +11,7 @@ from __future__ import annotations
 import csv
 import html
 import io
+import ipaddress
 import math
 import os
 import re
@@ -20,6 +21,7 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from ultron.core.paths import get_config_dir
 
@@ -51,6 +53,7 @@ _HEX_COLOR = re.compile(
 )
 _FORMULA_START = re.compile(r"[=+\-@]")
 _NEGATIVE_NUMBER = re.compile(r"[+-]\d+(?:\.\d+)?")
+_HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 
 
 def _csv_cell(value: Any) -> str:
@@ -79,12 +82,66 @@ def _title(value: Any) -> str:
     return text
 
 
+def _ascii_host(host: str) -> str:
+    if ":" in host:
+        try:
+            return f"[{ipaddress.IPv6Address(host)}]"
+        except ValueError:
+            return ""
+    try:
+        ascii_host = host.encode("idna").decode("ascii").lower()
+    except UnicodeError:
+        return ""
+    if len(ascii_host) > 253:
+        return ""
+    if not all(_HOST_LABEL.fullmatch(label) for label in ascii_host.split(".")):
+        return ""
+    return ascii_host
+
+
+def _trusted_public_base(raw: str) -> str:
+    """Validate ULTRON_PUBLIC_URL as an absolute http(s) base, or return ''."""
+    text = str(raw or "").strip()
+    if not text or any(ch.isspace() or ord(ch) < 32 for ch in text):
+        return ""
+    try:
+        parts = urlsplit(text)
+        port = parts.port
+    except ValueError:
+        return ""
+    scheme = parts.scheme.lower()
+    if scheme not in {"http", "https"} or not parts.hostname:
+        return ""
+    if parts.username is not None or parts.password is not None:
+        return ""
+    if parts.query or parts.fragment:
+        return ""
+    if parts.path not in {"", "/"} and not parts.path.startswith("/"):
+        return ""
+    host = _ascii_host(parts.hostname)
+    if not host:
+        return ""
+    if port is not None and not 1 <= port <= 65535:
+        return ""
+    path = parts.path.rstrip("/")
+    if ".." in path.split("/"):
+        return ""
+    netloc = f"{host}:{port}" if port is not None else host
+    return f"{scheme}://{netloc}{path}"
+
+
+def _local_port() -> int:
+    raw = os.environ.get("ULTRON_API_PORT", "").strip()
+    if raw.isdigit():
+        port = int(raw)
+        if 1 <= port <= 65535:
+            return port
+    return 8000
+
+
 def share_base_url() -> str:
-    base = os.environ.get("ULTRON_PUBLIC_URL", "").strip().rstrip("/")
-    if base:
-        return base
-    port = os.environ.get("ULTRON_API_PORT", "8000").strip() or "8000"
-    return f"http://localhost:{port}"
+    base = _trusted_public_base(os.environ.get("ULTRON_PUBLIC_URL", ""))
+    return base or f"http://localhost:{_local_port()}"
 
 
 def share_url(token: str) -> str:

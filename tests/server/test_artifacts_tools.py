@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 fastapi = pytest.importorskip("fastapi")
@@ -102,6 +104,151 @@ def test_slides_sheets_dashboard_whiteboard_design(app_env):
     )["artifact"]
     design_svg = artifacts.ArtifactStore().read(design["token"])[1].decode()
     assert "Launch" in design_svg and "&lt;soon&gt;" in design_svg
+
+
+def test_share_base_url_validates_public_url(app_env, monkeypatch):
+    monkeypatch.delenv("ULTRON_API_PORT", raising=False)
+
+    def base(raw, port=None):
+        monkeypatch.setenv("ULTRON_PUBLIC_URL", raw)
+        if port is None:
+            monkeypatch.delenv("ULTRON_API_PORT", raising=False)
+        else:
+            monkeypatch.setenv("ULTRON_API_PORT", port)
+        return artifacts.share_base_url()
+
+    for bad in (
+        "",
+        "   ",
+        "not-a-url",
+        "example.com/share",
+        "ftp://share.example.com",
+        "javascript:alert(1)",
+        "//share.example.com",
+        "https://user:pass@share.example.com",
+        "https://share.example.com/?token=1",
+        "https://share.example.com/#part",
+        "https://share.example.com/a/../b",
+        "https://share.example.com:99999",
+        "https://exa mple.com",
+        "http://",
+    ):
+        assert base(bad) == "http://localhost:8000"
+    assert base("", port="9123") == "http://localhost:9123"
+    assert base("", port="bad") == "http://localhost:8000"
+    assert base("", port="70000") == "http://localhost:8000"
+
+    assert base("https://share.example.com/") == "https://share.example.com"
+    assert base("http://localhost:9000") == "http://localhost:9000"
+    assert base("https://share.example.com/ultron/") == (
+        "https://share.example.com/ultron"
+    )
+    assert base("http://[::1]:9000") == "http://[::1]:9000"
+    monkeypatch.setenv("ULTRON_PUBLIC_URL", "https://share.example.com/")
+    assert artifacts.share_url("tok") == "https://share.example.com/v1/artifacts/tok"
+
+
+def test_direct_image_edit_and_tool(app_env):
+    pytest.importorskip("PIL")
+    from PIL import Image
+
+    from ultron.tools.image_edit import ImageEditTool
+
+    src = app_env / "direct.png"
+    Image.new("RGB", (120, 80), (10, 20, 30)).save(src)
+    meta = artifacts.edit_image(
+        str(src),
+        [
+            {"op": "crop", "x": 10, "y": 10, "w": 100, "h": 60},
+            {"op": "resize", "width": 50, "height": 30},
+            {"op": "rotate", "degrees": 90},
+            {"op": "flip", "direction": "vertical"},
+            {"op": "blur", "radius": 1},
+            {"op": "brightness", "factor": 1.2},
+            {"op": "contrast", "factor": 1.1},
+            {"op": "grayscale"},
+            {"op": "text", "text": "ok", "x": 2, "y": 2, "size": 10},
+        ],
+        title="Direct",
+    )
+    assert meta["title"] == "Direct"
+    assert meta["kind"] == "image"
+    with Image.open(app_env / "artifacts" / meta["id"] / meta["filename"]) as img:
+        assert img.size == (30, 50)
+
+    result = ImageEditTool().execute(
+        source_path=str(src),
+        operations=[{"op": "resize", "width": 20, "height": 10}],
+        title="Tool",
+    )
+    assert result.success is True
+    assert result.metadata["kind"] == "image"
+    bad = ImageEditTool().execute(source_path="", operations=[])
+    assert bad.success is False and "source" in bad.content
+    bad2 = ImageEditTool().execute(source_path=str(src), operations="resize")
+    assert bad2.success is False and "list" in bad2.content
+
+
+def test_direct_image_edit_rejects_bad_operations(app_env):
+    pytest.importorskip("PIL")
+    from PIL import Image
+
+    src = app_env / "bad.png"
+    Image.new("RGB", (20, 20), (0, 0, 0)).save(src)
+    bad_cases = (
+        ([], "at least one"),
+        ([{"op": "blur"}] * 41, "Too many"),
+        (["resize"], "must be an object"),
+        ([{"op": "paint"}], "Unknown image edit"),
+        ([{"op": "crop", "x": -1, "y": 0, "w": 5, "h": 5}], "crop needs"),
+        ([{"op": "resize", "width": 0, "height": 5}], "resize needs"),
+        ([{"op": "flip", "direction": "sideways"}], "flip direction"),
+        ([{"op": "brightness", "factor": 9}], "brightness factor"),
+        ([{"op": "blur", "radius": 999}], "blur radius"),
+    )
+    for operations, message in bad_cases:
+        with pytest.raises(ValueError, match=message):
+            artifacts.edit_image(str(src), operations)
+    with pytest.raises(ValueError, match="Image not found"):
+        artifacts.edit_image(str(app_env / "missing.png"), [{"op": "grayscale"}])
+
+
+def test_pdf_uses_windows_font_when_other_fonts_missing(app_env, monkeypatch):
+    pytest.importorskip("PIL")
+    from PIL import ImageFont
+
+    real_truetype = ImageFont.truetype
+    font_file = next(
+        (
+            p
+            for p in (
+                "/System/Library/Fonts/Supplemental/Arial.ttf",
+                "/Library/Fonts/Arial.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+                "C:/Windows/Fonts/arial.ttf",
+            )
+            if os.path.isfile(p)
+        ),
+        None,
+    )
+    if font_file is None:
+        pytest.skip("no TrueType font on this system")
+    seen = []
+
+    def fake_truetype(path, size):
+        seen.append(str(path))
+        if str(path).replace("\\", "/").lower().startswith("c:/windows/fonts/"):
+            return real_truetype(font_file, size)
+        raise OSError("missing font")
+
+    monkeypatch.setattr(ImageFont, "truetype", fake_truetype)
+    pdf = artifacts.create_artifact("pdf", "Fonts", content="Hello PDF")
+    data = artifacts.ArtifactStore().read(pdf["token"])[1]
+    assert data.startswith(b"%PDF")
+    assert any(
+        path.replace("\\", "/").lower().startswith("c:/windows/fonts/") for path in seen
+    )
 
 
 def test_pdf_and_image_edit_when_pillow_is_installed(app_env):

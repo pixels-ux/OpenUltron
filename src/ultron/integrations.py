@@ -339,6 +339,16 @@ def _notion_title(page: dict[str, Any]) -> str:
 
 
 def _notion(action: str, params: dict[str, Any]) -> Any:
+    if action not in {
+        "search",
+        "read",
+        "list",
+        "read_page",
+        "create",
+        "create_page",
+        "file",
+    }:
+        raise ValueError(f"Notion does not support '{action}'.")
     token = _notion_token()
     headers = _notion_headers(token)
     if action in {"search", "read", "list"}:
@@ -428,7 +438,6 @@ def _notion(action: str, params: dict[str, Any]) -> Any:
         resp.raise_for_status()
         result = resp.json()
         return {"created": True, "id": result.get("id"), "url": result.get("url")}
-    raise ValueError(f"Notion does not support '{action}'.")
 
 
 def _github_headers() -> dict[str, str]:
@@ -444,6 +453,17 @@ def _github_headers() -> dict[str, str]:
 
 
 def _github(action: str, params: dict[str, Any]) -> Any:
+    actions = {
+        "read",
+        "notifications",
+        "list",
+        "list_issues",
+        "create",
+        "create_issue",
+        "file",
+    }
+    if action not in actions:
+        raise ValueError(f"GitHub does not support '{action}'.")
     headers = _github_headers()
     if action in {"read", "notifications", "list"}:
         resp = httpx.get(
@@ -510,7 +530,6 @@ def _github(action: str, params: dict[str, Any]) -> Any:
             "number": result.get("number"),
             "url": result.get("html_url"),
         }
-    raise ValueError(f"GitHub does not support '{action}'.")
 
 
 def _linear_headers() -> dict[str, str]:
