@@ -36,6 +36,14 @@ from Foundation import NSData, NSMakeSize, NSObject, NSTimer
 from PIL import Image, ImageDraw, ImageFont
 
 from ultron.core.paths import get_config_dir
+from ultron.orb_render import (
+    EDGE_SIZE,
+    EDGE_SLIVER,
+    ORB_ACTIVE,
+    ORB_COLORS,
+    edge_frames,
+    orb_frames,
+)
 
 CMD = get_config_dir() / "tray_cmd.json"
 STATE = get_config_dir() / "tray_state.json"
@@ -73,16 +81,16 @@ def _font(size: int):
 
 def _labelled(frame: Image.Image) -> Image.Image:
     """Paint "ULTRON" under the orb, the same label as on Windows."""
-    label_h = round(SIZE * 0.3)
+    label_h = round(SIZE * 0.24)
     out = Image.new("RGBA", (SIZE, SIZE + label_h), (0, 0, 0, 0))
     out.paste(frame, (0, 0), frame)
     draw = ImageDraw.Draw(out)
-    font = _font(max(10, round(SIZE * 0.16)))
+    font = _font(max(9, round(SIZE * 0.125)))
     box = draw.textbbox((0, 0), "ULTRON", font=font)
     x = (SIZE - (box[2] - box[0])) // 2
     y = SIZE + (label_h - (box[3] - box[1])) // 2 - 1
-    draw.text((x + 1, y + 1), "ULTRON", font=font, fill=(26, 2, 2, 255))
-    draw.text((x, y), "ULTRON", font=font, fill=(255, 59, 46, 255))
+    draw.text((x + 1, y + 1), "ULTRON", font=font, fill=(26, 2, 2, 220))
+    draw.text((x, y), "ULTRON", font=font, fill=(255, 106, 92, 235))
     return out
 
 
@@ -104,6 +112,16 @@ class _MenuTarget(NSObject):
 
     def fire_(self, sender):
         self._handler(sender.title())
+
+
+class _EdgeView(NSImageView):
+    """Handles click and right-click on the edge handle."""
+
+    def mouseDown_(self, event):
+        _send("open")
+
+    def rightMouseDown_(self, event):
+        NSMenu.popUpContextMenu_withEvent_forView_(_menu(), event, self)
 
 
 class _OrbView(NSImageView):
@@ -173,7 +191,7 @@ class Orb:
         self._render(name)
         self._render("idle")
         w = SIZE
-        h = SIZE + round(SIZE * 0.3)
+        h = SIZE + round(SIZE * 0.24)
         screen = NSScreen.mainScreen().frame()
         x, y = state.get("pos") or (screen.size.width - w - 24, 90)
         self._height = h
@@ -199,6 +217,7 @@ class Orb:
         self.state = name
         self._state: dict = state
         self.tick = 0
+        self.edge = EdgeTab()
         NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
             FRAME_MS, self, "tick:", None, True
         )
@@ -206,13 +225,11 @@ class Orb:
     def _render(self, name: str) -> None:
         if name in self.frames:
             return
-        from ultron.ultron_desktop import UltronApp, Widget, orb_frames
-
         frames = []
         for frame in orb_frames(
-            UltronApp.COLORS.get(name, UltronApp.COLORS["idle"]),
+            ORB_COLORS.get(name, ORB_COLORS["idle"]),
             SIZE,
-            active=name in Widget.ACTIVE,
+            active=name in ORB_ACTIVE,
         ):
             frames.append(_nsimage(_labelled(frame)))
         self.frames[name] = frames
@@ -227,7 +244,9 @@ class Orb:
         visible = state.get("widget", True)
         if not visible:
             self.panel.orderOut_(None)
+            self.edge.show(name)
             return
+        self.edge.hide()
         self.panel.orderFrontRegardless()
         if name != self.state:
             self.state = name
@@ -238,6 +257,82 @@ class Orb:
         frames = self.frames.get(name) or self.frames.get("idle")
         if frames:
             self.view.setImage_(frames[self.tick % len(frames)])
+
+
+class EdgeTab:
+    """Small glowing handle at the right edge while the orb is hidden."""
+
+    def __init__(self) -> None:
+        screen = NSScreen.mainScreen().frame()
+        self.right = screen.origin.x + screen.size.width
+        self.y = screen.origin.y + screen.size.height * 0.45
+        rect = NSMakeRect(self.right - EDGE_SIZE, self.y, EDGE_SIZE, EDGE_SIZE)
+        self.panel = NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
+            rect,
+            NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel,
+            NSBackingStoreBuffered,
+            False,
+        )
+        self.panel.setOpaque_(False)
+        self.panel.setBackgroundColor_(NSColor.clearColor())
+        self.panel.setHasShadow_(False)
+        self.panel.setLevel_(NSFloatingWindowLevel)
+        self.panel.setCollectionBehavior_(1 | 16)  # all spaces, stationary
+        self.view = _EdgeView.alloc().initWithFrame_(
+            NSMakeRect(0, 0, EDGE_SIZE, EDGE_SIZE)
+        )
+        self.view.setImageScaling_(NSImageScaleProportionallyUpOrDown)
+        self.panel.setContentView_(self.view)
+        self.frames: dict[str, list[NSImage]] = {}
+        self.state = None
+        self.tick = 0
+        self.open = 0.0
+        self.visible = False
+
+    def _render(self, name: str) -> None:
+        if name in self.frames:
+            return
+        frames = [
+            _nsimage(frame)
+            for frame in edge_frames(
+                ORB_COLORS.get(name, ORB_COLORS["idle"]),
+                EDGE_SIZE,
+                active=name in ORB_ACTIVE,
+            )
+        ]
+        self.frames[name] = frames
+
+    def show(self, name: str) -> None:
+        self.tick += 1
+        if name != self.state:
+            self.state = name
+            try:
+                self._render(name)
+            except Exception:
+                return
+        frames = self.frames.get(name) or self.frames.get("idle")
+        if frames:
+            active = name in ORB_ACTIVE
+            i = self.tick if active else self.tick // 2
+            self.view.setImage_(frames[i % len(frames)])
+        if not self.visible:
+            self.visible = True
+            self.panel.orderFrontRegardless()
+        # Slide out when the pointer comes near the handle, ease back when it leaves.
+        mouse = NSEvent.mouseLocation()
+        base = self.y + EDGE_SIZE / 2
+        hot = mouse.x > self.right - EDGE_SIZE - 28 and abs(mouse.y - base) < EDGE_SIZE
+        self.open += ((1.0 if hot else 0.0) - self.open) * 0.25
+        x = (self.right - EDGE_SLIVER) + (
+            (self.right - EDGE_SIZE - 6) - (self.right - EDGE_SLIVER)
+        ) * self.open
+        self.panel.setFrameOrigin_(NSMakePoint(x, self.y))
+
+    def hide(self) -> None:
+        if self.visible:
+            self.visible = False
+            self.open = 0.0
+            self.panel.orderOut_(None)
 
 
 _orb: Orb | None = None

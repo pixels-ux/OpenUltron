@@ -37,6 +37,14 @@ import httpx
 import numpy as np
 
 from ultron.core.paths import get_config_dir
+from ultron.orb_render import (
+    EDGE_SIZE,
+    EDGE_SLIVER,
+    ORB_ACTIVE,
+    ORB_COLORS,
+    edge_frames,
+    orb_frames,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 HOME_DIR = get_config_dir()
@@ -736,133 +744,6 @@ def open_hud() -> None:
     threading.Thread(target=go, daemon=True, name="ultron-open-hud").start()
 
 
-_MESH: dict = {}
-
-
-def _mesh(shell: int = 260, inner: int = 80, links: int = 3):
-    """Nodes on and inside a sphere, each wired to its nearest neighbours (fixed seed)."""
-    if not _MESH:
-        rng = np.random.default_rng(7)
-        i = np.arange(shell)
-        y = 1 - i / (shell - 1) * 2
-        ring = np.sqrt(1 - y * y)
-        a = np.pi * (3 - np.sqrt(5)) * i
-        shell_pts = np.stack([np.cos(a) * ring, y, np.sin(a) * ring], 1) * rng.uniform(
-            0.72, 1.04, (shell, 1)
-        )
-        d = rng.normal(size=(inner, 3))
-        inner_pts = (
-            d
-            / np.linalg.norm(d, axis=1, keepdims=True)
-            * (0.08 + rng.random((inner, 1)) ** 0.7 * 0.6)
-        )
-        pts = np.concatenate([shell_pts, inner_pts]).astype(np.float32)
-        dist = ((pts[:, None] - pts[None]) ** 2).sum(-1)
-        np.fill_diagonal(dist, 9)
-        near = np.argsort(dist, 1)[:, :links]
-        edges = np.array(
-            sorted({(min(a, b), max(a, b)) for a, row in enumerate(near) for b in row})
-        )
-        _MESH.update(
-            pts=pts,
-            edges=edges,
-            seed=rng.random(len(pts)).astype(np.float32) * 6.283,
-            sparks=np.stack([rng.integers(0, len(edges), 40), rng.random(40)], 1),
-        )
-    return _MESH
-
-
-def orb_frames(rgb, size: int = 96, n: int = 48, active: bool = False):
-    """Ultron's mind for the floating orb: a churning red web with synapses firing, on a dark glass disc.
-
-    Same idea as the HUD's neuralSphere.ts, pre-rendered as a seamless loop (one full turn over n frames).
-    """
-    from PIL import Image, ImageChops, ImageDraw, ImageFilter
-
-    m = _mesh()
-    pts, edges, seed, sparks = m["pts"], m["edges"], m["seed"], m["sparks"]
-    big = size * 3
-    c = big / 2
-    col = np.array(rgb, np.float32)
-    hot = np.array([255, 200, 170], np.float32)
-    frames = []
-    for i in range(n):
-        th = (
-            2 * np.pi * i / n
-        )  # every motion below is a whole number of cycles per loop, so it loops cleanly
-        R = big * 0.30 * (1 + 0.10 * np.sin(th) + (0.06 if active else 0))
-        px, py, pz = pts[:, 0], pts[:, 1], pts[:, 2]
-        k = (
-            1
-            + 0.2 * np.sin(px * 5.2 + th) * np.cos(py * 4.1 - th)
-            + 0.13 * np.sin(pz * 6.3 + py * 2 + 2 * th)
-            + (0.08 * np.sin(4 * th + seed * 3) if active else 0)
-        )
-        sw = th + 0.7 * np.sin(th + py * 2.4)
-        x0, y0, z0 = px * k, py * k, pz * k
-        x1 = x0 * np.cos(sw) + z0 * np.sin(sw)
-        z1 = -x0 * np.sin(sw) + z0 * np.cos(sw)
-        y2 = y0 * np.cos(0.35) - z1 * np.sin(0.35)
-        z2 = y0 * np.sin(0.35) + z1 * np.cos(0.35)
-        p = 3.2 / (3.2 - z2)
-        X, Y = c + x1 * R * p, c + y2 * R * p
-        img = Image.new("RGB", (big, big), (0, 0, 0))
-        d = ImageDraw.Draw(img)
-        # far strands first, dim; near strands bright and warmer
-        order = np.argsort(z2[edges].mean(1))
-        for a, b in edges[order]:
-            depth = (z2[a] + z2[b]) / 4 + 0.5
-            bend = 0.3 * np.sin(seed[a] * 5 + seed[b] + th)
-            mx = (X[a] + X[b]) / 2 - (Y[b] - Y[a]) * bend
-            my = (Y[a] + Y[b]) / 2 + (X[b] - X[a]) * bend
-            u = np.linspace(0, 1, 5)
-            cx = (1 - u) ** 2 * X[a] + 2 * (1 - u) * u * mx + u**2 * X[b]
-            cy = (1 - u) ** 2 * Y[a] + 2 * (1 - u) * u * my + u**2 * Y[b]
-            shade = col * (0.25 + 0.6 * depth) + hot * 0.25 * depth**3
-            d.line(
-                list(zip(cx, cy)),
-                fill=tuple(np.clip(shade, 0, 255).astype(int)),
-                width=1,
-            )
-        # synapses: currents running along strands (more and faster while Ultron is busy)
-        count = 40 if active else 14
-        for e, off in sparks[:count]:
-            a, b = edges[int(e)]
-            u = (off + i / n * (3 if active else 1)) % 1
-            t0 = max(0.0, u - 0.6)
-            d.line(
-                [
-                    (X[a] + (X[b] - X[a]) * t0, Y[a] + (Y[b] - Y[a]) * t0),
-                    (X[a] + (X[b] - X[a]) * u, Y[a] + (Y[b] - Y[a]) * u),
-                ],
-                fill=(255, 170, 140),
-                width=2,
-            )
-            hx, hy = X[a] + (X[b] - X[a]) * u, Y[a] + (Y[b] - Y[a]) * u
-            d.ellipse((hx - 2.5, hy - 2.5, hx + 2.5, hy + 2.5), fill=(255, 240, 230))
-        # bloom + white-hot core
-        glow = img.filter(ImageFilter.GaussianBlur(big * 0.02))
-        img = ImageChops.add(ImageChops.add(img, glow), glow)
-        core = Image.new("RGB", (big, big), (0, 0, 0))
-        r = float(big * (0.07 + 0.015 * np.sin(2 * th) + (0.03 if active else 0)))
-        ImageDraw.Draw(core).ellipse((c - r, c - r, c + r, c + r), fill=(255, 230, 215))
-        img = ImageChops.add(img, core.filter(ImageFilter.GaussianBlur(r * 0.8)))
-        haze = Image.new("RGB", (big, big), (0, 0, 0))
-        hr = big * 0.4
-        ImageDraw.Draw(haze).ellipse(
-            (c - hr, c - hr, c + hr, c + hr), fill=tuple(int(v * 0.35) for v in rgb)
-        )
-        img = ImageChops.add(img, haze.filter(ImageFilter.GaussianBlur(big * 0.12)))
-        # No disc, no boundary: the mesh floats on full transparency. Alpha comes
-        # from the render's own brightness, so only the glowing web/synapses/core
-        # show and everything dark reads as empty space.
-        out = img.convert("RGBA")
-        alpha = img.convert("L").point(lambda v: 0 if v < 8 else min(255, int(v * 1.7)))
-        out.putalpha(alpha)
-        frames.append(out.resize((size, size), Image.LANCZOS))
-    return frames
-
-
 class Widget:
     """Small always-on-top orb: dim when idle, bright while you talk to Ultron. Click = open Ultron, drag = move."""
 
@@ -877,7 +758,7 @@ class Widget:
         "error": 0.9,
         "starting": 0.6,
     }
-    ACTIVE = ("hearing", "thinking", "speaking", "follow")
+    ACTIVE = ORB_ACTIVE
     SIZE = 96
 
     def __init__(self, app: UltronApp):
@@ -910,7 +791,7 @@ class Widget:
             )
             self.win.configure(bg=self.KEY)
             bg = self.KEY
-        self.LABEL_H = round(self.SIZE * 0.3)
+        self.LABEL_H = round(self.SIZE * 0.24)
         self.canvas = tk.Canvas(
             self.win,
             width=self.SIZE,
@@ -924,7 +805,7 @@ class Widget:
         # "ULTRON" under the orb — shadow first for legibility on any wallpaper.
         font = (
             "Helvetica Neue" if _MAC else "Segoe UI",
-            max(10, round(self.SIZE * 0.16)),
+            max(9, round(self.SIZE * 0.125)),
             "bold",
         )
         ty = self.SIZE + self.LABEL_H // 2
@@ -954,21 +835,29 @@ class Widget:
         self.tick, self.press, self.shown = 0, None, None
         # Rendering all looks takes a few seconds, so do it off the UI thread.
         self.pil: dict[str, list] = {}
+        self.pil_edge: dict[str, list] = {}
+        states = (
+            "idle",
+            "starting",
+            "paused",
+            "hearing",
+            "speaking",
+            "thinking",
+            "follow",
+            "error",
+        )
 
         def render():
             try:
-                for st in (
-                    "idle",
-                    "starting",
-                    "paused",
-                    "hearing",
-                    "speaking",
-                    "thinking",
-                    "follow",
-                    "error",
-                ):
+                for st in states:
                     self.pil[st] = orb_frames(
                         UltronApp.COLORS[st], self.SIZE, active=st in self.ACTIVE
+                    )
+                for st in states:
+                    self.pil_edge[st] = edge_frames(
+                        UltronApp.COLORS[st],
+                        EDGE_SIZE,
+                        active=st in self.ACTIVE,
                     )
             except Exception:
                 log.exception("Orb rendering failed")
@@ -1003,7 +892,51 @@ class Widget:
             ),
         ):
             self.canvas.bind(ev, fn)
+        self._init_edge()
         self._frame()
+
+    def _init_edge(self):
+        """Build the small edge handle that shows while the orb is hidden."""
+        import tkinter as tk
+
+        self.edge = tk.Toplevel(self.root)
+        self.edge.overrideredirect(True)
+        self.edge.attributes(
+            "-topmost", True, "-transparentcolor", self.KEY, "-alpha", 0.95
+        )
+        self.edge.configure(bg=self.KEY)
+        self.edge_canvas = tk.Canvas(
+            self.edge,
+            width=EDGE_SIZE,
+            height=EDGE_SIZE,
+            bg=self.KEY,
+            highlightthickness=0,
+            bd=0,
+        )
+        self.edge_canvas.pack()
+        self.edge_img = self.edge_canvas.create_image(0, 0, anchor="nw")
+        self.edge_menu = tk.Menu(self.edge, tearoff=0)
+        self.edge_menu.add_command(label="Open Ultron", command=open_hud)
+        self.edge_menu.add_command(
+            label="Show floating widget",
+            command=lambda: (
+                self.app.toggle_widget() if not self.app.s.get("widget", True) else None
+            ),
+        )
+        self.edge_menu.add_separator()
+        self.edge_menu.add_command(label="Quit Ultron", command=self.app.quit)
+        self.edge_canvas.bind("<Button-1>", lambda _e: open_hud())
+        self.edge_canvas.bind(
+            "<Button-3>", lambda e: self.edge_menu.tk_popup(e.x_root, e.y_root)
+        )
+        self.edge_canvas.bind(
+            "<Button-2>", lambda e: self.edge_menu.tk_popup(e.x_root, e.y_root)
+        )
+        self.edge.withdraw()
+        self.edge_shown = False
+        self.edge_open = 0.0
+        self.edge_tick = 0
+        self.edge_frames: dict[str, list] = {}
 
     def _down(self, e):
         self.press = [e.x_root, e.y_root, self.win.winfo_x(), self.win.winfo_y(), False]
@@ -1032,10 +965,14 @@ class Widget:
         if visible != self.shown:
             (self.win.deiconify if visible else self.win.withdraw)()
             self.shown = visible
+        from PIL import ImageTk
+
         if visible:
             self.win.attributes("-topmost", True, "-alpha", self.ALPHA[state])
-            from PIL import ImageTk
-
+            if self.edge_shown:
+                self.edge.withdraw()
+                self.edge_shown = False
+                self.edge_open = 0.0
             for st in (
                 state,
                 "idle",
@@ -1049,6 +986,36 @@ class Widget:
                     self.tick if state in self.ACTIVE else self.tick // 2
                 )  # calm states turn slowly
                 self.canvas.itemconfigure(self.img, image=frames[i % len(frames)])
+        else:
+            # The orb is hidden: dock a small glowing handle at the right edge.
+            # It slides out when the pointer comes close, and a click opens the HUD.
+            for st in (state, "idle"):
+                if st not in self.edge_frames and st in self.pil_edge:
+                    self.edge_frames[st] = [
+                        ImageTk.PhotoImage(f) for f in self.pil_edge[st]
+                    ]
+            eframes = self.edge_frames.get(state) or self.edge_frames.get("idle")
+            if eframes:
+                self.edge_tick += 1
+                ei = self.edge_tick if state in self.ACTIVE else self.edge_tick // 2
+                self.edge_canvas.itemconfigure(
+                    self.edge_img, image=eframes[ei % len(eframes)]
+                )
+                sw = self.root.winfo_screenwidth()
+                sh = self.root.winfo_screenheight()
+                cy = round(sh * 0.55)
+                px, py = self.root.winfo_pointerx(), self.root.winfo_pointery()
+                hot = px > sw - EDGE_SIZE - 28 and abs(py - cy) < EDGE_SIZE
+                self.edge_open += ((1.0 if hot else 0.0) - self.edge_open) * 0.28
+                x = round(
+                    (sw - EDGE_SLIVER)
+                    + (sw - EDGE_SIZE - 6 - (sw - EDGE_SLIVER)) * self.edge_open
+                )
+                self.edge.geometry(f"{EDGE_SIZE}x{EDGE_SIZE}+{x}+{cy - EDGE_SIZE // 2}")
+                if not self.edge_shown:
+                    self.edge.deiconify()
+                    self.edge.attributes("-topmost", True)
+                    self.edge_shown = True
         self.root.after(70, self._frame)
 
     def run(self):
@@ -1059,16 +1026,7 @@ class Widget:
 
 
 class UltronApp:
-    COLORS = {
-        "idle": (255, 40, 30),
-        "follow": (255, 90, 40),
-        "hearing": (255, 70, 50),
-        "thinking": (255, 150, 30),
-        "speaking": (255, 30, 20),
-        "paused": (110, 110, 110),
-        "error": (180, 0, 200),
-        "starting": (110, 110, 110),
-    }
+    COLORS = ORB_COLORS
     TIPS = {
         "idle": 'Ultron: say "Ultron"',
         "follow": "Ultron: listening for your follow-up",
