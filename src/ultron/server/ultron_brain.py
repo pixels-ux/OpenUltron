@@ -1243,11 +1243,13 @@ def ultron_events(
 
     if client == "hud" and listening:
         assistant_tools._HUD_LISTENING["at"] = _time.time()
-    # A HUD tab that isn't listening leaves events for the desktop app to speak.
-    take = client != "hud" or listening
+    hud_listening = _time.time() - assistant_tools._HUD_LISTENING["at"] < 8
+    # A listening HUD speaks events. A HUD that isn't listening leaves them for
+    # the desktop app, and the desktop app also waits while the HUD listens.
+    take = listening if client == "hud" else not hud_listening
     return {
         "events": assistant_tools.pop_events() if take else [],
-        "hud_listening": _time.time() - assistant_tools._HUD_LISTENING["at"] < 8,
+        "hud_listening": hud_listening,
     }
 
 

@@ -280,7 +280,7 @@ def _kv(key: str, value: str | None = None) -> str | None:
 
 
 def _scheduler() -> None:
-    """Fire due reminders and the daily morning brief (checked every 15 s)."""
+    """Fire due reminders and the daily morning brief (checked every 5 s)."""
     brief_at = os.environ.get("ULTRON_BRIEF_TIME", "08:00")
     recap_at = brief_at or "08:00"
     last_watch_poll = 0.0
@@ -335,7 +335,7 @@ def _scheduler() -> None:
                     logger.warning("Ultron thread recap failed", exc_info=True)
         except Exception:
             logger.warning("Ultron scheduler error", exc_info=True)
-        time.sleep(15)
+        time.sleep(5)
 
 
 def _warm_vision() -> None:

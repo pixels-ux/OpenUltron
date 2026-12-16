@@ -12,7 +12,10 @@ from __future__ import annotations
 
 import io
 import json
+import logging
+import threading
 import time
+from functools import lru_cache
 
 import objc
 from AppKit import (
@@ -51,6 +54,62 @@ STATE = get_config_dir() / "tray_state.json"
 SIZE = 96
 FRAME_MS = 0.07
 
+log = logging.getLogger(__name__)
+_STATES = (
+    "idle",
+    "starting",
+    "paused",
+    "hearing",
+    "speaking",
+    "thinking",
+    "follow",
+    "error",
+)
+_RENDER_LOCK = threading.Lock()
+_PIL_ORB: dict[str, list[Image.Image]] = {}
+_PIL_EDGE: dict[str, list[Image.Image]] = {}
+_RENDER_STARTED = False
+
+
+def _start_render() -> None:
+    """Render all looks off the AppKit thread so state changes never freeze the orb."""
+    global _RENDER_STARTED
+    if _RENDER_STARTED:
+        return
+    _RENDER_STARTED = True
+
+    def work() -> None:
+        for state in _STATES:
+            rgb = ORB_COLORS.get(state, ORB_COLORS["idle"])
+            orb_state_frames = None
+            edge_state_frames = None
+            try:
+                orb_state_frames = [
+                    _labelled(frame)
+                    for frame in orb_frames(rgb, SIZE, active=state in ORB_ACTIVE)
+                ]
+            except Exception:
+                log.warning("Orb frames failed for %s", state, exc_info=True)
+            try:
+                edge_state_frames = edge_frames(
+                    rgb, EDGE_SIZE, active=state in ORB_ACTIVE
+                )
+            except Exception:
+                log.warning("Edge frames failed for %s", state, exc_info=True)
+            with _RENDER_LOCK:
+                if orb_state_frames is not None:
+                    _PIL_ORB[state] = orb_state_frames
+                if edge_state_frames is not None:
+                    _PIL_EDGE[state] = edge_state_frames
+
+    threading.Thread(target=work, daemon=True, name="ultron-orb-render").start()
+
+
+def _cached(cache: dict[str, list[Image.Image]], state: str):
+    key = state if state in _STATES else "idle"
+    with _RENDER_LOCK:
+        return cache.get(key)
+
 
 def _send(cmd: str, **data) -> None:
     data.update({"cmd": cmd, "ts": time.time()})
@@ -67,6 +126,7 @@ def _state() -> dict:
         return {}
 
 
+@lru_cache(maxsize=8)
 def _font(size: int):
     for path in (
         "/System/Library/Fonts/Helvetica.ttc",
@@ -188,8 +248,7 @@ class Orb:
         state = _state()
         name = state.get("state") or "starting"
         self.frames: dict[str, list[NSImage]] = {}
-        self._render(name)
-        self._render("idle")
+        _start_render()
         w = SIZE
         h = SIZE + round(SIZE * 0.24)
         screen = NSScreen.mainScreen().frame()
@@ -210,29 +269,28 @@ class Orb:
         view = _OrbView.alloc().initWithFrame_(NSMakeRect(0, 0, w, h))
         view.setImageScaling_(NSImageScaleProportionallyUpOrDown)
         view._height = h
-        view.setImage_((self.frames.get(name) or self.frames["idle"])[0])
         self.panel.setContentView_(view)
         self.view = view
-        self.panel.orderFrontRegardless()
         self.state = name
         self._state: dict = state
         self.tick = 0
+        self.visible = False
         self.edge = EdgeTab()
         NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
             FRAME_MS, self, "tick:", None, True
         )
 
-    def _render(self, name: str) -> None:
-        if name in self.frames:
-            return
-        frames = []
-        for frame in orb_frames(
-            ORB_COLORS.get(name, ORB_COLORS["idle"]),
-            SIZE,
-            active=name in ORB_ACTIVE,
-        ):
-            frames.append(_nsimage(_labelled(frame)))
-        self.frames[name] = frames
+    def _frames(self, name: str) -> list[NSImage] | None:
+        key = name if name in _STATES else "idle"
+        frames = self.frames.get(key)
+        if frames is not None:
+            return frames
+        pil = _cached(_PIL_ORB, key)
+        if pil is None:
+            return self.frames.get("idle")
+        frames = [_nsimage(frame) for frame in pil]
+        self.frames[key] = frames
+        return frames
 
     def tick_(self, _timer) -> None:
         self.tick += 1
@@ -243,20 +301,21 @@ class Orb:
         name = state.get("state") or "starting"
         visible = state.get("widget", True)
         if not visible:
-            self.panel.orderOut_(None)
+            if self.visible:
+                self.visible = False
+                self.panel.orderOut_(None)
             self.edge.show(name)
             return
         self.edge.hide()
-        self.panel.orderFrontRegardless()
-        if name != self.state:
-            self.state = name
-            try:
-                self._render(name)
-            except Exception:
-                return
-        frames = self.frames.get(name) or self.frames.get("idle")
-        if frames:
-            self.view.setImage_(frames[self.tick % len(frames)])
+        frames = self._frames(name)
+        if not frames:
+            return
+        if not self.visible:
+            self.visible = True
+            self.panel.orderFrontRegardless()
+        self.state = name
+        i = self.tick if name in ORB_ACTIVE else self.tick // 2
+        self.view.setImage_(frames[i % len(frames)])
 
 
 class EdgeTab:
@@ -284,37 +343,30 @@ class EdgeTab:
         self.view.setImageScaling_(NSImageScaleProportionallyUpOrDown)
         self.panel.setContentView_(self.view)
         self.frames: dict[str, list[NSImage]] = {}
-        self.state = None
         self.tick = 0
         self.open = 0.0
         self.visible = False
 
-    def _render(self, name: str) -> None:
-        if name in self.frames:
-            return
-        frames = [
-            _nsimage(frame)
-            for frame in edge_frames(
-                ORB_COLORS.get(name, ORB_COLORS["idle"]),
-                EDGE_SIZE,
-                active=name in ORB_ACTIVE,
-            )
-        ]
-        self.frames[name] = frames
+    def _frames(self, name: str) -> list[NSImage] | None:
+        key = name if name in _STATES else "idle"
+        frames = self.frames.get(key)
+        if frames is not None:
+            return frames
+        pil = _cached(_PIL_EDGE, key)
+        if pil is None:
+            return self.frames.get("idle")
+        frames = [_nsimage(frame) for frame in pil]
+        self.frames[key] = frames
+        return frames
 
     def show(self, name: str) -> None:
         self.tick += 1
-        if name != self.state:
-            self.state = name
-            try:
-                self._render(name)
-            except Exception:
-                return
-        frames = self.frames.get(name) or self.frames.get("idle")
-        if frames:
-            active = name in ORB_ACTIVE
-            i = self.tick if active else self.tick // 2
-            self.view.setImage_(frames[i % len(frames)])
+        frames = self._frames(name)
+        if not frames:
+            return
+        active = name in ORB_ACTIVE
+        i = self.tick if active else self.tick // 2
+        self.view.setImage_(frames[i % len(frames)])
         if not self.visible:
             self.visible = True
             self.panel.orderFrontRegardless()

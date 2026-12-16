@@ -101,6 +101,39 @@ def test_route_sends_frames_only_when_asked(brain, monkeypatch):
     assert text.strip() == "Done, sir."
 
 
+def test_event_polling_respects_hud_listening():
+    assistant_tools._HUD_LISTENING["at"] = 0.0
+    assistant_tools.pop_events()
+    client = _client()
+
+    assistant_tools.push_event("brief", "first")
+    d = client.get("/v1/ultron/events", params={"client": "desktop"})
+    assert d.status_code == 200
+    assert d.json()["hud_listening"] is False
+    assert [e["text"] for e in d.json()["events"]] == ["first"]
+
+    assistant_tools.push_event("brief", "second")
+    h = client.get("/v1/ultron/events", params={"client": "hud", "listening": "false"})
+    assert h.json()["events"] == []
+    d2 = client.get("/v1/ultron/events", params={"client": "desktop"})
+    assert [e["text"] for e in d2.json()["events"]] == ["second"]
+
+    assistant_tools.push_event("brief", "third")
+    h2 = client.get("/v1/ultron/events", params={"client": "hud", "listening": "true"})
+    assert h2.json()["hud_listening"] is True
+    assert [e["text"] for e in h2.json()["events"]] == ["third"]
+
+    assistant_tools.push_event("reminder", "fourth")
+    d3 = client.get("/v1/ultron/events", params={"client": "desktop"})
+    assert d3.json()["hud_listening"] is True
+    assert d3.json()["events"] == []
+
+    assistant_tools._HUD_LISTENING["at"] = 0.0
+    d4 = client.get("/v1/ultron/events", params={"client": "desktop"})
+    assert [e["text"] for e in d4.json()["events"]] == ["fourth"]
+    assistant_tools._HUD_LISTENING["at"] = 0.0
+
+
 def _split(body: str, mark: str) -> tuple[str, list[dict]]:
     """Separate answer text from status frames (mark + one JSON line)."""
     head, *rest = body.split(mark)

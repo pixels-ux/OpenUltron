@@ -1154,13 +1154,14 @@ class UltronApp:
                     f"{API}/v1/ultron/events", params={"client": "desktop"}, timeout=5
                 ).json()
                 self.hud_listening = bool(d.get("hud_listening"))
-                for ev in d.get("events", []):
-                    if (
-                        time.time() - ev.get("ts", 0) < 600
-                    ):  # don't read out stale reminders
-                        self.mouth.say(_persona(ev["text"]))
-                        if self.icon is not None:
-                            self.icon.notify(ev["text"][:250], "Ultron")
+                if not self.hud_listening:
+                    for ev in d.get("events", []):
+                        if (
+                            time.time() - ev.get("ts", 0) < 600
+                        ):  # don't read out stale reminders
+                            self.mouth.say(_persona(ev["text"]))
+                            if self.icon is not None:
+                                self.icon.notify(ev["text"][:250], "Ultron")
             except Exception:
                 pass
             time.sleep(4)
