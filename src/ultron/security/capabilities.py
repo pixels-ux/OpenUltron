@@ -273,6 +273,7 @@ DEFAULT_TOOL_CAPABILITIES: Dict[str, List[str]] = {
     "git_log": [Capability.FILE_READ],
     "git_status": [Capability.FILE_READ],
     "http_request": [Capability.NETWORK_FETCH],
+    "image_edit": [Capability.FILE_READ, Capability.FILE_WRITE],
     "image_generate": [Capability.NETWORK_FETCH, Capability.FILE_WRITE],
     "kg_add_entity": [Capability.MEMORY_WRITE],
     "kg_add_relation": [Capability.MEMORY_WRITE],
