@@ -166,6 +166,18 @@ def test_history_ordering_limit_and_literal_search(db_path):
         store.close()
 
 
+def test_get_limit_returns_latest_messages(db_path):
+    store = ConversationStore()
+    try:
+        base = time.time() - 10
+        for i in range(3):
+            store.record_exchange("c1", f"user {i}", f"reply {i}", ts=base + i)
+        conv = store.get("c1", limit=2)
+        assert [m["content"] for m in conv["messages"]] == ["user 2", "reply 2"]
+    finally:
+        store.close()
+
+
 def test_history_day_uses_local_date(db_path):
     store = ConversationStore()
     try:

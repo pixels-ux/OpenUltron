@@ -292,6 +292,16 @@ def test_image_edit_rejects_bad_operations(app_env):
     assert "couldn't do that" in result
 
 
+def test_design_svg_escapes_before_truncating(app_env):
+    title = "x" * 69 + "&" + "y" * 20
+    design = control.run("make_design", {"title": title, "subtitle": "A & B"}, "")[
+        "artifact"
+    ]
+    svg = artifacts.ArtifactStore().read(design["token"])[1].decode()
+    assert "&amp;" in svg
+    assert "&amp;y" not in svg
+
+
 def test_csv_formula_injection_and_bad_color_are_neutralized(app_env):
     sheets = control.run(
         "make_spreadsheet",

@@ -37,6 +37,9 @@ def app_env(tmp_path, monkeypatch):
         "NOTION_API_KEY",
         "GITHUB_TOKEN",
         "LINEAR_API_KEY",
+        "GOOGLE_CLIENT_ID",
+        "GOOGLE_CLIENT_SECRET",
+        "GOOGLE_CALENDAR_ICS",
     ):
         monkeypatch.delenv(name, raising=False)
     return tmp_path
@@ -105,6 +108,8 @@ def test_write_action_needs_approval(app_env, monkeypatch):
 
 def test_github_adapter_lists_and_creates_issues(app_env, monkeypatch):
     monkeypatch.setenv("GITHUB_TOKEN", "test-token")
+    with pytest.raises(ValueError, match="owner/name"):
+        integrations.perform_app_action("github", "list_issues", {"repo": "../x"})
     seen = {}
 
     def fake_get(url, headers=None, params=None, timeout=None):
@@ -210,6 +215,10 @@ def test_mcp_approval_names_and_app_configured_checks(app_env, monkeypatch):
     assert integrations.app_configured("gmail") is False
     monkeypatch.setenv("GMAIL_APP_PASSWORD", "secret")
     assert integrations.app_configured("gmail") is True
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "client")
+    assert integrations.app_configured("google_calendar") is False
+    monkeypatch.setenv("GOOGLE_CALENDAR_ICS", "https://calendar.google.com/cal.ics")
+    assert integrations.app_configured("google_calendar") is True
     assert integrations.normalize_action("send-email") == "send_email"
 
 

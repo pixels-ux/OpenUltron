@@ -268,7 +268,8 @@ def _slides_html(title: str, slides: Any, content: Any = None) -> str:
         "function go(n){i=(n+s.length)%s.length;s.forEach((el,k)=>el.classList.toggle('active',k===i));}"
         "addEventListener('keydown',e=>{if(['ArrowRight',' ','PageDown'].includes(e.key))go(i+1);"
         "if(['ArrowLeft','PageUp'].includes(e.key))go(i-1);});"
-        "addEventListener('click',e=>{if(e.clientX>innerWidth*0.65)go(i+1);});"
+        "addEventListener('click',e=>{if(e.clientX>innerWidth*0.65)go(i+1);"
+        "else if(e.clientX<innerWidth*0.35)go(i-1);});"
         "</script>"
     )
     css = """
@@ -458,9 +459,9 @@ def _design_svg(
         f'<circle cx="1040" cy="120" r="210" fill="{accent}" opacity="0.22"/>'
         f'<circle cx="150" cy="560" r="170" fill="{accent}" opacity="0.16"/>'
         f'<text x="90" y="290" fill="#fff" font-family="sans-serif" font-size="76"'
-        f' font-weight="800">{_e(title)[:70]}</text>'
+        f' font-weight="800">{_e(title[:70])}</text>'
         f'<text x="92" y="365" fill="#e6e9f2" font-family="sans-serif" font-size="30"'
-        f' opacity="0.85">{_e(subtitle)[:120]}</text>'
+        f' opacity="0.85">{_e(subtitle[:120])}</text>'
         "</svg>"
     )
 

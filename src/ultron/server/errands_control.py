@@ -364,7 +364,12 @@ def _run(name: str, args: dict[str, Any], said: str) -> Any:
             datetime.strptime(date, "%Y-%m-%d")
         except ValueError:
             return "The table date must be YYYY-MM-DD."
-        if not re.fullmatch(r"\d{1,2}:\d{2}(?:\s?[APap][Mm])?", time_text):
+        time_match = re.fullmatch(r"(\d{1,2}):(\d{2})(?:\s?([APap][Mm]))?", time_text)
+        if not time_match:
+            return "The table time must be like 19:30 or 7:30 PM."
+        hour, minute = int(time_match.group(1)), int(time_match.group(2))
+        ampm = time_match.group(3)
+        if minute > 59 or (ampm and not 1 <= hour <= 12) or (not ampm and hour > 23):
             return "The table time must be like 19:30 or 7:30 PM."
         try:
             people = _party_size(args.get("party_size"))
@@ -403,6 +408,16 @@ def _run(name: str, args: dict[str, Any], said: str) -> Any:
             return "I need a destination for the booking."
         kind = str(args.get("kind") or "travel").strip().lower()
         provider = str(args.get("provider") or "travel provider").strip()
+        depart = str(args.get("depart") or "").strip()
+        return_date = str(args.get("return_date") or "").strip()
+        for value in (depart, return_date):
+            if value:
+                try:
+                    datetime.strptime(value, "%Y-%m-%d")
+                except ValueError:
+                    return "The travel date must be YYYY-MM-DD."
+        if depart and return_date and return_date < depart:
+            return "return_date must be on or after depart."
         store = _store()
         try:
             record = store.create_draft(
@@ -414,8 +429,8 @@ def _run(name: str, args: dict[str, Any], said: str) -> Any:
                     "provider": provider,
                     "origin": str(args.get("origin") or ""),
                     "destination": destination,
-                    "depart": str(args.get("depart") or ""),
-                    "return_date": str(args.get("return_date") or ""),
+                    "depart": depart,
+                    "return_date": return_date,
                     "travelers": _travelers(args.get("travelers")),
                     "notes": str(args.get("notes") or "")[:500],
                 },

@@ -31,7 +31,7 @@ BUILTIN_APPS: dict[str, dict[str, Any]] = {
     },
     "google_calendar": {
         "name": "Google Calendar",
-        "env": ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"],
+        "env": ["GOOGLE_CALENDAR_ICS"],
         "actions": ["read", "schedule_event"],
     },
     "slack": {
@@ -150,10 +150,7 @@ def app_configured(app: str) -> bool:
         filename, envs = tokens[app_key]
         return bool(_connector_token(filename, envs))
     if app_key == "google_calendar":
-        return (
-            bool(os.environ.get("GOOGLE_CLIENT_ID", "").strip())
-            or (get_config_dir() / "connectors" / "gcalendar.json").is_file()
-        )
+        return bool(os.environ.get("GOOGLE_CALENDAR_ICS", "").strip())
     return False
 
 
@@ -486,7 +483,10 @@ def _github(action: str, params: dict[str, Any]) -> Any:
             ]
         }
     repo = str(params.get("repo") or "").strip()
-    if repo and not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+    if repo and (
+        not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo)
+        or any(part in {".", ".."} for part in repo.split("/"))
+    ):
         raise ValueError("GitHub repo must be 'owner/name'.")
     if action == "list_issues":
         _require(repo, "GitHub issues need 'repo' (owner/name).")
@@ -856,17 +856,17 @@ def poll_watches(
                     continue
                 if store.seen(watch["id"], key):
                     continue
-                store.mark_seen(watch["id"], key)
                 alert = {
                     "watch_id": watch["id"],
                     "app": app,
                     "text": text[:300],
                 }
-                alerts.append(alert)
                 try:
                     notify(f"{app.title()}: {text[:200]}")
                 except Exception:  # noqa: BLE001
-                    pass
+                    continue
+                store.mark_seen(watch["id"], key)
+                alerts.append(alert)
         return alerts
     finally:
         if own_store:

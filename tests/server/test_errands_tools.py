@@ -132,6 +132,23 @@ def test_order_gates_and_input_validation(store_path):
         "book a table",
     )
     assert "YYYY-MM-DD" in bad_date
+    bad_time = control.run(
+        "book_table",
+        {"restaurant": "Cafe", "date": "2030-01-10", "time": "25:99", "party_size": 2},
+        "book a table",
+    )
+    assert "table time" in bad_time
+    bad_travel = control.run(
+        "book_travel",
+        {
+            "kind": "hotels",
+            "provider": "Booking",
+            "destination": "Paris",
+            "depart": "05-01-2030",
+        },
+        "book a hotel",
+    )
+    assert "travel date" in bad_travel
     assert (
         errands.plan_trip(
             destination="Goa",
@@ -210,6 +227,12 @@ def test_save_card_only_keeps_last_four(store_path):
         "save my card",
     )
     assert "last 4 digits" in bad2
+    bad3 = control.run(
+        "save_card",
+        {"label": "4242 4242 4242 4242", "brand": "Visa", "last4": "4242"},
+        "save my card",
+    )
+    assert "Do not enter a full card number" in bad3
     listed = control.run("list_saved_cards", {}, "")
     assert len(listed["cards"]) == 1
 

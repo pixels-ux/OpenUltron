@@ -202,6 +202,7 @@ def memory_facts(limit: int = 40) -> list[str]:
 # desktop app picks them up to speak them; Telegram gets them immediately.
 _EVENTS: deque[dict[str, Any]] = deque(maxlen=50)
 _HUD_LISTENING = {"at": 0.0}
+_WATCH_POLL_LOCK = threading.Lock()
 
 
 def push_event(kind: str, text: str) -> None:
@@ -279,6 +280,20 @@ def _kv(key: str, value: str | None = None) -> str | None:
         return row[0] if row else None
 
 
+def _poll_watches_bg() -> None:
+    """Poll app watches off the reminder loop, so slow networks cannot delay reminders."""
+    if not _WATCH_POLL_LOCK.acquire(blocking=False):
+        return
+    try:
+        from ultron.server.integrations_control import poll_watches
+
+        poll_watches()
+    except Exception:
+        logger.warning("Ultron watch poll failed", exc_info=True)
+    finally:
+        _WATCH_POLL_LOCK.release()
+
+
 def _scheduler() -> None:
     """Fire due reminders and the daily morning brief (checked every 5 s)."""
     brief_at = os.environ.get("ULTRON_BRIEF_TIME", "08:00")
@@ -317,19 +332,16 @@ def _scheduler() -> None:
                 _telegram(f"☀️ {text}")
             if time.monotonic() - last_watch_poll >= 60:
                 last_watch_poll = time.monotonic()
-                try:
-                    from ultron.server.integrations_control import poll_watches
-
-                    poll_watches()
-                except Exception:
-                    logger.warning("Ultron watch poll failed", exc_info=True)
+                threading.Thread(
+                    target=_poll_watches_bg, daemon=True, name="ultron-watch-poll"
+                ).start()
             if f"{now:%H:%M}" >= recap_at and _kv("thread_recap_sent") != today:
                 try:
                     from ultron.server.history_control import daily_recap
 
                     recap = daily_recap()
+                    _kv("thread_recap_sent", today)
                     if recap:
-                        _kv("thread_recap_sent", today)
                         push_event("thread", recap)
                 except Exception:
                     logger.warning("Ultron thread recap failed", exc_info=True)

@@ -130,10 +130,13 @@ class ConversationStore:
         if row is None:
             return None
         conv = dict(row)
+        limit_n = max(1, min(int(limit or 200), 1000))
         rows = self._conn.execute(
-            "SELECT role, content, ts FROM messages WHERE conversation_id = ?"
-            " ORDER BY ts, id LIMIT ?",
-            (conv["id"], max(1, min(int(limit or 200), 1000))),
+            "SELECT role, content, ts FROM ("
+            " SELECT id, role, content, ts FROM messages"
+            " WHERE conversation_id = ? ORDER BY ts DESC, id DESC LIMIT ?"
+            ") ORDER BY ts, id",
+            (conv["id"], limit_n),
         ).fetchall()
         conv["messages"] = [dict(r) for r in rows]
         return conv

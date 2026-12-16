@@ -16,7 +16,7 @@ import { OrbParams, demoFrame, resolveOrbState, splitStatusFrames, type Effort, 
  */
 
 type Phase = 'idle' | 'listening' | 'thinking' | 'speaking';
-type Line = { role: 'user' | 'ultron' | 'system'; text: string; meta?: string };
+type Line = { id?: number; role: 'user' | 'ultron' | 'system'; text: string; meta?: string };
 
 const ACCENTS = {
   ultron: { label: 'Ultron red', c: '#ff2a1f' },
@@ -251,6 +251,7 @@ export function UltronPage() {
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const logRef = useRef<HTMLDivElement>(null);
+  const lineIdRef = useRef(0);
   const phaseRef = useRef<Phase>('idle');
   const levelRef = useRef(0);
   // What the orb reacts to beyond the phase: effort and tools from the brain's
@@ -299,7 +300,10 @@ export function UltronPage() {
     setPhase(p);
   }, []);
 
-  const say = useCallback((line: Line) => setLog((l) => [...l.slice(-60), line]), []);
+  const say = useCallback((line: Line) => {
+    const id = ++lineIdRef.current;
+    setLog((l) => [...l.slice(-60), { ...line, id }]);
+  }, []);
 
   // ---------------------------------------------------------------- recording
   const startRecorder = useCallback(() => {
@@ -598,14 +602,19 @@ export function UltronPage() {
 
       let full = '';
       let pending = '';
-      say({ role: 'ultron', text: '' });
+      const replyId = ++lineIdRef.current;
+      setLog((l) => [...l.slice(-60), { id: replyId, role: 'ultron', text: '' }]);
       // Show and voice text as it arrives, one finished sentence at a time.
       const feed = (delta: string) => {
         full += delta;
         pending += delta;
         const shown = cleanForSpeech(full, s.creator);
         spokenRef.current = shown;
-        setLog((l) => [...l.slice(0, -1), { role: 'ultron', text: shown }]);
+        setLog((l) => {
+          const idx = l.findIndex((x) => x.id === replyId);
+          if (idx < 0) return [...l.slice(-60), { id: replyId, role: 'ultron', text: shown }];
+          return l.map((x, i) => (i === idx ? { ...x, text: shown } : x));
+        });
         let m: RegExpMatchArray | null;
         while ((m = pending.match(/^([\s\S]*?[.!?…])(\s+)/))) {
           speak(m[1]);
@@ -660,14 +669,23 @@ export function UltronPage() {
         } catch (e) {
           if (runId !== runIdRef.current) return;
           if (full) break; // never splice a reply from two models
-          // Insert the notice above the (still empty) reply line that deltas fill.
-          const note: Line = { role: 'system', text: `Cloud unavailable, using local model (${(e as Error).message}).` };
-          setLog((l) => [...l.slice(0, -1), note, l[l.length - 1]]);
+          // Insert the notice above the reply line that deltas fill.
+          const note: Line = { id: ++lineIdRef.current, role: 'system', text: `Cloud unavailable, using local model (${(e as Error).message}).` };
+          setLog((l) => {
+            const idx = l.findIndex((x) => x.id === replyId);
+            if (idx < 0) return [...l.slice(-60), note];
+            return [...l.slice(0, idx), note, ...l.slice(idx)];
+          });
         }
       }
       if (!full && runId === runIdRef.current) {
         orbBeat('errorAt');
-        setLog((l) => [...l.slice(0, -1), { role: 'system', text: 'No model answered. Check OmniRoute and Ollama.' }]);
+        const note: Line = { id: ++lineIdRef.current, role: 'system', text: 'No model answered. Check OmniRoute and Ollama.' };
+        setLog((l) => {
+          const idx = l.findIndex((x) => x.id === replyId);
+          if (idx < 0) return [...l.slice(-60), note];
+          return l.map((x, i) => (i === idx ? note : x));
+        });
       }
       speak(pending);
       await playing;
@@ -701,6 +719,7 @@ export function UltronPage() {
           const blob = await (s.engine === 'ultron'
             ? ultronSpeech(part)
             : synthesizeSpeech(part, { voiceId: s.kokoroVoice, speed: s.rate })).catch(() => null);
+          if (runId !== runIdRef.current) return;
           if (blob) await playKokoro(blob, runId);
           else await playBrowser(part, runId);
         } else await playBrowser(part, runId);
@@ -844,8 +863,8 @@ export function UltronPage() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const typing = (e.target as HTMLElement)?.closest('input, textarea, select');
-      if (e.code === 'Space' && !typing) {
+      const interactive = (e.target as HTMLElement)?.closest('button, a, input, textarea, select, [contenteditable="true"]');
+      if (e.code === 'Space' && !interactive) {
         e.preventDefault();
         onCore();
       } else if (e.key === 'Escape') {
@@ -1043,7 +1062,7 @@ export function UltronPage() {
           <div ref={logRef} className="jv-log-body" aria-live="polite">
             {log.length === 0 && <p className="jv-hint">Press Space or tap the core, then speak. You can also type below.</p>}
             {log.map((l, i) => (
-              <p key={i} className={`jv-line jv-${l.role}`}>
+              <p key={l.id ?? i} className={`jv-line jv-${l.role}`}>
                 <b>{l.role === 'user' ? 'You' : l.role === 'ultron' ? 'Ultron' : 'System'}</b>
                 {l.text || <span className="jv-dots" aria-label="thinking">···</span>}
               </p>
@@ -1193,8 +1212,8 @@ export function UltronPage() {
             <label>
               Core
               <select value={settings.orb} onChange={(e) => update({ orb: e.target.value as Settings['orb'] })}>
-                <option value="neural">Neural orb (red dust cloud, reacts to every state)</option>
-                <option value="classic">Classic web (lighter, no WebGL)</option>
+                <option value="neural">Neural orb (red dust cloud)</option>
+                <option value="classic">Classic web (no WebGL)</option>
               </select>
             </label>
 
@@ -1209,8 +1228,8 @@ export function UltronPage() {
             <label>
               Speech recognition
               <select value={settings.ears} onChange={(e) => update({ ears: e.target.value as Settings['ears'] })}>
-                <option value="browser">Instant (browser, live captions; audio goes to Microsoft/Google)</option>
-                <option value="whisper">Private (local Whisper, ~2–4 s slower)</option>
+                <option value="browser">Instant (browser, live captions)</option>
+                <option value="whisper">Private (local Whisper, slower)</option>
               </select>
             </label>
 
@@ -1229,7 +1248,7 @@ export function UltronPage() {
               <select value={settings.engine} onChange={(e) => update({ engine: e.target.value as Settings['engine'] })}>
                 <option value="ultron">Ultron (deep, metallic)</option>
                 <option value="browser">Instant (browser neural voices)</option>
-                <option value="kokoro">Kokoro (local, ~3 s per sentence)</option>
+                <option value="kokoro">Kokoro (local, slower)</option>
               </select>
             </label>
 
@@ -1341,18 +1360,18 @@ const CSS = `
 .jv-panel h2{margin:0 0 12px;font:600 12px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.3em;text-transform:uppercase;color:var(--acc)}
 .jv-log{max-height:calc(100vh - 190px)}
 .jv-log-body{overflow-y:auto;display:flex;flex-direction:column;gap:12px;padding-right:6px;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
-.jv-line{margin:0;font-size:15px;line-height:1.55}
+.jv-line{margin:0;font-size:15px;line-height:1.55;overflow-wrap:anywhere}
 .jv-line b{display:block;font:600 11px/1.6 "Cascadia Mono",Consolas,monospace;letter-spacing:.2em;text-transform:uppercase;color:var(--muted)}
 .jv-ultron b{color:var(--acc)}
 .jv-system{color:#ffb4a8;font-size:13px}
 .jv-hint{margin:0;color:var(--muted);font-size:14px}
 .jv-dots{animation:jv-blink 1s steps(2) infinite}
-.jv-sys{align-self:center;margin:0}
+.jv-sys{align-self:center;margin:0;max-height:calc(100vh - 190px);overflow-y:auto}
 .jv-sub-h{margin-top:18px!important}
 .jv-sys .jv-hint{grid-column:1/-1;text-align:left;white-space:normal;font-size:13px}
 .jv-sys dl{display:grid;grid-template-columns:auto 1fr;gap:10px 14px;margin:0;font-size:14px}
 .jv-sys dt{color:var(--muted);font:12px/1.6 "Cascadia Mono",Consolas,monospace;letter-spacing:.12em;text-transform:uppercase}
-.jv-sys dd{margin:0;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.jv-sys dd{margin:0;text-align:right;overflow-wrap:anywhere}
 .jv-sev-row{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0 10px}
 .jv-sev{font:600 10px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.08em;text-transform:uppercase;padding:4px 7px;border-radius:6px;border:1px solid currentColor;white-space:nowrap}
 .jv-finds{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:7px;max-height:200px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
@@ -1366,7 +1385,7 @@ const CSS = `
 .jv-sev-low{color:#ffe14d}
 .jv-sev-info{color:#8fb9c9}
 .jv-core-wrap{display:flex;flex-direction:column;align-items:center;gap:14px}
-.jv-core{position:relative;width:min(56vh,46vw,520px);aspect-ratio:1;padding:0;border:0;border-radius:50%;background:none;cursor:pointer}
+.jv-core{position:relative;width:min(56vh,40vw,520px);aspect-ratio:1;padding:0;border:0;border-radius:50%;background:none;cursor:pointer}
 .jv-rings{position:absolute;inset:0;width:100%;height:100%;fill:none;stroke:var(--acc);overflow:visible;filter:drop-shadow(0 0 6px color-mix(in srgb,var(--acc) 55%,transparent))}
 .jv-rings g{transform-origin:200px 200px;will-change:transform}
 .jv-canvas{position:absolute;inset:0;width:100%;height:100%}
@@ -1381,18 +1400,18 @@ const CSS = `
 .jv-idle .jv-rings{opacity:.12}
 .jv-rings{transition:opacity .4s;opacity:.22}
 .jv-status{display:flex;align-items:center;gap:10px;font:600 13px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.35em;text-transform:uppercase;color:var(--acc)}
-.jv-live{min-height:1.6em;max-width:min(560px,80vw);margin:0;text-align:center;font-size:17px;color:var(--text);opacity:.9}
+.jv-live{min-height:1.6em;max-width:min(560px,80vw);margin:0;text-align:center;font-size:17px;color:var(--text);opacity:.9;overflow-wrap:anywhere}
 .jv-dot{width:8px;height:8px;border-radius:50%;background:var(--acc);box-shadow:0 0 10px var(--acc)}
 .jv-listening .jv-dot,.jv-speaking .jv-dot{animation:jv-blink 1.2s ease-in-out infinite}
 .jv-bar{position:relative;display:flex;gap:10px;align-items:center;width:min(760px,calc(100% - 32px));margin:0 auto 22px;padding:8px;border:1px solid var(--line);border-radius:16px;background:var(--panel);backdrop-filter:blur(6px)}
-.jv-bar input{flex:1;min-width:0;height:44px;padding:0 12px;border:0;background:transparent;color:var(--text);font:16px/1 inherit}
+.jv-bar input{flex:1;min-width:0;height:44px;padding:0 12px;border:0;background:transparent;color:var(--text);font:inherit;font-size:16px;line-height:1}
 .jv-bar input::placeholder{color:var(--muted)}
 .jv-bar input:focus-visible{outline:none}
 .jv-bar:focus-within{border-color:var(--acc)}
 .jv-mic{display:grid;place-items:center;width:48px;height:48px;border-radius:12px;border:1px solid var(--line);background:transparent;color:var(--muted);cursor:pointer;transition:all .2s}
 .jv-mic.on{background:var(--acc);color:#001018;border-color:var(--acc);box-shadow:0 0 18px color-mix(in srgb,var(--acc) 60%,transparent)}
 .jv-scrim{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;justify-content:flex-end;z-index:10;animation:jv-fade .2s ease-out}
-.jv-drawer{width:min(380px,100%);height:100%;overflow-y:auto;display:flex;flex-direction:column;gap:18px;padding:20px 22px;background:#061118;border-left:1px solid var(--line);animation:jv-slide .25s ease-out}
+.jv-drawer{width:min(380px,100%);height:100%;overflow-y:auto;display:flex;flex-direction:column;gap:18px;padding:20px 22px;background:#0c0708;border-left:1px solid var(--line);animation:jv-slide .25s ease-out}
 .jv-drawer-head{display:flex;justify-content:space-between;align-items:center}
 .jv-actions{width:min(520px,100%)}
 .jv-actions ol{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px}
@@ -1402,15 +1421,15 @@ const CSS = `
 .jv-actions time{font-size:12px}
 .jv-actions code{font:12px/1.4 "Cascadia Mono",Consolas,monospace;color:var(--text,#cfe)}
 .jv-drawer h2{margin:0;font:600 13px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.3em;text-transform:uppercase;color:var(--acc)}
-.jv-drawer label,.jv-drawer fieldset{display:flex;flex-direction:column;gap:8px;margin:0;padding:0;border:0;font-size:14px;color:var(--muted)}
+.jv-drawer label,.jv-drawer fieldset{position:relative;display:flex;flex-direction:column;gap:8px;margin:0;padding:0;border:0;font-size:14px;color:var(--muted)}
 .jv-drawer legend{margin-bottom:8px}
-.jv-drawer output{float:right;color:var(--text)}
-.jv-drawer select,.jv-drawer label>input:not([type]){height:44px;padding:0 10px;border:1px solid var(--line);border-radius:10px;background:#0a1a22;color:var(--text);font-size:15px}
+.jv-drawer output{position:absolute;right:0;top:0;color:var(--text)}
+.jv-drawer select,.jv-drawer label>input:not([type]){height:44px;padding:0 10px;border:1px solid var(--line);border-radius:10px;background:#170c0d;color:var(--text);font-family:inherit;font-size:15px}
 .jv-drawer input[type=range]{accent-color:var(--acc);height:28px}
 .jv-check{flex-direction:row!important;align-items:center;gap:12px!important;min-height:44px;color:var(--text)!important}
 .jv-check input{width:20px;height:20px;accent-color:var(--acc)}
-.jv-swatches{display:flex;gap:12px}
-.jv-swatches button{width:44px;height:44px;border-radius:50%;border:2px solid transparent;background:var(--sw);cursor:pointer;box-shadow:0 0 12px color-mix(in srgb,var(--sw) 50%,transparent)}
+.jv-swatches{display:flex;flex-wrap:wrap;gap:8px}
+.jv-swatches button{width:40px;height:40px;border-radius:50%;border:2px solid transparent;background:var(--sw);cursor:pointer;box-shadow:0 0 12px color-mix(in srgb,var(--sw) 50%,transparent)}
 .jv-swatches button.on{border-color:#fff}
 .jv-reset{height:44px;border:1px solid var(--line);border-radius:10px;background:transparent;color:var(--muted);cursor:pointer}
 .jv-reset:hover{color:var(--text);border-color:var(--acc)}
@@ -1422,9 +1441,26 @@ const CSS = `
 @media (max-width:1023px){
   .jv-stage{grid-template-columns:1fr;grid-template-rows:auto 1fr;padding:0 16px;gap:8px}
   .jv-sys{display:none}
-  .jv-log{order:2;max-height:28vh;margin:0}
-  .jv-core{width:min(70vw,46vh)}
+  .jv-log{order:2;max-height:min(28vh,calc(100vh - 420px));margin:0}
+  .jv-core{width:min(62vw,40vh)}
   .jv-clock{display:none}
+}
+@media (max-width:600px){
+  .jv-top{padding:14px 16px;gap:8px}
+  .jv-brand{font-size:16px;letter-spacing:.28em}
+  .jv-sub{font-size:10px;letter-spacing:.14em}
+  .jv-top-right{gap:6px}
+  .jv-icon{width:40px;height:40px}
+  .jv-bar{margin-bottom:14px}
+}
+@media (max-width:480px){
+  .jv-top{padding:12px 12px}
+  .jv-brand{font-size:13px;letter-spacing:.18em}
+  .jv-sub{font-size:9px;letter-spacing:.1em;margin-top:4px}
+  .jv-top-right{gap:4px}
+  .jv-icon{width:36px;height:36px}
+  .jv-stage{padding:0 12px}
+  .jv-panel{padding:12px 14px}
 }
 @media (prefers-reduced-motion:reduce){
   .jv-rings g,.jv-dots,.jv-dot{animation:none!important}

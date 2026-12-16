@@ -144,6 +144,7 @@ TRAVEL_PROVIDERS: dict[str, dict[str, str]] = {
 _ORDER_KINDS = {"shopping", "food", "restaurant", "travel"}
 _CARD_LABEL_MAX = 60
 _DIGIT_RUN = re.compile(r"\d{5,}")
+_CARD_NUMBER = re.compile(r"\d(?:[ -]?\d){12,}")
 
 
 def _default_db() -> Path:
@@ -439,7 +440,7 @@ class ErrandStore:
         if not re.fullmatch(r"\d{4}", last4):
             raise ValueError("Only the last 4 digits of a card can be saved.")
         for value in (label, brand, holder):
-            if _DIGIT_RUN.search(value):
+            if _DIGIT_RUN.search(value) or _CARD_NUMBER.search(value):
                 raise ValueError(
                     "Do not enter a full card number, expiry or CVV. "
                     "Only a label, brand and last 4 digits are stored."
@@ -552,12 +553,16 @@ class ErrandStore:
         if record["status"] != "pending_approval":
             raise ValueError(f"That item is already {record['status']}.")
         now = time.time()
-        self._conn.execute(
-            "UPDATE orders SET status = ?, updated_at = ? WHERE id = ?",
+        cur = self._conn.execute(
+            "UPDATE orders SET status = ?, updated_at = ?"
+            " WHERE id = ? AND status = 'pending_approval'",
             ("approved", now, record["id"]),
         )
         self._conn.commit()
-        return self.get(record["id"]) or record
+        latest = self.get(record["id"]) or record
+        if cur.rowcount != 1:
+            raise ValueError(f"That item is already {latest['status']}.")
+        return latest
 
 
 __all__ = [
