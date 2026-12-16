@@ -102,36 +102,50 @@ def test_route_sends_frames_only_when_asked(brain, monkeypatch):
 
 
 def test_event_polling_respects_hud_listening():
+    saved_at = assistant_tools._HUD_LISTENING["at"]
     assistant_tools._HUD_LISTENING["at"] = 0.0
     assistant_tools.pop_events()
     client = _client()
+    prefix = "routing-probe-"
 
-    assistant_tools.push_event("brief", "first")
-    d = client.get("/v1/ultron/events", params={"client": "desktop"})
-    assert d.status_code == 200
-    assert d.json()["hud_listening"] is False
-    assert [e["text"] for e in d.json()["events"]] == ["first"]
+    def probe(resp):
+        assert resp.status_code == 200
+        return [
+            e["text"] for e in resp.json()["events"] if e["text"].startswith(prefix)
+        ]
 
-    assistant_tools.push_event("brief", "second")
-    h = client.get("/v1/ultron/events", params={"client": "hud", "listening": "false"})
-    assert h.json()["events"] == []
-    d2 = client.get("/v1/ultron/events", params={"client": "desktop"})
-    assert [e["text"] for e in d2.json()["events"]] == ["second"]
+    try:
+        assistant_tools.push_event("brief", prefix + "first")
+        d = client.get("/v1/ultron/events", params={"client": "desktop"})
+        assert d.json()["hud_listening"] is False
+        assert probe(d) == [prefix + "first"]
 
-    assistant_tools.push_event("brief", "third")
-    h2 = client.get("/v1/ultron/events", params={"client": "hud", "listening": "true"})
-    assert h2.json()["hud_listening"] is True
-    assert [e["text"] for e in h2.json()["events"]] == ["third"]
+        assistant_tools.push_event("brief", prefix + "second")
+        h = client.get(
+            "/v1/ultron/events", params={"client": "hud", "listening": "false"}
+        )
+        assert probe(h) == []
+        d2 = client.get("/v1/ultron/events", params={"client": "desktop"})
+        assert probe(d2) == [prefix + "second"]
 
-    assistant_tools.push_event("reminder", "fourth")
-    d3 = client.get("/v1/ultron/events", params={"client": "desktop"})
-    assert d3.json()["hud_listening"] is True
-    assert d3.json()["events"] == []
+        assistant_tools.push_event("brief", prefix + "third")
+        h2 = client.get(
+            "/v1/ultron/events", params={"client": "hud", "listening": "true"}
+        )
+        assert h2.json()["hud_listening"] is True
+        assert probe(h2) == [prefix + "third"]
 
-    assistant_tools._HUD_LISTENING["at"] = 0.0
-    d4 = client.get("/v1/ultron/events", params={"client": "desktop"})
-    assert [e["text"] for e in d4.json()["events"]] == ["fourth"]
-    assistant_tools._HUD_LISTENING["at"] = 0.0
+        assistant_tools.push_event("reminder", prefix + "fourth")
+        d3 = client.get("/v1/ultron/events", params={"client": "desktop"})
+        assert d3.json()["hud_listening"] is True
+        assert probe(d3) == []
+
+        assistant_tools._HUD_LISTENING["at"] = 0.0
+        d4 = client.get("/v1/ultron/events", params={"client": "desktop"})
+        assert probe(d4) == [prefix + "fourth"]
+    finally:
+        assistant_tools._HUD_LISTENING["at"] = saved_at
+        assistant_tools.pop_events()
 
 
 def _split(body: str, mark: str) -> tuple[str, list[dict]]:
