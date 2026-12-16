@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::TrayIconBuilder;
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 use tauri_plugin_autostart::MacosLauncher;
 use tokio::sync::Mutex;
 
@@ -3417,21 +3417,27 @@ pub fn run() {
                 native_overlay::create(include_str!("overlay.html"), ULTRON_PORT);
             }
 
-            // Register Cmd+Shift+Space to toggle the overlay
+            // Cmd+Shift+Space (macOS) / Ctrl+Shift+Space (Windows): open voice mode with the mic on.
             {
                 use tauri_plugin_global_shortcut::{
                     Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState,
                 };
-                let sc = Shortcut::new(Some(Modifiers::META | Modifiers::SHIFT), Code::Space);
-                if let Err(e) = app.global_shortcut().on_shortcut(sc, |_app, _sc, ev| {
+                #[cfg(target_os = "macos")]
+                let modifiers = Modifiers::META | Modifiers::SHIFT;
+                #[cfg(not(target_os = "macos"))]
+                let modifiers = Modifiers::CONTROL | Modifiers::SHIFT;
+                let sc = Shortcut::new(Some(modifiers), Code::Space);
+                if let Err(e) = app.global_shortcut().on_shortcut(sc, |app, _sc, ev| {
                     if ev.state == ShortcutState::Pressed {
-                        #[cfg(target_os = "macos")]
-                        unsafe {
-                            native_overlay::toggle();
+                        if let Some(win) = app.get_webview_window("main") {
+                            let _ = win.show();
+                            let _ = win.unminimize();
+                            let _ = win.set_focus();
                         }
+                        let _ = app.emit("ultron-voice-mode", ());
                     }
                 }) {
-                    eprintln!("Warning: could not register Cmd+Shift+Space: {e}");
+                    eprintln!("Warning: could not register the voice-mode shortcut: {e}");
                 }
             }
 

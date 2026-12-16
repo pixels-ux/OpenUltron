@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
-import { Routes, Route } from 'react-router';
+import { Routes, Route, useNavigate } from 'react-router';
 import { Layout } from './components/Layout';
 import { ChatPage } from './pages/ChatPage';
 import { DashboardPage } from './pages/DashboardPage';
@@ -20,6 +20,7 @@ import { track, hashId } from './lib/analytics';
 import { offerAnalyticsChoice } from './lib/analytics-invitation';
 
 export default function App() {
+  const navigate = useNavigate();
   const [setupDone, setSetupDone] = useState(!isTauri());
   const handleSetupReady = useCallback(() => {
     setSetupDone(true);
@@ -167,6 +168,34 @@ export default function App() {
   }, []);
 
   const toggleSystemPanel = useAppStore((s) => s.toggleSystemPanel);
+
+  // Global shortcut: turn the mic on and open voice mode (Cmd/Ctrl+Shift+Space).
+  useEffect(() => {
+    const openVoice = () => navigate('/ultron?listen=1');
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.code === 'Space') {
+        e.preventDefault();
+        openVoice();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+    if (isTauri()) {
+      void import('@tauri-apps/api/event')
+        .then(({ listen }) => listen('ultron-voice-mode', openVoice))
+        .then((stop) => {
+          if (cancelled) stop();
+          else unlisten = stop;
+        })
+        .catch(() => {});
+    }
+    return () => {
+      cancelled = true;
+      window.removeEventListener('keydown', onKey);
+      unlisten?.();
+    };
+  }, [navigate]);
 
   // Global keyboard shortcuts
   useEffect(() => {

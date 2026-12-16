@@ -137,6 +137,43 @@ def _menu():
     )
 
 
+_HOTKEY_MONITORS: list = []
+
+
+def _start_hotkey() -> None:
+    """Cmd+Shift+Space: turn the mic on and open voice mode."""
+    global _HOTKEY_MONITORS
+    try:
+        from AppKit import NSEvent
+
+        try:
+            from AppKit import NSEventMaskKeyDown as key_mask
+            from AppKit import NSEventModifierFlagCommand as cmd_mask
+            from AppKit import NSEventModifierFlagShift as shift_mask
+        except ImportError:
+            from AppKit import NSCommandKeyMask as cmd_mask
+            from AppKit import NSKeyDownMask as key_mask
+            from AppKit import NSShiftKeyMask as shift_mask
+    except Exception:
+        return
+
+    def on_key(event) -> None:
+        flags = event.modifierFlags()
+        if event.keyCode() == 49 and flags & cmd_mask and flags & shift_mask:
+            _send("speaking_mode")
+
+    try:
+        global_mon = NSEvent.addGlobalMonitorForEventsMatchingMask_handler_(
+            key_mask, on_key
+        )
+        local_mon = NSEvent.addLocalMonitorForEventsMatchingMask_handler_(
+            key_mask, lambda e: (on_key(e), e)[1]
+        )
+        _HOTKEY_MONITORS = [m for m in (global_mon, local_mon) if m is not None]
+    except Exception:
+        pass
+
+
 def _follow(icon: pystray.Icon) -> None:
     """Keep the icon and tooltip in step with the desktop app."""
     while True:
@@ -158,6 +195,7 @@ def main() -> None:
         from AppKit import NSApplication
 
         NSApplication.sharedApplication()
+        _start_hotkey()
         from ultron.ultron_orb import start as start_orb
 
         start_orb()

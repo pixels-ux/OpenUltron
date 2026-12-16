@@ -201,12 +201,17 @@ def memory_facts(limit: int = 40) -> list[str]:
 # Events (fired reminders, the morning brief) wait here until the HUD or the
 # desktop app picks them up to speak them; Telegram gets them immediately.
 _EVENTS: deque[dict[str, Any]] = deque(maxlen=50)
-_HUD_LISTENING = {"at": 0.0}
+_HUD_LISTENING = {"at": 0.0, "seen": 0.0, "listen": 0.0}
 _WATCH_POLL_LOCK = threading.Lock()
 
 
 def push_event(kind: str, text: str) -> None:
     _EVENTS.append({"kind": kind, "text": text, "ts": time.time()})
+
+
+def request_hud_listen() -> None:
+    """Ask the open HUD to turn its microphone on."""
+    _HUD_LISTENING["listen"] = time.time()
 
 
 def pop_events() -> list[dict[str, Any]]:

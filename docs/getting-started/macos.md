@@ -140,8 +140,9 @@ Or double-click **`Start Ultron.command`** in the project folder, the macOS twin
 of `Start Ultron.cmd`.
 
 The orb sits on top of every window, dims while paused and brightens while it
-hears, thinks and speaks. Drag it to move it, click it to open the HUD. Right
-click (or Control-click) opens the same menu as the Windows tray:
+hears, thinks and speaks. Drag it to move it, click it to open the HUD. Press
+**Cmd+Shift+Space** to turn the mic on and open voice mode. Right click (or
+Control-click) opens the same menu as the Windows tray:
 
 - Open Ultron
 - Hide this widget

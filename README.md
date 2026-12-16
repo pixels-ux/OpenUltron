@@ -204,7 +204,7 @@ default_model = "ultron-free"
 .venv\Scripts\pythonw.exe -m ultron.ultron_desktop --open
 ```
 
-or double-click **`Start Ultron.cmd`**. This starts OmniRoute and the Ultron server hidden, shows the tray icon and floating orb, and opens the HUD. Right-click the orb or tray icon for options (mute mic, private offline voice, quit).
+or double-click **`Start Ultron.cmd`**. This starts OmniRoute and the Ultron server hidden, shows the tray icon and floating orb, and opens the HUD. Right-click the orb or tray icon for options (mute mic, private offline voice, quit). Press **Cmd+Shift+Space** on macOS or **Ctrl+Shift+Space** on Windows to turn the mic on and open voice mode.
 
 **Any OS (server + HUD in the browser):**
 

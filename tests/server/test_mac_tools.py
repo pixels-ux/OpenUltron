@@ -562,6 +562,30 @@ def test_tray_state_file_has_the_windows_menu_items(tmp_path, monkeypatch):
     assert data["start_label"] == "Start at login"
 
 
+def test_speaking_mode_turns_mic_on_and_opens_hud(monkeypatch):
+    from ultron import ultron_desktop as desktop
+
+    app = desktop.UltronApp.__new__(desktop.UltronApp)
+    app.s = {"listening": False}
+    app.hud_open = False
+    app.hud_listening = False
+    app._tray_state = lambda: None
+    calls = []
+    monkeypatch.setattr(desktop, "save_settings", lambda _s: None)
+    monkeypatch.setattr(
+        desktop, "open_hud", lambda listen=False: calls.append(("hud", listen))
+    )
+    app.speaking_mode()
+    assert app.s["listening"] is True
+    assert calls == [("hud", True)]
+
+    posted = []
+    app.hud_open = True
+    monkeypatch.setattr(desktop.httpx, "post", lambda url, **_k: posted.append(url))
+    app.speaking_mode()
+    assert posted == [f"{desktop.API}/v1/ultron/hud/listen"]
+
+
 def test_autostart_round_trip_on_mac(tmp_path, monkeypatch):
     from ultron import ultron_desktop as desktop
 

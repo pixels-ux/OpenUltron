@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import type React from 'react';
-import { useNavigate } from 'react-router';
+import { useLocation, useNavigate } from 'react-router';
 import { History, Mic, MicOff, Send, Settings2, Square, X } from 'lucide-react';
 import { authHeaders, synthesizeSpeech, transcribeAudio } from '../lib/api';
 import { drawSphere, fire, makeMesh } from '../lib/neuralSphere';
@@ -200,6 +200,7 @@ function pickBrowserVoice(name: string): SpeechSynthesisVoice | undefined {
 
 export function UltronPage() {
   const navigate = useNavigate();
+  const location = useLocation();
   const [settings, setSettings] = useState<Settings>(loadSettings);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
@@ -263,6 +264,8 @@ export function UltronPage() {
 
   const ctxRef = useRef<AudioContext | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const micStartingRef = useRef(false);
+  const startMicRef = useRef<() => Promise<void>>(() => Promise.resolve());
   const micAnalyserRef = useRef<AnalyserNode | null>(null);
   const outAnalyserRef = useRef<AnalyserNode | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
@@ -738,6 +741,7 @@ export function UltronPage() {
       fetch(`/v1/ultron/events?client=hud&listening=${listening}`, { headers: authHeaders() })
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => {
+          if (d?.listen && !streamRef.current) void startMicRef.current();
           for (const ev of d?.events ?? []) {
             if (phaseRef.current === 'idle' || phaseRef.current === 'listening') void announce(ev.text);
             else say({ role: 'system', text: ev.text });
@@ -804,6 +808,8 @@ export function UltronPage() {
 
   // ---------------------------------------------------------------- session
   const startMic = useCallback(async () => {
+    if (streamRef.current || micStartingRef.current) return;
+    micStartingRef.current = true;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
@@ -821,8 +827,18 @@ export function UltronPage() {
     } catch (e) {
       orbBeat('errorAt');
       say({ role: 'system', text: `Microphone unavailable: ${(e as Error).message}` });
+    } finally {
+      micStartingRef.current = false;
     }
   }, [orbBeat, resume, say]);
+  startMicRef.current = startMic;
+
+  // The global shortcut opens /ultron?listen=1: turn the mic on in voice mode.
+  useEffect(() => {
+    if (new URLSearchParams(location.search).get('listen') !== '1') return;
+    navigate('/ultron', { replace: true });
+    if (!streamRef.current) void startMic();
+  }, [location.search, navigate, startMic]);
 
   const stopMic = useCallback(() => {
     void stopRecorder();
@@ -865,7 +881,7 @@ export function UltronPage() {
     const onKey = (e: KeyboardEvent) => {
       const interactive =
         e.target instanceof Element && e.target.closest('button, a, input, textarea, select, [contenteditable]');
-      if (e.code === 'Space' && !interactive) {
+      if (e.code === 'Space' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && !interactive) {
         e.preventDefault();
         onCore();
       } else if (e.key === 'Escape') {

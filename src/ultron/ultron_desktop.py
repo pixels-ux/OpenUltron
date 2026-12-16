@@ -718,19 +718,20 @@ EDGE = next(
 )
 
 
-def open_hud() -> None:
+def open_hud(listen: bool = False) -> None:
     """Open the HUD in its own app window (no tabs, no address bar) once the web server is up."""
 
     def go():
         # Wait for Ultron's own HUD. Another app (e.g. a different vite site) may hold
         # the default port, so check the page itself, not just that the port is open.
-        url = HUD
+        suffix = "?listen=1" if listen else ""
+        url = HUD + suffix
         for _ in range(120):
             env = os.environ.get("ULTRON_HUD_PORT", "")
             ports = [int(env)] if env.isdigit() else range(5173, 5183)
             port = next((p for p in ports if _is_hud(p)), None)
             if port:
-                url = f"http://localhost:{port}/ultron"
+                url = f"http://localhost:{port}/ultron{suffix}"
                 break
             time.sleep(1)
         if EDGE:  # fixed exe paths, arg lists, no shell (semgrep false positive)
@@ -742,6 +743,49 @@ def open_hud() -> None:
             webbrowser.open(url)
 
     threading.Thread(target=go, daemon=True, name="ultron-open-hud").start()
+
+
+def _hotkey_loop(callback) -> None:
+    """Windows global shortcut: Ctrl+Shift+Space runs callback."""
+    if sys.platform != "win32":
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    hotkey_id = 0x554C
+    mod_control, mod_shift, mod_norepeat = 0x0002, 0x0004, 0x4000
+    vk_space = 0x20
+    user32.RegisterHotKey.argtypes = [
+        wintypes.HWND,
+        ctypes.c_int,
+        wintypes.UINT,
+        wintypes.UINT,
+    ]
+    user32.RegisterHotKey.restype = wintypes.BOOL
+    user32.GetMessageW.argtypes = [
+        ctypes.POINTER(wintypes.MSG),
+        wintypes.HWND,
+        wintypes.UINT,
+        wintypes.UINT,
+    ]
+    user32.GetMessageW.restype = ctypes.c_int
+    user32.UnregisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int]
+    if not user32.RegisterHotKey(
+        None, hotkey_id, mod_control | mod_shift | mod_norepeat, vk_space
+    ):
+        log.warning("Could not register Ctrl+Shift+Space")
+        return
+    msg = wintypes.MSG()
+    try:
+        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            if msg.message == 0x0312 and msg.wParam == hotkey_id:
+                try:
+                    callback()
+                except Exception:
+                    log.warning("Global shortcut failed", exc_info=True)
+    finally:
+        user32.UnregisterHotKey(None, hotkey_id)
 
 
 class Widget:
@@ -1043,6 +1087,7 @@ class UltronApp:
         self.brain = Brain(self.mouth)
         self.ears = Ears(self)
         self.hud_listening = False
+        self.hud_open = False
         self.conversing = False
         self.state = ""
         self.icon = None
@@ -1128,6 +1173,8 @@ class UltronApp:
                     self.toggle_widget()
                 elif cmd == "toggle":
                     self.toggle(str(data.get("key", "")))
+                elif cmd == "speaking_mode":
+                    self.speaking_mode()
                 elif cmd == "move":
                     self.s["widget_pos"] = list(data.get("pos") or [])
                     save_settings(self.s)
@@ -1153,6 +1200,7 @@ class UltronApp:
                     f"{API}/v1/ultron/events", params={"client": "desktop"}, timeout=5
                 ).json()
                 self.hud_listening = bool(d.get("hud_listening"))
+                self.hud_open = bool(d.get("hud_open"))
                 if not self.hud_listening:
                     for ev in d.get("events", []):
                         if (
@@ -1170,6 +1218,20 @@ class UltronApp:
             self.toggle(key)
 
         return fn
+
+    def speaking_mode(self) -> None:
+        """Shortcut: turn the mic on and open voice mode with the mic live."""
+        if not self.s.get("listening"):
+            self.s["listening"] = True
+            save_settings(self.s)
+            self._tray_state()
+        if self.hud_open:
+            try:
+                httpx.post(f"{API}/v1/ultron/hud/listen", timeout=2)
+            except Exception:
+                pass
+            return
+        open_hud(listen=True)
 
     def toggle(self, key: str) -> None:
         """Flip a setting and act on it (used by both the tray and the orb menu)."""
@@ -1280,6 +1342,12 @@ class UltronApp:
         )
         threading.Thread(target=self._boot, daemon=True, name="ultron-boot").start()
         self.icon.run_detached()  # tray runs in the background; the widget needs the main thread
+        threading.Thread(
+            target=_hotkey_loop,
+            args=(self.speaking_mode,),
+            daemon=True,
+            name="ultron-hotkey",
+        ).start()
         Widget(self).run()
 
 
