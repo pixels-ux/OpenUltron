@@ -853,7 +853,6 @@ class Widget:
                     self.pil[st] = orb_frames(
                         UltronApp.COLORS[st], self.SIZE, active=st in self.ACTIVE
                     )
-                for st in states:
                     self.pil_edge[st] = edge_frames(
                         UltronApp.COLORS[st],
                         EDGE_SIZE,
