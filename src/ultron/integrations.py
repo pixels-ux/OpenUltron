@@ -856,17 +856,12 @@ def poll_watches(
                     continue
                 if store.seen(watch["id"], key):
                     continue
-                alert = {
-                    "watch_id": watch["id"],
-                    "app": app,
-                    "text": text[:300],
-                }
                 try:
                     notify(f"{app.title()}: {text[:200]}")
                 except Exception:  # noqa: BLE001
                     continue
                 store.mark_seen(watch["id"], key)
-                alerts.append(alert)
+                alerts.append({"watch_id": watch["id"], "app": app, "text": text[:300]})
         return alerts
     finally:
         if own_store:

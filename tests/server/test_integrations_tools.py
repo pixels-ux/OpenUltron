@@ -204,6 +204,38 @@ def test_watch_alerts_once_and_can_be_removed(app_env):
     assert control.run("list_watches", {}, "")["watches"] == []
 
 
+def test_watch_notify_failure_is_retried(app_env):
+    control.run(
+        "watch_app",
+        {"app": "gmail", "keywords": ["invoice"]},
+        "watch my email for invoice",
+    )
+    attempts = []
+
+    def flaky(text):
+        attempts.append(text)
+        if len(attempts) == 1:
+            raise RuntimeError("offline")
+
+    store = integrations.WatchStore()
+    try:
+        items = [{"key": "m1", "text": "Invoice 42 is due"}]
+        fetcher = lambda: items  # noqa: E731
+        assert (
+            integrations.poll_watches(
+                store=store, fetchers={"gmail": fetcher}, notify=flaky
+            )
+            == []
+        )
+        alerts = integrations.poll_watches(
+            store=store, fetchers={"gmail": fetcher}, notify=flaky
+        )
+        assert len(alerts) == 1
+        assert len(attempts) == 2
+    finally:
+        store.close()
+
+
 def test_mcp_approval_names_and_app_configured_checks(app_env, monkeypatch):
     assert integrations.mcp_needs_approval("github_get_issue") is False
     assert integrations.mcp_needs_approval("slack_list_channels") is False

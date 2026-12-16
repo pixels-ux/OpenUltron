@@ -863,7 +863,8 @@ export function UltronPage() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const interactive = (e.target as HTMLElement)?.closest('button, a, input, textarea, select, [contenteditable="true"]');
+      const interactive =
+        e.target instanceof Element && e.target.closest('button, a, input, textarea, select, [contenteditable]');
       if (e.code === 'Space' && !interactive) {
         e.preventDefault();
         onCore();

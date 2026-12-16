@@ -143,8 +143,7 @@ TRAVEL_PROVIDERS: dict[str, dict[str, str]] = {
 
 _ORDER_KINDS = {"shopping", "food", "restaurant", "travel"}
 _CARD_LABEL_MAX = 60
-_DIGIT_RUN = re.compile(r"\d{5,}")
-_CARD_NUMBER = re.compile(r"\d(?:[ -]?\d){12,}")
+_DIGIT_SEQUENCE = re.compile(r"\d(?:[ -]?\d){4,}")
 
 
 def _default_db() -> Path:
@@ -440,7 +439,7 @@ class ErrandStore:
         if not re.fullmatch(r"\d{4}", last4):
             raise ValueError("Only the last 4 digits of a card can be saved.")
         for value in (label, brand, holder):
-            if _DIGIT_RUN.search(value) or _CARD_NUMBER.search(value):
+            if _DIGIT_SEQUENCE.search(value):
                 raise ValueError(
                     "Do not enter a full card number, expiry or CVV. "
                     "Only a label, brand and last 4 digits are stored."

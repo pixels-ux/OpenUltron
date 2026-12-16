@@ -149,6 +149,17 @@ def test_order_gates_and_input_validation(store_path):
         "book a hotel",
     )
     assert "travel date" in bad_travel
+    bad_travel_iso = control.run(
+        "book_travel",
+        {
+            "kind": "hotels",
+            "provider": "Booking",
+            "destination": "Paris",
+            "depart": "2030-1-05",
+        },
+        "book a hotel",
+    )
+    assert "travel date" in bad_travel_iso
     assert (
         errands.plan_trip(
             destination="Goa",

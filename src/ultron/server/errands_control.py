@@ -171,6 +171,19 @@ def _amount_cents(args: dict[str, Any]) -> int | None:
     return cents
 
 
+_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def _valid_date(value: str) -> bool:
+    if not _DATE_RE.fullmatch(value):
+        return False
+    try:
+        datetime.strptime(value, "%Y-%m-%d")
+    except ValueError:
+        return False
+    return True
+
+
 def _party_size(value: Any) -> int:
     raw = 2 if value in (None, "") else value
     try:
@@ -360,9 +373,7 @@ def _run(name: str, args: dict[str, Any], said: str) -> Any:
         time_text = str(args.get("time") or "").strip()
         if not date or not time_text:
             return "A table booking needs a date and a time."
-        try:
-            datetime.strptime(date, "%Y-%m-%d")
-        except ValueError:
+        if not _valid_date(date):
             return "The table date must be YYYY-MM-DD."
         time_match = re.fullmatch(r"(\d{1,2}):(\d{2})(?:\s?([APap][Mm]))?", time_text)
         if not time_match:
@@ -411,11 +422,8 @@ def _run(name: str, args: dict[str, Any], said: str) -> Any:
         depart = str(args.get("depart") or "").strip()
         return_date = str(args.get("return_date") or "").strip()
         for value in (depart, return_date):
-            if value:
-                try:
-                    datetime.strptime(value, "%Y-%m-%d")
-                except ValueError:
-                    return "The travel date must be YYYY-MM-DD."
+            if value and not _valid_date(value):
+                return "The travel date must be YYYY-MM-DD."
         if depart and return_date and return_date < depart:
             return "return_date must be on or after depart."
         store = _store()
