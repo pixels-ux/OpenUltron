@@ -150,13 +150,13 @@ def test_csv_formula_injection_and_bad_color_are_neutralized(app_env):
         "make_spreadsheet",
         {
             "title": "Safe",
-            "columns": ["Item"],
+            "columns": ["=Head"],
             "rows": [["=1+1"], ["@cmd"], ["-5"], ["plain"]],
         },
         "",
     )["artifact"]
     lines = artifacts.ArtifactStore().read(sheets["token"])[1].decode().splitlines()
-    assert lines == ["Item", "'=1+1", "'@cmd", "-5", "plain"]
+    assert lines == ["'=Head", "'=1+1", "'@cmd", "-5", "plain"]
 
     board = control.run(
         "make_whiteboard",

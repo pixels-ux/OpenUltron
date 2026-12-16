@@ -282,6 +282,7 @@ def _kv(key: str, value: str | None = None) -> str | None:
 def _scheduler() -> None:
     """Fire due reminders and the daily morning brief (checked every 15 s)."""
     brief_at = os.environ.get("ULTRON_BRIEF_TIME", "08:00")
+    recap_at = brief_at or "08:00"
     last_watch_poll = 0.0
     while True:
         try:
@@ -322,11 +323,7 @@ def _scheduler() -> None:
                     poll_watches()
                 except Exception:
                     logger.warning("Ultron watch poll failed", exc_info=True)
-            if (
-                brief_at
-                and f"{now:%H:%M}" >= brief_at
-                and _kv("thread_recap_sent") != today
-            ):
+            if f"{now:%H:%M}" >= recap_at and _kv("thread_recap_sent") != today:
                 try:
                     from ultron.server.history_control import daily_recap
 

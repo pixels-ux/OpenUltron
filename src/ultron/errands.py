@@ -144,7 +144,6 @@ TRAVEL_PROVIDERS: dict[str, dict[str, str]] = {
 _ORDER_KINDS = {"shopping", "food", "restaurant", "travel"}
 _CARD_LABEL_MAX = 60
 _DIGIT_RUN = re.compile(r"\d{5,}")
-_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
 def _default_db() -> Path:
@@ -356,9 +355,10 @@ def plan_trip(
         people = max(1, min(int(travelers or 1), 30))
     except (TypeError, ValueError):
         people = 1
-    clean_interests = [
-        _clean(item, 60) for item in (interests or []) if _clean(item, 60)
-    ][:10]
+    raw_interests = interests if isinstance(interests, list) else []
+    clean_interests = [_clean(item, 60) for item in raw_interests if _clean(item, 60)][
+        :10
+    ]
     plan: dict[str, Any] = {
         "origin": _clean(origin, 120) or "my city",
         "destination": _clean(destination, 120),
@@ -473,13 +473,6 @@ class ErrandStore:
         ).fetchall()
         return [dict(r) for r in rows]
 
-    def delete_card(self, card_id: str) -> bool:
-        cur = self._conn.execute(
-            "DELETE FROM cards WHERE id = ?", (_clean(card_id, 40),)
-        )
-        self._conn.commit()
-        return cur.rowcount > 0
-
     # -- orders / bookings -------------------------------------------------
 
     def create_draft(
@@ -505,8 +498,10 @@ class ErrandStore:
         card_ref = _clean(card_id, 40)
         if card_ref and self.get_card(card_ref) is None:
             raise ValueError(f"No saved card with id '{card_ref}'.")
-        if amount_cents is not None and amount_cents < 0:
-            raise ValueError("amount_cents cannot be negative.")
+        if amount_cents is not None and (
+            not isinstance(amount_cents, int) or amount_cents < 0
+        ):
+            raise ValueError("amount_cents must be a non-negative integer.")
         order_id = uuid.uuid4().hex[:10]
         now = time.time()
         self._conn.execute(
@@ -562,28 +557,7 @@ class ErrandStore:
             ("approved", now, record["id"]),
         )
         self._conn.commit()
-        updated = self.get(record["id"])
-        assert updated is not None
-        return updated
-
-    def cancel(self, order_id: str) -> dict[str, Any]:
-        record = self.get(order_id)
-        if record is None:
-            raise ValueError("No order or booking with that id.")
-        if record["status"] not in {"pending_approval", "approved"}:
-            raise ValueError(f"That item is already {record['status']}.")
-        self._conn.execute(
-            "UPDATE orders SET status = ?, updated_at = ? WHERE id = ?",
-            ("cancelled", time.time(), record["id"]),
-        )
-        self._conn.commit()
-        updated = self.get(record["id"])
-        assert updated is not None
-        return updated
-
-
-def share_email_valid(address: str) -> bool:
-    return bool(_EMAIL_RE.fullmatch(_clean(address, 254)))
+        return self.get(record["id"]) or record
 
 
 __all__ = [
@@ -596,5 +570,4 @@ __all__ = [
     "find_products",
     "plan_trip",
     "search_travel",
-    "share_email_valid",
 ]

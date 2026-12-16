@@ -42,21 +42,19 @@ def app_env(tmp_path, monkeypatch):
     return tmp_path
 
 
-def test_list_apps_and_read_wrapping(app_env):
+def test_list_apps_and_read_wrapping(app_env, monkeypatch):
     listed = control.run("list_apps", {}, "")
     ids = {app["app"] for app in listed["apps"]}
     assert {"gmail", "google_calendar", "slack", "notion", "github", "linear"} <= ids
 
-    from ultron import integrations as mod
-
-    monkeypatch_target = mod.perform_app_action
-    mod.perform_app_action = lambda app, action, params: {"messages": ["hi"]}
-    try:
-        result = control.run("read_app", {"app": "gmail", "action": "read"}, "")
-        assert result["untrusted"] == "gmail data"
-        assert result["data"] == {"messages": ["hi"]}
-    finally:
-        mod.perform_app_action = monkeypatch_target
+    monkeypatch.setattr(
+        integrations,
+        "perform_app_action",
+        lambda app, action, params: {"messages": ["hi"]},
+    )
+    result = control.run("read_app", {"app": "gmail", "action": "read"}, "")
+    assert result["untrusted"] == "gmail data"
+    assert result["data"] == {"messages": ["hi"]}
 
 
 def test_write_action_needs_approval(app_env, monkeypatch):
@@ -213,6 +211,30 @@ def test_mcp_approval_names_and_app_configured_checks(app_env, monkeypatch):
     monkeypatch.setenv("GMAIL_APP_PASSWORD", "secret")
     assert integrations.app_configured("gmail") is True
     assert integrations.normalize_action("send-email") == "send_email"
+
+
+def test_adapter_edge_cases(app_env, monkeypatch):
+    assert integrations._notion_title({"title": [{"plain_text": "Tasks"}]}) == "Tasks"
+    assert (
+        integrations._notion_title(
+            {"properties": {"Name": {"type": "title", "title": [{"plain_text": "P"}]}}}
+        )
+        == "P"
+    )
+    with pytest.raises(ValueError, match="does not support"):
+        integrations.perform_app_action("gmail", "update", {})
+
+    monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-test")
+    calls = []
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        calls.append(url)
+        return _Response({"ok": True, "channels": []})
+
+    monkeypatch.setattr(integrations.httpx, "post", fake_post)
+    with pytest.raises(ValueError, match="not found"):
+        integrations._slack_channel("CompanyNews")
+    assert calls[0].endswith("conversations.list")
 
 
 def test_notion_database_parent_and_linear_auth_headers(app_env, monkeypatch):

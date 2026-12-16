@@ -241,7 +241,7 @@ def _sheets_csv(rows: Any, columns: Any = None) -> str:
     else:
         headers = []
     if headers:
-        writer.writerow(headers)
+        writer.writerow([_csv_cell(h) for h in headers])
     for row in rows[:5000]:
         if isinstance(row, dict):
             writer.writerow([_csv_cell(row.get(h, "")) for h in headers])
@@ -424,8 +424,10 @@ def _pdf_bytes(title: str, content: Any) -> bytes:
     def font(size: int):
         for path in (
             "/System/Library/Fonts/Supplemental/Arial.ttf",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
             "/Library/Fonts/Arial.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "C:/Windows/Fonts/arial.ttf",
+            "C:/Windows/Fonts/segoeui.ttf",
         ):
             try:
                 return ImageFont.truetype(path, size)
@@ -436,10 +438,13 @@ def _pdf_bytes(title: str, content: Any) -> bytes:
         except TypeError:
             return ImageFont.load_default()
 
+    def new_page():
+        page = Image.new("RGB", (W, H), "white")
+        return page, ImageDraw.Draw(page)
+
     title_font, body_font = font(46), font(25)
     pages: list[Any] = []
-    img = Image.new("RGB", (W, H), "white")
-    draw = ImageDraw.Draw(img)
+    img, draw = new_page()
     draw.text((margin, margin), title[:120], fill="#111111", font=title_font)
     y = margin + 90
     line_h = 36
@@ -459,8 +464,7 @@ def _pdf_bytes(title: str, content: Any) -> bytes:
             if width > max_width and line:
                 if y + line_h > H - margin:
                     pages.append(img)
-                    img = Image.new("RGB", (W, H), "white")
-                    draw = ImageDraw.Draw(img)
+                    img, draw = new_page()
                     y = margin
                 draw.text((margin, y), line, fill="#222222", font=body_font)
                 y += line_h
@@ -470,8 +474,7 @@ def _pdf_bytes(title: str, content: Any) -> bytes:
         if line:
             if y + line_h > H - margin:
                 pages.append(img)
-                img = Image.new("RGB", (W, H), "white")
-                draw = ImageDraw.Draw(img)
+                img, draw = new_page()
                 y = margin
             draw.text((margin, y), line, fill="#222222", font=body_font)
             y += line_h
@@ -498,6 +501,13 @@ def _edit_image(source_path: str, operations: list[dict[str, Any]]) -> bytes:
         raise ValueError("Give at least one edit operation.")
     if len(operations) > 40:
         raise ValueError("Too many edit operations (max 40).")
+
+    def factor(step: dict[str, Any], name: str) -> float:
+        value = float(step.get("factor", 1.0))
+        if not math.isfinite(value) or value < 0 or value > 4:
+            raise ValueError(f"{name} factor must be 0..4.")
+        return value
+
     with Image.open(src) as opened:
         img = (
             opened.convert("RGBA")
@@ -538,15 +548,9 @@ def _edit_image(source_path: str, operations: list[dict[str, Any]]) -> bytes:
                     raise ValueError("blur radius must be 0..100.")
                 img = img.filter(ImageFilter.GaussianBlur(radius))
             elif op == "brightness":
-                factor = float(step.get("factor", 1.0))
-                if not math.isfinite(factor) or factor < 0 or factor > 4:
-                    raise ValueError("brightness factor must be 0..4.")
-                img = ImageEnhance.Brightness(img).enhance(factor)
+                img = ImageEnhance.Brightness(img).enhance(factor(step, "brightness"))
             elif op == "contrast":
-                factor = float(step.get("factor", 1.0))
-                if not math.isfinite(factor) or factor < 0 or factor > 4:
-                    raise ValueError("contrast factor must be 0..4.")
-                img = ImageEnhance.Contrast(img).enhance(factor)
+                img = ImageEnhance.Contrast(img).enhance(factor(step, "contrast"))
             elif op == "flip":
                 direction = str(step.get("direction") or "horizontal").lower()
                 if direction in {"horizontal", "h"}:

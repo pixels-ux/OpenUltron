@@ -86,7 +86,9 @@ def daily_recap() -> str:
         text = re.sub(r"\s+", " ", item["content"]).strip()[:180]
         if text:
             lines.append(f"{who}: {text}")
-    return "Today's thread: " + " | ".join(lines) if lines else ""
+    if not lines:
+        return ""
+    return "Today's thread: " + " | ".join(lines)
 
 
 def run(name: str, args: dict[str, Any], said: str) -> Any:

@@ -15,8 +15,9 @@ import re
 import sqlite3
 import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 import httpx
 
@@ -192,6 +193,8 @@ def _gmail(action: str, params: dict[str, Any]) -> Any:
                 if query in json.dumps(m, ensure_ascii=False).lower()
             ]
         return data
+    if action not in {"draft", "draft_email", "send", "send_email"}:
+        raise ValueError(f"Gmail does not support '{action}'.")
     to = _require(str(params.get("to") or "").strip(), "Gmail needs 'to'.")
     if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", to):
         raise ValueError("'to' must be a valid email address.")
@@ -202,12 +205,10 @@ def _gmail(action: str, params: dict[str, Any]) -> Any:
             "draft": {"to": to, "subject": subject, "body": body},
             "note": "Draft only. Use send_email after the user says yes to send.",
         }
-    if action in {"send", "send_email"}:
-        if not body.strip():
-            raise ValueError("Gmail send needs a body.")
-        ultron_brain.send_email(to, subject, body)
-        return {"sent": True, "to": to, "subject": subject}
-    raise ValueError(f"Gmail does not support '{action}'.")
+    if not body.strip():
+        raise ValueError("Gmail send needs a body.")
+    ultron_brain.send_email(to, subject, body)
+    return {"sent": True, "to": to, "subject": subject}
 
 
 def _google_calendar(action: str, params: dict[str, Any]) -> Any:
@@ -262,7 +263,7 @@ def _slack_channel(name: str) -> str:
     key = str(name or "").strip().lstrip("#")
     if not key:
         raise ValueError("Slack needs a channel name or id.")
-    if key.startswith(("C", "D", "G")) and " " not in key and len(key) >= 8:
+    if re.fullmatch(r"[CDG][A-Z0-9]{8,}", key):
         return key
     data = _slack_api(
         "conversations.list",
@@ -320,12 +321,20 @@ def _notion_token() -> str:
 
 
 def _notion_title(page: dict[str, Any]) -> str:
+    def plain(parts: Any) -> str:
+        if not isinstance(parts, list):
+            return ""
+        return "".join(
+            part.get("plain_text", "") for part in parts if isinstance(part, dict)
+        )
+
+    own_title = plain(page.get("title"))
+    if own_title:
+        return own_title
     props = page.get("properties") or {}
     for value in props.values():
         if isinstance(value, dict) and value.get("type") == "title":
-            return "".join(
-                part.get("plain_text", "") for part in value.get("title", [])
-            )
+            return plain(value.get("title"))
     return str(page.get("url") or page.get("id") or "")
 
 
@@ -459,7 +468,7 @@ def _github(action: str, params: dict[str, Any]) -> Any:
     repo = str(params.get("repo") or "").strip()
     if repo and not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
         raise ValueError("GitHub repo must be 'owner/name'.")
-    if action in {"list_issues", "search"}:
+    if action == "list_issues":
         _require(repo, "GitHub issues need 'repo' (owner/name).")
         resp = httpx.get(
             f"https://api.github.com/repos/{repo}/issues",
@@ -609,16 +618,17 @@ def _mcp_config():
     return getattr(load_config(), "mcp", None)
 
 
-def list_mcp_tools() -> list[str]:
-    """Return tool names discovered from configured MCP servers."""
+@contextmanager
+def _loaded_mcp_tools() -> Iterator[list[Any]]:
     from ultron.mcp.loader import load_mcp_tools_from_config
 
     cfg = _mcp_config()
     if cfg is None or not getattr(cfg, "enabled", False):
-        return []
+        yield []
+        return
     tools, clients = load_mcp_tools_from_config(cfg, config_dir=get_config_dir())
     try:
-        return [tool.spec.name for tool in tools]
+        yield tools
     finally:
         for client in clients:
             try:
@@ -627,39 +637,33 @@ def list_mcp_tools() -> list[str]:
                 pass
 
 
+def list_mcp_tools() -> list[str]:
+    """Return tool names discovered from configured MCP servers."""
+    with _loaded_mcp_tools() as tools:
+        return [tool.spec.name for tool in tools]
+
+
 def call_mcp_tool(tool_name: str, arguments: dict[str, Any]) -> Any:
     """Run a tool from a configured MCP server."""
-    from ultron.mcp.loader import load_mcp_tools_from_config
-
     name = str(tool_name or "").strip()
     if not name:
         raise ValueError("An MCP tool name is needed.")
-    cfg = _mcp_config()
-    if cfg is None or not getattr(cfg, "enabled", False):
-        raise ValueError("No MCP servers are enabled in config.")
-    tools, clients = load_mcp_tools_from_config(cfg, config_dir=get_config_dir())
-    try:
+    with _loaded_mcp_tools() as tools:
         match = [t for t in tools if t.spec.name == name]
         if not match:
             available = [t.spec.name for t in tools]
-            if not available:
+            if available:
                 raise ValueError(
-                    f"MCP tool '{name}' is not available. Check the MCP server config."
+                    f"MCP tool '{name}' is not available. Try one of: "
+                    + ", ".join(available[:20])
                 )
             raise ValueError(
-                f"MCP tool '{name}' is not available. Try one of: "
-                + ", ".join(available[:20])
+                f"MCP tool '{name}' is not available. Check the MCP server config."
             )
         result = match[0].execute(**(arguments if isinstance(arguments, dict) else {}))
         if not getattr(result, "success", True):
             raise RuntimeError(getattr(result, "content", "MCP tool failed."))
         return {"tool": name, "content": getattr(result, "content", "")}
-    finally:
-        for client in clients:
-            try:
-                client.close()
-            except Exception:  # noqa: BLE001 - best-effort cleanup
-                pass
 
 
 # ---- watches ---------------------------------------------------------------
@@ -703,8 +707,6 @@ class WatchStore:
         self, app: str, keywords: list[str], description: str = ""
     ) -> dict[str, Any]:
         app_key = normalize_app(app)
-        if app_key not in _ADAPTERS:
-            raise ValueError(f"Unknown app '{app}'.")
         if app_key not in {"gmail", "github"}:
             raise ValueError("Watches currently support gmail and github.")
         clean = [str(k).strip()[:80] for k in keywords if str(k).strip()]
@@ -774,7 +776,7 @@ class WatchStore:
 
 def watch_matches(keywords: list[str], text: str) -> bool:
     haystack = str(text or "").lower()
-    return any(k and k.lower() in haystack for k in keywords)
+    return any(k and str(k).lower() in haystack for k in keywords)
 
 
 def _default_watch_items(app: str) -> list[dict[str, str]]:
@@ -787,9 +789,9 @@ def _default_watch_items(app: str) -> list[dict[str, str]]:
             text = " ".join(
                 str(message.get(k, "")) for k in ("from", "subject", "preview")
             )
-            key = (
-                f"{message.get('from')}|{message.get('subject')}|{message.get('date')}"
-            )
+            key = "|".join(
+                str(message.get(k, "")) for k in ("from", "subject", "date", "preview")
+            )[:300]
             items.append({"key": key, "text": text})
         return items
     if app == "github":

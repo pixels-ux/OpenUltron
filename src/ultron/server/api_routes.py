@@ -609,8 +609,6 @@ async def list_sessions(request: Request, limit: int = 20):
 @sessions_router.get("/search")
 async def search_sessions(request: Request, q: str = "", limit: int = 10):
     """Search past conversation messages."""
-    if not q.strip():
-        raise HTTPException(status_code=400, detail="A search query is required")
     try:
         from ultron.sessions.store import SessionStore
 

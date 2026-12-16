@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
@@ -31,7 +32,7 @@ def get_artifact(token: str) -> Response:
             raise HTTPException(status_code=404, detail="Artifact not found") from exc
     finally:
         store.close()
-    filename = meta["filename"].replace('"', "")
+    filename = re.sub(r'["\r\n]', "", meta["filename"])
     headers = {
         "Content-Disposition": f'inline; filename="{filename}"',
         "X-Content-Type-Options": "nosniff",

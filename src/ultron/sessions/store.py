@@ -11,7 +11,7 @@ import re
 import sqlite3
 import time
 import uuid
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -80,8 +80,8 @@ class ConversationStore:
         ts: float | None = None,
     ) -> str:
         """Save one user/assistant turn. Returns the conversation id."""
-        user = str(user_text or "").strip()
-        assistant = str(assistant_text or "").strip()
+        user = str(user_text or "").strip()[:20000]
+        assistant = str(assistant_text or "").strip()[:20000]
         if not user or not assistant:
             raise ValueError("Both user and assistant text are needed.")
         conv = str(conversation_id or "").strip()[:100] or uuid.uuid4().hex[:12]
@@ -107,7 +107,7 @@ class ConversationStore:
             "INSERT INTO messages (conversation_id, role, content, ts) VALUES (?,?,?,?)",
             [
                 (conv, "user", user, now),
-                (conv, "assistant", assistant[:20000], now + 0.001),
+                (conv, "assistant", assistant, now + 0.001),
             ],
         )
         self._conn.commit()
@@ -115,20 +115,12 @@ class ConversationStore:
 
     def recent(self, limit: int = 20) -> list[dict[str, Any]]:
         rows = self._conn.execute(
-            "SELECT id, title, created_at, updated_at FROM conversations"
-            " ORDER BY updated_at DESC LIMIT ?",
+            "SELECT c.id, c.title, c.created_at, c.updated_at, COUNT(m.id) AS message_count"
+            " FROM conversations c LEFT JOIN messages m ON m.conversation_id = c.id"
+            " GROUP BY c.id ORDER BY c.updated_at DESC LIMIT ?",
             (max(1, min(int(limit or 20), 200)),),
         ).fetchall()
-        out = []
-        for row in rows:
-            item = dict(row)
-            count = self._conn.execute(
-                "SELECT COUNT(*) FROM messages WHERE conversation_id = ?",
-                (item["id"],),
-            ).fetchone()[0]
-            item["message_count"] = int(count)
-            out.append(item)
-        return out
+        return [dict(row) for row in rows]
 
     def get(self, conversation_id: str, limit: int = 200) -> dict[str, Any] | None:
         row = self._conn.execute(
@@ -175,7 +167,7 @@ class ConversationStore:
         except ValueError as exc:
             raise ValueError("day must be YYYY-MM-DD.") from exc
         start_ts = start.timestamp()
-        end_ts = start_ts + 86400
+        end_ts = (start + timedelta(days=1)).timestamp()
         rows = self._conn.execute(
             "SELECT conversation_id, role, content, ts FROM messages"
             " WHERE ts >= ? AND ts < ? ORDER BY ts DESC, id DESC LIMIT ?",
@@ -202,12 +194,14 @@ class ConversationStore:
         cur = self._conn.execute(
             "DELETE FROM messages WHERE content LIKE ? ESCAPE '\\'", (_like(text),)
         )
+        self._conn.execute(
+            "DELETE FROM conversations WHERE NOT EXISTS"
+            " (SELECT 1 FROM messages WHERE conversation_id = conversations.id)"
+        )
         self._conn.commit()
         return int(cur.rowcount)
 
 
-class SessionStore(ConversationStore):
-    """Compatibility name used by the /v1/sessions routes."""
-
+SessionStore = ConversationStore
 
 __all__ = ["ConversationStore", "SessionStore"]

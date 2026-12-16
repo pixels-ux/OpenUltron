@@ -465,15 +465,6 @@ def execute(action: str, args: dict[str, Any]) -> str:
             return _error(exc)
         finally:
             store.close()
-    if action == "cancel_order":
-        store = _store()
-        try:
-            record = store.cancel(str(args.get("order_id") or ""))
-            return f"Cancelled {record['id']} ({record['title']})."
-        except Exception as exc:  # noqa: BLE001
-            return _error(exc)
-        finally:
-            store.close()
     return f"Unknown action {action}."
 
 
