@@ -591,29 +591,54 @@ sessions_router = APIRouter(prefix="/v1/sessions", tags=["sessions"])
 
 @sessions_router.get("")
 async def list_sessions(request: Request, limit: int = 20):
-    """List active sessions."""
+    """List recent conversations."""
     try:
         from ultron.sessions.store import SessionStore
 
         store = SessionStore()
-        sessions = store.recent(limit=limit)
-        items = [s.to_dict() if hasattr(s, "to_dict") else str(s) for s in sessions]
+        try:
+            sessions = store.recent(limit=limit)
+        finally:
+            store.close()
+        items = [s.to_dict() if hasattr(s, "to_dict") else s for s in sessions]
         return {"sessions": items}
     except Exception as exc:
         return {"sessions": [], "error": str(exc)}
 
 
-@sessions_router.get("/{session_id}")
-async def get_session(session_id: str, request: Request):
-    """Get a specific session."""
+@sessions_router.get("/search")
+async def search_sessions(request: Request, q: str = "", limit: int = 10):
+    """Search past conversation messages."""
+    if not q.strip():
+        raise HTTPException(status_code=400, detail="A search query is required")
     try:
         from ultron.sessions.store import SessionStore
 
         store = SessionStore()
-        session = store.get(session_id)
+        try:
+            return {"results": store.search(q, limit=limit)}
+        finally:
+            store.close()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@sessions_router.get("/{session_id}")
+async def get_session(session_id: str, request: Request):
+    """Get a specific conversation with its messages."""
+    try:
+        from ultron.sessions.store import SessionStore
+
+        store = SessionStore()
+        try:
+            session = store.get(session_id)
+        finally:
+            store.close()
         if session is None:
             raise HTTPException(status_code=404, detail="Session not found")
-        return session.to_dict() if hasattr(session, "to_dict") else {"id": session_id}
+        return session.to_dict() if hasattr(session, "to_dict") else session
     except HTTPException:
         raise
     except Exception as exc:
@@ -1308,6 +1333,10 @@ def include_all_routes(app) -> None:
     app.include_router(speech_router)
     app.include_router(feedback_router)
     app.include_router(optimize_router)
+
+    from ultron.server.artifacts_routes import router as artifacts_router  # noqa: PLC0415
+
+    app.include_router(artifacts_router)
 
     # Agent Manager routes (if available)
     try:

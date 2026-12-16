@@ -282,6 +282,7 @@ def _kv(key: str, value: str | None = None) -> str | None:
 def _scheduler() -> None:
     """Fire due reminders and the daily morning brief (checked every 15 s)."""
     brief_at = os.environ.get("ULTRON_BRIEF_TIME", "08:00")
+    last_watch_poll = 0.0
     while True:
         try:
             with _lock, db() as con:
@@ -313,6 +314,28 @@ def _scheduler() -> None:
                 text = ultron_brain.persona(text)
                 push_event("brief", text)
                 _telegram(f"☀️ {text}")
+            if time.monotonic() - last_watch_poll >= 60:
+                last_watch_poll = time.monotonic()
+                try:
+                    from ultron.server.integrations_control import poll_watches
+
+                    poll_watches()
+                except Exception:
+                    logger.warning("Ultron watch poll failed", exc_info=True)
+            if (
+                brief_at
+                and f"{now:%H:%M}" >= brief_at
+                and _kv("thread_recap_sent") != today
+            ):
+                try:
+                    from ultron.server.history_control import daily_recap
+
+                    recap = daily_recap()
+                    if recap:
+                        _kv("thread_recap_sent", today)
+                        push_event("thread", recap)
+                except Exception:
+                    logger.warning("Ultron thread recap failed", exc_info=True)
         except Exception:
             logger.warning("Ultron scheduler error", exc_info=True)
         time.sleep(15)

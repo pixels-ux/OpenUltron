@@ -328,6 +328,14 @@ _GUARD = (
     "browser_click, browser_type, browser_key, browser_devtools) for clicking and typing on websites. "
     "For any desktop app or a browser's own pop-ups/prompts, use desktop_elements then desktop_click "
     "(real mouse), desktop_type and desktop_keys (real keyboard). "
+    "You can also run errands: find_products, find_food, search_travel, save_card, list_saved_cards, "
+    "place_order, book_table, book_travel, order_status. Orders, bookings and payments are only approved "
+    "after the user says yes; never store or repeat a full card number. "
+    "You can make artifacts: make_doc, make_slides, make_spreadsheet, make_dashboard, make_whiteboard, "
+    "make_design, make_pdf, edit_image, list_artifacts, share_artifact (sharing by email asks first). "
+    "You can work with apps: list_apps, read_app, app_action (writes ask first), mcp_list_tools, "
+    "call_mcp_tool, watch_app, list_watches, remove_watch. "
+    "You can search history: search_conversations, read_thread, list_conversations, forget_conversations. "
     "You also have memory (remember, recall, forget), reminders (set_reminder, list_reminders, cancel_reminder), "
     "Google Calendar (calendar_events, add_calendar_event), morning_brief, read_screen (private, local), "
     "media_control, set_brightness, files (find_files, open_file, move_file), read_clipboard, lock_pc and power. "
@@ -364,9 +372,13 @@ def _pc_module() -> Any:
 
 def _modules() -> tuple[Any, ...]:
     from ultron.server import (
+        artifacts_control,
         assistant_tools,
         browser_control,
         bugbounty,
+        errands_control,
+        history_control,
+        integrations_control,
     )
 
     # desktop_control drives Windows UI Automation; importing it on macOS
@@ -380,7 +392,14 @@ def _modules() -> tuple[Any, ...]:
         from ultron.server import mac_desktop
 
         mods.append(mac_desktop)
-    mods += [assistant_tools, bugbounty]
+    mods += [
+        assistant_tools,
+        bugbounty,
+        errands_control,
+        artifacts_control,
+        integrations_control,
+        history_control,
+    ]
     return tuple(mods)
 
 
@@ -1028,9 +1047,36 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
     )
 
 
+def _save_exchange(conv: str, messages: list[dict[str, Any]], answer: str) -> None:
+    """Save one chat turn so past conversations can be searched and read back."""
+    if conv == "brief" or not str(answer or "").strip():
+        return
+    last_user = next(
+        (
+            str(m.get("content") or "")
+            for m in reversed(messages)
+            if m.get("role") == "user"
+        ),
+        "",
+    )
+    if not last_user.strip():
+        return
+    try:
+        from ultron.sessions.store import ConversationStore
+
+        store = ConversationStore()
+        try:
+            store.record_exchange(conv or "default", last_user, answer)
+        finally:
+            store.close()
+    except Exception:  # noqa: BLE001 - history save must not break a reply
+        logger.debug("Could not save conversation history", exc_info=True)
+
+
 def reply(conv: str, messages: list[dict[str, Any]]) -> tuple[str, bool]:
     """Answer the conversation. Returns (text, draft_pending)."""
     text = "".join(reply_stream(conv, messages)).strip()
+    _save_exchange(conv, messages, text)
     return text, conv in _DRAFTS
 
 
@@ -1125,12 +1171,15 @@ def ultron_reply_stream(req: _ReplyRequest, request: Request) -> StreamingRespon
     _check(request, json_body=True)
 
     def body():
+        parts: list[str] = []
         try:
             for item in reply_events(req.conversation_id, req.messages):
                 if isinstance(item, str):
+                    parts.append(item)
                     yield item
                 elif req.events:
                     yield event_frame(item)
+            _save_exchange(req.conversation_id, req.messages, "".join(parts))
         except Exception as exc:
             logger.warning("Ultron stream failed: %s", exc)
             if req.events:

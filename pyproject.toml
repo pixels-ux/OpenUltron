@@ -346,6 +346,10 @@ select = ["E", "F", "I", "W"]
 # Ultron's assistant modules (voice orb, brain, PC/browser tools) carry long
 # prompt strings, regexes and colour tables.
 "src/ultron/ultron_desktop.py" = ["E501"]
+"src/ultron/artifacts.py" = ["E501"]
+"src/ultron/integrations.py" = ["E501"]
+"src/ultron/sessions/store.py" = ["E501"]
+"src/ultron/server/{errands_control,artifacts_control,integrations_control,history_control}.py" = ["E501"]
 "src/ultron/ultron_voice.py" = ["E501"]
 "src/ultron/server/{ultron_brain,assistant_tools,bugbounty,pc_control,mac_control,mac_desktop,browser_control,desktop_control,ultron_safety,app_tracker}.py" = ["E501"]
 "src/ultron/agents/ultron.py" = ["E501"]
