@@ -497,8 +497,7 @@ def read_screen(question: str) -> str:
 
     On battery, on-demand screen reading is paused too, so the screen is not
     sampled and the model is not loaded while the user is unplugged. Ask again
-    on adapter power, or ask now: Ultron will still try the local model if it
-    is already loaded, then the cloud (no screenshot is sent).
+    on adapter power.
     """
     if _screen_recording_allowed() is False:
         raise RuntimeError(_screen_permission_message())
@@ -552,11 +551,10 @@ def read_screen(question: str) -> str:
 
 
 def _ask_is_consented_for_screen_now() -> bool:
-    """Is on-demand screen reading allowed right now?
+    """Is an on-demand screen read allowed right now?
 
     On battery power the screen is not sampled for an on-demand read, so a
-    direct ask is only honoured while the user is plugged in. A public screen
-    (already in the video conference) is handled by the caller before this.
+    direct ask is only honoured while the user is plugged in.
     """
     return not on_battery()
 

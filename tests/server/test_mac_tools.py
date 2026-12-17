@@ -1098,6 +1098,24 @@ def test_read_screen_reports_capture_error(monkeypatch):
     assert "couldn't take a screenshot" in out["final"]
 
 
+def test_read_screen_reports_battery_rejection(monkeypatch):
+    monkeypatch.setattr(assistant_tools, "_screen_recording_allowed", lambda: True)
+    monkeypatch.setattr(assistant_tools, "on_battery", lambda: True)
+    out = assistant_tools.run("read_screen", {"question": "x"}, "what is on my screen")
+    assert "battery" in out["final"].lower()
+    assert "won't take a screenshot" in out["final"]
+
+
+def test_read_screen_passes_on_adapter(monkeypatch):
+    monkeypatch.setattr(assistant_tools, "_screen_recording_allowed", lambda: True)
+    monkeypatch.setattr(assistant_tools, "on_battery", lambda: False)
+    monkeypatch.setattr(
+        assistant_tools, "read_screen", lambda _q: "there is a terminal"
+    )
+    out = assistant_tools.run("read_screen", {"question": "x"}, "what is on my screen")
+    assert out["final"] == "there is a terminal"
+
+
 # -- brightness ----------------------------------------------------------------
 
 
