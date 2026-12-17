@@ -42,6 +42,7 @@ from ultron.orb_render import (
     EDGE_SLIVER,
     ORB_ACTIVE,
     ORB_COLORS,
+    ORB_FADE_S,
     colors_for_mode,
     edge_frames,
     orb_frames,
@@ -991,6 +992,10 @@ class Widget:
         self.win.geometry(f"{self.SIZE}x{self.SIZE}+{x}+{y}")
         self.frames: dict[tuple[str, str], list] = {}
         self.tick, self.press, self.shown = 0, None, None
+        self._mode: str | None = None
+        self._fade_from: str | None = None
+        self._fade_start = 0.0
+        self._fade_photo = None
         # Rendering one power mode takes a few seconds, so do it off the UI thread.
         self.render_states = (
             "idle",
@@ -1397,8 +1402,28 @@ class Widget:
         meeting = bool(self.app.s.get("meeting_mode"))
         if self.meeting_var.get() != meeting:
             self.meeting_var.set(meeting)
-        mode = getattr(self.app, "effective_mode", None) or mode_for_choice(choice)
-        self._render_mode(mode)
+        target_mode = getattr(self.app, "effective_mode", None) or mode_for_choice(
+            choice
+        )
+        self._render_mode(target_mode)
+        if self._mode is None:
+            self._mode = target_mode
+            mode = target_mode
+        elif target_mode != self._mode:
+            with self._render_lock:
+                ready = (target_mode, state) in self.pil or (
+                    target_mode,
+                    "idle",
+                ) in self.pil
+            if ready:
+                self._fade_from = self._mode
+                self._fade_start = time.monotonic()
+                self._mode = target_mode
+                mode = target_mode
+            else:
+                mode = self._mode
+        else:
+            mode = self._mode
         visible = self.app.s.get("widget", True)
         if visible != self.shown:
             (self.win.deiconify if visible else self.win.withdraw)()
@@ -1407,7 +1432,7 @@ class Widget:
                 self._hover_cancel_show()
                 self._hover_cancel_hide()
                 self._hide_hover()
-        from PIL import ImageTk
+        from PIL import Image, ImageTk
 
         if visible:
             alpha = self.ALPHA[state] * (0.45 if transparent else 1.0)
@@ -1431,7 +1456,33 @@ class Widget:
                 i = (
                     self.tick if state in self.ACTIVE else self.tick // 2
                 )  # calm states turn slowly
-                self.canvas.itemconfigure(self.img, image=frames[i % len(frames)])
+                blended = False
+                if self._fade_from is not None:
+                    elapsed = time.monotonic() - self._fade_start
+                    if elapsed >= ORB_FADE_S:
+                        self._fade_from = None
+                        self._fade_photo = None
+                    else:
+                        old_mode = self._fade_from
+                        with self._render_lock:
+                            old_pil = self.pil.get((old_mode, state)) or self.pil.get(
+                                (old_mode, "idle")
+                            )
+                            new_pil = self.pil.get((mode, state)) or self.pil.get(
+                                (mode, "idle")
+                            )
+                        if old_pil and new_pil:
+                            progress = elapsed / ORB_FADE_S
+                            frame = Image.blend(
+                                old_pil[i % len(old_pil)],
+                                new_pil[i % len(new_pil)],
+                                progress,
+                            )
+                            self._fade_photo = ImageTk.PhotoImage(frame)
+                            self.canvas.itemconfigure(self.img, image=self._fade_photo)
+                            blended = True
+                if not blended:
+                    self.canvas.itemconfigure(self.img, image=frames[i % len(frames)])
         else:
             # The orb is hidden: dock a small glowing handle at the right edge.
             # It slides out when the pointer comes close, and a click opens the HUD.

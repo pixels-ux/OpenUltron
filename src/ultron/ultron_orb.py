@@ -51,6 +51,7 @@ from ultron.orb_render import (
     EDGE_SIZE,
     EDGE_SLIVER,
     ORB_ACTIVE,
+    ORB_FADE_S,
     colors_for_mode,
     edge_frames,
     orb_frames,
@@ -176,6 +177,13 @@ class _EdgeView(NSImageView):
 
     def rightMouseDown_(self, event):
         NSMenu.popUpContextMenu_withEvent_forView_(_menu(), event, self)
+
+
+class _FadeView(NSImageView):
+    """Old-colour orb frame shown on top while the colour fades away."""
+
+    def hitTest_(self, point):
+        return None
 
 
 class _OrbView(NSImageView):
@@ -414,6 +422,14 @@ class Orb:
         view._height = h
         self.panel.setContentView_(view)
         self.view = view
+        fade = _FadeView.alloc().initWithFrame_(NSMakeRect(0, 0, w, h))
+        fade.setImageScaling_(NSImageScaleProportionallyUpOrDown)
+        fade.setHidden_(True)
+        fade.setAlphaValue_(0.0)
+        view.addSubview_(fade)
+        self.fade_view = fade
+        self._mode = mode
+        self._fade_started = 0.0
         self.state = name
         self._state: dict = state
         self.tick = 0
@@ -475,6 +491,23 @@ class Orb:
         frames = self._frames(name, mode)
         if not frames:
             return
+        if mode != self._mode:
+            old_frames = self._frames(name, self._mode)
+            if old_frames:
+                old_i = self.tick if name in ORB_ACTIVE else self.tick // 2
+                self.fade_view.setImage_(old_frames[old_i % len(old_frames)])
+                self.fade_view.setAlphaValue_(1.0)
+                self.fade_view.setHidden_(False)
+                self._fade_started = time.monotonic()
+            self._mode = mode
+        if self._fade_started:
+            alpha = 1.0 - (time.monotonic() - self._fade_started) / ORB_FADE_S
+            if alpha <= 0.0:
+                self._fade_started = 0.0
+                self.fade_view.setHidden_(True)
+                self.fade_view.setAlphaValue_(0.0)
+            else:
+                self.fade_view.setAlphaValue_(alpha)
         if not self.visible:
             self.visible = True
             self.panel.orderFrontRegardless()

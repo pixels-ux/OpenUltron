@@ -47,6 +47,7 @@ POWER_COLORS = {
 
 EDGE_SIZE = 46
 EDGE_SLIVER = 12
+ORB_FADE_S = 0.55
 
 
 def colors_for_mode(mode: str) -> dict[str, tuple[int, int, int]]:

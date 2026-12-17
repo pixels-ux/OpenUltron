@@ -31,7 +31,7 @@ LABELS = {
 PROFILES: dict[str, dict[str, Any]] = {
     "performance": {
         "events_sleep_s": 2.0,
-        "orb_frame_s": 0.07,
+        "orb_frame_s": 0.045,
         "app_tracker_s": 5,
         "tray_follow_s": 1.0,
         "power_check_s": 10.0,
@@ -40,7 +40,7 @@ PROFILES: dict[str, dict[str, Any]] = {
     },
     "balanced": {
         "events_sleep_s": 4.0,
-        "orb_frame_s": 0.12,
+        "orb_frame_s": 0.07,
         "app_tracker_s": 15,
         "tray_follow_s": 2.0,
         "power_check_s": 15.0,
@@ -49,7 +49,7 @@ PROFILES: dict[str, dict[str, Any]] = {
     },
     "saver": {
         "events_sleep_s": 15.0,
-        "orb_frame_s": 0.25,
+        "orb_frame_s": 0.16,
         "app_tracker_s": 60,
         "tray_follow_s": 5.0,
         "power_check_s": 30.0,
