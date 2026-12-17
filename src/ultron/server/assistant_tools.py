@@ -567,13 +567,14 @@ def _ask_is_consented_for_screen_now() -> bool:
 
 
 def _battery_screen_reject() -> str:
+    """Text for an on-demand screen read refused on low battery.
+
+    This helper is only called after _ask_is_consented_for_screen_now has
+    already decided the read is not allowed, so it only needs to describe the
+    low-battery, unplugged case.
+    """
     pct = battery_percent()
-    if pct is None:
-        low = ""
-    elif pct < 25:
-        low = f" (I have about {pct}% battery)"
-    else:
-        low = ""
+    low = f" (I have about {pct}% battery)" if pct is not None else ""
     return (
         "I don't read the screen while the battery is low and we are unplugged"
         + low
