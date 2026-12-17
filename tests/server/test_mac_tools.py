@@ -1141,6 +1141,25 @@ def test_windows_read_screen_uses_real_imagegrab_path(monkeypatch):
     assert out["final"] == "a terminal"
 
 
+def test_windows_read_screen_reports_screen_failure_hint(monkeypatch):
+    monkeypatch.setattr(assistant_tools, "_MAC", False)
+    monkeypatch.setattr(assistant_tools, "_screen_recording_allowed", lambda: None)
+    monkeypatch.setattr(assistant_tools, "on_battery", lambda: False)
+
+    import PIL.ImageGrab as _ig
+
+    def fail(*_a, **_k):
+        raise RuntimeError("some capture error")
+
+    monkeypatch.setattr(_ig, "grab", fail)
+
+    out = assistant_tools.run("read_screen", {"question": "x"}, "what is on my screen")
+    assert "couldn't take a screenshot" in out["final"]
+    assert "Pillow" in out["final"]
+    assert "ImageGrab" in out["final"]
+    assert "Windows" in out["final"]
+
+
 def test_read_screen_reports_battery_rejection_below_25(monkeypatch):
     monkeypatch.setattr(assistant_tools, "_screen_recording_allowed", lambda: True)
     monkeypatch.setattr(assistant_tools, "on_battery", lambda: True)
