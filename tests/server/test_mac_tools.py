@@ -1133,6 +1133,15 @@ def test_read_screen_passes_at_25_percent_on_battery(monkeypatch):
     assert out["final"] == "a terminal"
 
 
+def test_read_screen_rejection_does_not_name_percent_when_unknown(monkeypatch):
+    monkeypatch.setattr(assistant_tools, "_screen_recording_allowed", lambda: True)
+    monkeypatch.setattr(assistant_tools, "on_battery", lambda: True)
+    monkeypatch.setattr(assistant_tools, "battery_percent", lambda: None)
+    monkeypatch.setattr(assistant_tools, "read_screen", lambda _q: "a terminal")
+    out = assistant_tools.run("read_screen", {"question": "x"}, "what is on my screen")
+    assert out["final"] == "a terminal"
+
+
 # -- brightness ----------------------------------------------------------------
 
 
