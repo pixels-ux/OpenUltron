@@ -1420,7 +1420,11 @@ def ultron_events(
     # A listening HUD speaks events. A HUD that isn't listening leaves them for
     # the desktop app, and the desktop app also waits while the HUD listens.
     # In Meeting mode the HUD is text-only, so it receives events as text.
-    take = (listening or meeting) if client == "hud" else not hud_listening
+    take = (
+        (listening or meeting)
+        if client == "hud"
+        else (not hud_listening and not meeting)
+    )
     return {
         "events": assistant_tools.pop_events() if take else [],
         "hud_listening": hud_listening,

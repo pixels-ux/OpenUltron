@@ -148,6 +148,30 @@ def test_event_polling_respects_hud_listening():
         assistant_tools.pop_events()
 
 
+def test_meeting_mode_sends_events_only_to_hud(monkeypatch):
+    from ultron import power_mode
+
+    saved = dict(assistant_tools._HUD_LISTENING)
+    assistant_tools._HUD_LISTENING.update(at=0.0, seen=0.0, listen=0.0)
+    monkeypatch.setattr(power_mode, "meeting_mode", lambda: True)
+    assistant_tools.pop_events()
+    client = _client()
+    try:
+        assistant_tools.push_event("reminder", "meeting note")
+        d = client.get("/v1/ultron/events", params={"client": "desktop"})
+        assert d.json()["meeting_mode"] is True
+        assert d.json()["events"] == []
+
+        h = client.get(
+            "/v1/ultron/events", params={"client": "hud", "listening": "false"}
+        )
+        assert [e["text"] for e in h.json()["events"]] == ["meeting note"]
+    finally:
+        assistant_tools._HUD_LISTENING.clear()
+        assistant_tools._HUD_LISTENING.update(saved)
+        assistant_tools.pop_events()
+
+
 def test_hud_listen_command_is_consumed_once():
     saved = dict(assistant_tools._HUD_LISTENING)
     assistant_tools._HUD_LISTENING.update(at=0.0, seen=0.0, listen=0.0)
