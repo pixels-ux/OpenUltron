@@ -496,9 +496,8 @@ def read_screen(question: str) -> str:
     """Look at the user's screen (local vision model, private) and answer a question about it.
 
     On battery below 25% while unplugged, on-demand screen reading is paused,
-    so the screen is not sampled and the model is not loaded. Otherwise, if the
-    user asked about their screen and macOS Screen Recording is on, the screen
-    is read locally.
+    so the screen is not sampled and the model is not loaded. On macOS, the
+    screen is only read when Screen Recording is allowed for this process.
     """
     if _screen_recording_allowed() is False:
         raise RuntimeError(_screen_permission_message())
@@ -519,6 +518,11 @@ def read_screen(question: str) -> str:
             raise RuntimeError(
                 f"I couldn't take a screenshot: {exc}. If Screen Recording is off, "
                 "turn it on in System Settings > Privacy & Security."
+            ) from exc
+        if not _MAC:
+            raise RuntimeError(
+                f"I couldn't take a screenshot: {exc}. On Windows, make sure this app"
+                " can read the screen and that Pillow (ImageGrab) is installed."
             ) from exc
         raise
     # ponytail: 896 px reads ~5 s warm on a GTX 1650 (1280 px: ~9 s); first use adds model load time.

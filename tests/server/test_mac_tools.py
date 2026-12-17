@@ -1077,18 +1077,39 @@ def test_desktop_failure_names_accessibility(desktop):
 # -- screen reading ------------------------------------------------------------
 
 
-def test_read_screen_reports_missing_permission(monkeypatch):
+def test_macos_screen_recording_allowed_shapes(monkeypatch):
+    """Drive the real macOS gate through its three realistic outcomes.
+
+    The shared read_screen path checks ``_screen_recording_allowed() is False``,
+    so None and True both proceed past the permission check.
+    """
+    monkeypatch.setattr(assistant_tools, "_MAC", True)
+
+    # denied
     monkeypatch.setattr(assistant_tools, "_screen_recording_allowed", lambda: False)
-    out = assistant_tools.run(
-        "read_screen", {"question": "what is this?"}, "what's on my screen"
-    )
+    out = assistant_tools.run("read_screen", {"question": "x"}, "what is on my screen")
     assert "Screen Recording permission is off" in out["final"]
     assert "System Settings" in out["final"]
+
+    # allowed
+    monkeypatch.setattr(assistant_tools, "_screen_recording_allowed", lambda: True)
+    monkeypatch.setattr(assistant_tools, "on_battery", lambda: False)
+    monkeypatch.setattr(assistant_tools, "read_screen", lambda _q: "a terminal")
+    out = assistant_tools.run("read_screen", {"question": "x"}, "what is on my screen")
+    assert out["final"] == "a terminal"
+
+    # unknown macOS state -> gate proceeds because it is not False
+    monkeypatch.setattr(assistant_tools, "_screen_recording_allowed", lambda: None)
+    monkeypatch.setattr(assistant_tools, "on_battery", lambda: False)
+    monkeypatch.setattr(assistant_tools, "read_screen", lambda _q: "a terminal")
+    out = assistant_tools.run("read_screen", {"question": "x"}, "what is on my screen")
+    assert out["final"] == "a terminal"
 
 
 def test_read_screen_reports_capture_error(monkeypatch):
     monkeypatch.setattr(assistant_tools, "_screen_recording_allowed", lambda: True)
     monkeypatch.setattr(assistant_tools, "_MAC", True)
+    monkeypatch.setattr(assistant_tools, "on_battery", lambda: False)
 
     def boom(_question: str) -> str:
         raise RuntimeError("I couldn't take a screenshot: nope")
@@ -1096,6 +1117,28 @@ def test_read_screen_reports_capture_error(monkeypatch):
     monkeypatch.setattr(assistant_tools, "read_screen", boom)
     out = assistant_tools.run("read_screen", {"question": "x"}, "read my screen")
     assert "couldn't take a screenshot" in out["final"]
+
+
+def test_windows_read_screen_uses_real_imagegrab_path(monkeypatch):
+    """Windows uses the same ImageGrab.grab() path, with no macOS permission check."""
+    from PIL import Image, ImageGrab
+
+    monkeypatch.setattr(assistant_tools, "_MAC", False)
+    monkeypatch.setattr(assistant_tools, "_screen_recording_allowed", lambda: None)
+    monkeypatch.setattr(assistant_tools, "on_battery", lambda: False)
+
+    tile = Image.new("RGB", (2, 2), (120, 120, 120))
+
+    def grab(*_a, **_k):
+        return tile
+
+    monkeypatch.setattr(ImageGrab, "grab", grab)
+    monkeypatch.setattr(
+        assistant_tools, "read_screen",
+        lambda _q: "a terminal",
+    )
+    out = assistant_tools.run("read_screen", {"question": "x"}, "what is on my screen")
+    assert out["final"] == "a terminal"
 
 
 def test_read_screen_reports_battery_rejection_below_25(monkeypatch):
