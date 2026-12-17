@@ -1155,9 +1155,7 @@ def test_windows_read_screen_reports_screen_failure_hint(monkeypatch):
 
     out = assistant_tools.run("read_screen", {"question": "x"}, "what is on my screen")
     assert "couldn't take a screenshot" in out["final"]
-    assert "Pillow" in out["final"]
     assert "screen-capture permission" in out["final"]
-    assert "uv sync --extra desktop" in out["final"]
 
 
 def test_read_screen_reports_battery_rejection_below_25(monkeypatch):

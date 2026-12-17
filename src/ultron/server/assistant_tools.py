@@ -526,9 +526,8 @@ def read_screen(question: str) -> str:
                 "quit and reopen Ultron."
             ) from exc
         raise RuntimeError(
-            f"I couldn't take a screenshot: {exc}. On Windows, if this app cannot read "
-            "the screen, grant it screen-capture permission and reopen it. Otherwise, "
-            "reinstall the Pillow extra with 'uv sync --extra desktop'."
+            f"I couldn't take a screenshot: {exc}. On Windows, grant this app screen-capture "
+            "permission and reopen it."
         ) from exc
     # ponytail: 896 px reads ~5 s warm on a GTX 1650 (1280 px: ~9 s); first use adds model load time.
     img.thumbnail((896, 896))
