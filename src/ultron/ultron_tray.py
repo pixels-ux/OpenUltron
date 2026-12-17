@@ -22,6 +22,7 @@ from PIL import Image, ImageDraw
 from pystray import MenuItem as Item
 
 from ultron.core.paths import get_config_dir
+from ultron.power_mode import DEFAULT_MODE, LABELS, MODES, normalize_mode, profile
 
 HOME = get_config_dir()
 STATE = HOME / "tray_state.json"
@@ -128,6 +129,22 @@ def _menu():
         ),
         Item("Microphone", pystray.Menu(*mics) if mics else pystray.Menu()),
         Item(
+            "Power mode",
+            pystray.Menu(
+                *[
+                    Item(
+                        LABELS[mode],
+                        lambda *_, m=mode: _send("power_mode", mode=m),
+                        checked=lambda _i, m=mode: (
+                            normalize_mode(_state().get("power_mode")) == m
+                        ),
+                        radio=True,
+                    )
+                    for mode in MODES
+                ]
+            ),
+        ),
+        Item(
             _state().get("start_label", "Start at login"),
             lambda *_: _send("autostart"),
             checked=_flag("autostart"),
@@ -180,15 +197,21 @@ def _start_hotkey() -> None:
 
 def _follow(icon: pystray.Icon) -> None:
     """Keep the icon and tooltip in step with the desktop app."""
+    previous = None
     while True:
-        time.sleep(1.0)
         state = _state()
         name = state.get("state") or "starting"
-        try:
-            icon.icon = _image(COLORS.get(name, COLORS["starting"]))
-            icon.title = state.get("tip") or TIPS.get(name, "Ultron")
-        except Exception:  # the icon may be going away; keep trying
-            pass
+        tip = state.get("tip") or TIPS.get(name, "Ultron")
+        if (name, tip) != previous:
+            previous = (name, tip)
+            try:
+                icon.icon = _image(COLORS.get(name, COLORS["starting"]))
+                icon.title = tip
+            except Exception:  # the icon may be going away; keep trying
+                pass
+        time.sleep(
+            float(profile(state.get("power_mode", DEFAULT_MODE))["tray_follow_s"])
+        )
 
 
 def main() -> None:

@@ -45,6 +45,13 @@ from ultron.orb_render import (
     edge_frames,
     orb_frames,
 )
+from ultron.power_mode import (
+    DEFAULT_MODE,
+    LABELS,
+    MODES,
+    normalize_mode,
+    profile,
+)
 from ultron.quick_actions import QUICK_ACTIONS
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -74,6 +81,7 @@ _DEFAULTS = {
     "wake_threshold": 0.5,
     "follow_up_s": 8,
     "pause_s": 1.1,
+    "power_mode": DEFAULT_MODE,
 }
 _HALLUCINATION = re.compile(
     r"^\W*(thank you|thanks for watching|you|bye|\.+|okay)\W*$", re.I
@@ -975,6 +983,16 @@ class Widget:
         self.menu = tk.Menu(self.win, tearoff=0)
         self.menu.add_command(label="Open Ultron", command=open_hud)
         self.menu.add_command(label="Hide this widget", command=app.toggle_widget)
+        self.power_var = tk.StringVar(value=normalize_mode(app.s.get("power_mode")))
+        self.power_menu = tk.Menu(self.menu, tearoff=0)
+        for mode in MODES:
+            self.power_menu.add_radiobutton(
+                label=LABELS[mode],
+                variable=self.power_var,
+                value=mode,
+                command=lambda m=mode: app.set_power_mode(m),
+            )
+        self.menu.add_cascade(label="Power mode", menu=self.power_menu)
         if _MAC:
             # No menu-bar icon on macOS, so the orb's menu holds the tray items.
             self.menu.add_command(
@@ -1200,6 +1218,9 @@ class Widget:
             self.root.destroy()
             return
         state = self.app.state or "starting"
+        mode = normalize_mode(self.app.s.get("power_mode"))
+        if self.power_var.get() != mode:
+            self.power_var.set(mode)
         visible = self.app.s.get("widget", True)
         if visible != self.shown:
             (self.win.deiconify if visible else self.win.withdraw)()
@@ -1259,7 +1280,7 @@ class Widget:
                     self.edge.deiconify()
                     self.edge.attributes("-topmost", True)
                     self.edge_shown = True
-        self.root.after(70, self._frame)
+        self.root.after(round(float(profile(mode)["orb_frame_s"]) * 1000), self._frame)
 
     def run(self):
         self.root.mainloop()
@@ -1292,6 +1313,7 @@ class UltronApp:
         self.icon = None
         self.tray = None
         self.done = False
+        self.s["power_mode"] = normalize_mode(self.s.get("power_mode"))
 
     def _image(self, rgb):
         from PIL import Image, ImageDraw
@@ -1336,6 +1358,7 @@ class UltronApp:
                         if _MAC
                         else "Start with Windows",
                         "pos": self.s.get("widget_pos"),
+                        "power_mode": normalize_mode(self.s.get("power_mode")),
                     }
                 )
             )
@@ -1374,6 +1397,8 @@ class UltronApp:
                     self.toggle(str(data.get("key", "")))
                 elif cmd == "speaking_mode":
                     self.speaking_mode()
+                elif cmd == "power_mode":
+                    self.set_power_mode(str(data.get("mode", "")))
                 elif cmd == "ask":
                     self.ask_async(str(data.get("text", "")).strip())
                 elif cmd == "move":
@@ -1411,7 +1436,19 @@ class UltronApp:
                                 self.icon.notify(ev["text"][:250], "Ultron")
             except Exception:
                 pass
-            time.sleep(4)
+            time.sleep(
+                float(profile(self.s.get("power_mode", DEFAULT_MODE))["events_sleep_s"])
+            )
+
+    def set_power_mode(self, mode: str) -> None:
+        """Save a power mode and tell the tray/orb about it."""
+        mode = normalize_mode(mode)
+        if self.s.get("power_mode") == mode:
+            return
+        self.s["power_mode"] = mode
+        save_settings(self.s)
+        self._tray_state()
+        log.info("Power mode: %s", LABELS[mode])
 
     def _toggle(self, key: str):
         def fn(_icon, _item):
@@ -1509,6 +1546,22 @@ class UltronApp:
                 checked=lambda _i: self.s["private_voice"],
             ),
             Item("Microphone", pystray.Menu(*mics)),
+            Item(
+                "Power mode",
+                pystray.Menu(
+                    *[
+                        Item(
+                            LABELS[mode],
+                            lambda *_, m=mode: self.set_power_mode(m),
+                            checked=lambda _i, m=mode: (
+                                normalize_mode(self.s.get("power_mode")) == m
+                            ),
+                            radio=True,
+                        )
+                        for mode in MODES
+                    ]
+                ),
+            ),
             Item(
                 START_LABEL,
                 lambda *_: set_autostart(not autostart_on()),

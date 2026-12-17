@@ -54,13 +54,13 @@ from ultron.orb_render import (
     edge_frames,
     orb_frames,
 )
+from ultron.power_mode import DEFAULT_MODE, LABELS, MODES, normalize_mode, profile
 from ultron.quick_actions import QUICK_ACTIONS
 
 CMD = get_config_dir() / "tray_cmd.json"
 STATE = get_config_dir() / "tray_state.json"
 
 SIZE = 96
-FRAME_MS = 0.07
 HOVER_DELAY = 0.35
 
 log = logging.getLogger(__name__)
@@ -75,6 +75,7 @@ _STATES = (
     "error",
 )
 _RENDER_LOCK = threading.Lock()
+_MENU_TARGETS: list[object] = []
 _PIL_ORB: dict[str, list[Image.Image]] = {}
 _PIL_EDGE: dict[str, list[Image.Image]] = {}
 _RENDER_STARTED = False
@@ -209,7 +210,12 @@ class _OrbView(NSImageView):
 
 def _menu() -> NSMenu:
     menu = NSMenu.alloc().init()
-    target = _MenuTarget.alloc().initWithHandler_(lambda title: _send(*_pick(title)))
+
+    def run_item(title: str) -> None:
+        command, payload = _pick(title)
+        _send(command, **payload)
+
+    target = _MenuTarget.alloc().initWithHandler_(run_item)
     for title, _command, _payload in _items():
         if title == "-":
             menu.addItem_(NSMenuItem.separatorItem())
@@ -219,6 +225,26 @@ def _menu() -> NSMenu:
         )
         item.setTarget_(target)
         menu.addItem_(item)
+    current = normalize_mode(_state().get("power_mode"))
+    mode_by_label = {LABELS[mode]: mode for mode in MODES}
+    power_target = _MenuTarget.alloc().initWithHandler_(
+        lambda label: _send("power_mode", mode=mode_by_label[label])
+    )
+    power_item = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(
+        "Power mode", "", ""
+    )
+    submenu = NSMenu.alloc().init()
+    for mode in MODES:
+        entry = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(
+            LABELS[mode], "fire:", ""
+        )
+        entry.setTarget_(power_target)
+        entry.setState_(1 if current == mode else 0)
+        submenu.addItem_(entry)
+    power_item.setSubmenu_(submenu)
+    menu.addItem_(power_item)
+    # AppKit does not keep menu targets alive while the menu is open.
+    _MENU_TARGETS[:] = [target, power_target]
     return menu
 
 
@@ -382,8 +408,20 @@ class Orb:
         self._hover_since = 0.0
         self._leave_since = 0.0
         self._hover_blocked = False
-        NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
-            FRAME_MS, self, "tick:", None, True
+        self._timer = None
+        self._frame_s = 0.0
+        self._schedule(
+            float(profile(state.get("power_mode", DEFAULT_MODE))["orb_frame_s"])
+        )
+
+    def _schedule(self, seconds: float) -> None:
+        if self._timer is not None:
+            self._timer.invalidate()
+        self._frame_s = seconds
+        self._timer = (
+            NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
+                seconds, self, "tick:", None, True
+            )
         )
 
     def _frames(self, name: str) -> list[NSImage] | None:
@@ -405,6 +443,9 @@ class Orb:
             self._state = _state()
         state = self._state
         name = state.get("state") or "starting"
+        frame_s = float(profile(state.get("power_mode", DEFAULT_MODE))["orb_frame_s"])
+        if abs(frame_s - self._frame_s) > 1e-6:
+            self._schedule(frame_s)
         visible = state.get("widget", True)
         if not visible:
             if self.visible:

@@ -40,6 +40,7 @@ import httpx
 import tomllib
 
 from ultron.core.paths import get_config_dir
+from ultron.power_mode import profile
 from ultron.server.ultron_safety import _lock, db, looks_secret
 
 logger = logging.getLogger(__name__)
@@ -55,6 +56,13 @@ VISION_KEEP: Any = os.environ.get("ULTRON_VISION_KEEP", "-1")
 VISION_KEEP = (
     int(VISION_KEEP) if VISION_KEEP.lstrip("-").isdigit() else VISION_KEEP
 )  # Ollama wants -1 as a number
+
+
+def _vision_keep() -> Any:
+    """Env override if set; otherwise the time set by the power mode."""
+    if os.environ.get("ULTRON_VISION_KEEP"):
+        return VISION_KEEP
+    return profile()["vision_keep_alive"]
 
 
 def _fn(
@@ -359,12 +367,14 @@ def _scheduler() -> None:
 
 def _warm_vision() -> None:
     """Load the local model now so the first screen read (and cloud fallback) is fast."""
+    if not profile()["warm_vision"]:
+        return
     try:
         httpx.post(
             f"{LOCAL_URL}/api/generate",
             json={
                 "model": VISION_MODEL,
-                "keep_alive": VISION_KEEP,
+                "keep_alive": _vision_keep(),
                 "options": {
                     "num_ctx": 8192,
                     "num_gpu": int(os.environ.get("ULTRON_NUM_GPU", "999")),
@@ -493,7 +503,7 @@ def read_screen(question: str) -> str:
             "model": VISION_MODEL,
             "stream": False,
             "think": False,
-            "keep_alive": VISION_KEEP,
+            "keep_alive": _vision_keep(),
             "options": {
                 "num_ctx": 8192,
                 "num_gpu": int(os.environ.get("ULTRON_NUM_GPU", "999")),

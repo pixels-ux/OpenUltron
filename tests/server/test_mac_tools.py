@@ -560,6 +560,48 @@ def test_tray_state_file_has_the_windows_menu_items(tmp_path, monkeypatch):
     assert data["private_voice"] is True
     assert data["widget"] is False
     assert data["start_label"] == "Start at login"
+    assert data["power_mode"] == "balanced"
+
+
+def test_power_modes_change_background_work(tmp_path, monkeypatch):
+    from ultron import power_mode
+
+    monkeypatch.setattr(power_mode, "SETTINGS", tmp_path / "desktop.json")
+    assert power_mode.profile() == power_mode.PROFILES["balanced"]
+    (tmp_path / "desktop.json").write_text(json.dumps({"power_mode": "saver"}))
+    assert power_mode.current_mode() == "saver"
+    saver = power_mode.profile()
+    performance = power_mode.PROFILES["performance"]
+    assert saver["app_tracker_s"] > performance["app_tracker_s"]
+    assert saver["events_sleep_s"] > performance["events_sleep_s"]
+    assert saver["orb_frame_s"] > performance["orb_frame_s"]
+    assert saver["warm_vision"] is False
+
+
+def test_set_power_mode_saves_and_updates_tray(monkeypatch):
+    from ultron import ultron_desktop as desktop
+
+    app = desktop.UltronApp.__new__(desktop.UltronApp)
+    app.s = {"power_mode": "balanced"}
+    saved, updates = [], []
+    monkeypatch.setattr(desktop, "save_settings", lambda s: saved.append(dict(s)))
+    app._tray_state = lambda: updates.append(app.s["power_mode"])
+    app.set_power_mode("saver")
+    assert app.s["power_mode"] == "saver"
+    assert saved and updates == ["saver"]
+    app.set_power_mode("unknown")
+    assert app.s["power_mode"] == "balanced"
+
+
+def test_vision_keep_follows_power_mode(tmp_path, monkeypatch):
+    from ultron import power_mode
+
+    monkeypatch.delenv("ULTRON_VISION_KEEP", raising=False)
+    monkeypatch.setattr(power_mode, "SETTINGS", tmp_path / "desktop.json")
+    (tmp_path / "desktop.json").write_text(json.dumps({"power_mode": "performance"}))
+    assert assistant_tools._vision_keep() == "-1"
+    (tmp_path / "desktop.json").write_text(json.dumps({"power_mode": "saver"}))
+    assert assistant_tools._vision_keep() == "2m"
 
 
 def test_speaking_mode_turns_mic_on_and_opens_hud(monkeypatch):

@@ -19,11 +19,11 @@ from datetime import date, timedelta
 from typing import Any
 
 from ultron.core.paths import get_config_dir
+from ultron.power_mode import profile
 
 logger = logging.getLogger(__name__)
 
 DB_PATH = get_config_dir() / "app_usage.db"
-INTERVAL_S = 5
 IDLE_LIMIT_S = 120
 
 # Friendly names for common executables; anything else is title-cased.
@@ -174,18 +174,19 @@ def _loop() -> None:
     global _current
     con = _db()
     while True:
+        interval = int(profile()["app_tracker_s"])
         try:
             app = _foreground_app()
             _current = app or ""
             if app:
                 con.execute(
                     "INSERT INTO usage VALUES (?, ?, ?) ON CONFLICT(day, app) DO UPDATE SET seconds = seconds + ?",
-                    (date.today().isoformat(), app, INTERVAL_S, INTERVAL_S),
+                    (date.today().isoformat(), app, interval, interval),
                 )
                 con.commit()
         except Exception:
             logger.debug("App tracker sample failed", exc_info=True)
-        time.sleep(INTERVAL_S)
+        time.sleep(interval)
 
 
 def start() -> None:
