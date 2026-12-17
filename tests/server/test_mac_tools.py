@@ -631,6 +631,24 @@ def test_speaking_mode_turns_mic_on_and_opens_hud(monkeypatch):
     assert calls == [("hud", True)]
 
 
+def test_quick_ask_uses_brain_without_opening_hud(monkeypatch):
+    from types import SimpleNamespace
+
+    from ultron import ultron_desktop as desktop
+
+    app = desktop.UltronApp.__new__(desktop.UltronApp)
+    asked = []
+    stopped = []
+    states = []
+    app.mouth = SimpleNamespace(stop=lambda: stopped.append(True))
+    app.brain = SimpleNamespace(ask=lambda text: asked.append(text) or "ok")
+    app.set_state = lambda state: states.append(state)
+    app._quick_ask("What's on my screen?")
+    assert stopped == [True]
+    assert asked == ["What's on my screen?"]
+    assert states == ["thinking"]
+
+
 def test_hud_title_match_avoids_other_ultron_windows():
     from ultron import ultron_desktop as desktop
 

@@ -867,6 +867,18 @@ def _hotkey_loop(callback) -> None:
         user32.UnregisterHotKey(None, hotkey_id)
 
 
+QUICK_ACTIONS = (
+    ("Where am I?", "What am I looking at right now?"),
+    ("What time is it?", "What time is it?"),
+    ("Play / pause music", "Pause the music"),
+    ("Mute sound", "Mute the sound"),
+    ("Volume up", "Turn the volume up"),
+    ("Volume down", "Turn the volume down"),
+    ("Lock screen", "Lock my screen"),
+    ("Hide orb", ""),
+)
+
+
 class Widget:
     """Small always-on-top orb: dim when idle, bright while you talk to Ultron. Click = open Ultron, drag = move."""
 
@@ -900,7 +912,7 @@ class Widget:
         self.win.overrideredirect(True)
         if _MAC:
             # macOS has no colour-key transparency; this makes the window's
-            # background see-through and keeps the orb and label.
+            # background see-through and keeps the orb.
             self.win.configure(bg="systemTransparent")
             self.win.attributes("-topmost", True, "-alpha", 0.4)
             try:
@@ -914,36 +926,22 @@ class Widget:
             )
             self.win.configure(bg=self.KEY)
             bg = self.KEY
-        self.LABEL_H = round(self.SIZE * 0.24)
         self.canvas = tk.Canvas(
             self.win,
             width=self.SIZE,
-            height=self.SIZE + self.LABEL_H,
+            height=self.SIZE,
             bg=bg,
             highlightthickness=0,
             bd=0,
         )
         self.canvas.pack()
         self.img = self.canvas.create_image(0, 0, anchor="nw")
-        # "ULTRON" under the orb — shadow first for legibility on any wallpaper.
-        font = (
-            "Helvetica Neue" if _MAC else "Segoe UI",
-            max(9, round(self.SIZE * 0.125)),
-            "bold",
-        )
-        ty = self.SIZE + self.LABEL_H // 2
-        self.canvas.create_text(
-            self.SIZE // 2 + 1, ty + 1, text="ULTRON", fill="#1a0202", font=font
-        )
-        self.canvas.create_text(
-            self.SIZE // 2, ty, text="ULTRON", fill="#ff3b2e", font=font
-        )
         sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
         x, y = app.s.get("widget_pos") or (sw - self.SIZE - 24, sh - self.SIZE - 90)
         if _MAC:
             x, y = (
                 min(max(0, x), sw - self.SIZE),
-                min(max(0, y), sh - self.SIZE - self.LABEL_H),
+                min(max(0, y), sh - self.SIZE),
             )
         else:
             # keep it on screen, counting every monitor (the virtual desktop)
@@ -953,7 +951,7 @@ class Widget:
                 min(max(vx, x), vx + vw - self.SIZE),
                 min(max(vy, y), vy + vh - self.SIZE),
             )
-        self.win.geometry(f"{self.SIZE}x{self.SIZE + self.LABEL_H}+{x}+{y}")
+        self.win.geometry(f"{self.SIZE}x{self.SIZE}+{x}+{y}")
         self.frames: dict[str, list] = {}
         self.tick, self.press, self.shown = 0, None, None
         # Rendering all looks takes a few seconds, so do it off the UI thread.
@@ -1015,7 +1013,130 @@ class Widget:
         ):
             self.canvas.bind(ev, fn)
         self._init_edge()
+        self._init_hover()
         self._frame()
+
+    def _init_hover(self):
+        """Show quick actions while the pointer rests on the orb."""
+        self.hover = None
+        self.hover_visible = False
+        self.hover_show_job = None
+        self.hover_hide_job = None
+        self.canvas.bind("<Enter>", self._hover_enter, add="+")
+        self.canvas.bind("<Leave>", self._hover_leave, add="+")
+
+    def _hover_enter(self, _e=None):
+        self._hover_cancel_hide()
+        self._hover_cancel_show()
+        self.hover_show_job = self.root.after(350, self._show_hover)
+
+    def _hover_leave(self, _e=None):
+        self._hover_cancel_show()
+        self._hover_schedule_hide()
+
+    def _hover_cancel_show(self):
+        if self.hover_show_job is not None:
+            self.root.after_cancel(self.hover_show_job)
+            self.hover_show_job = None
+
+    def _hover_cancel_hide(self):
+        if self.hover_hide_job is not None:
+            self.root.after_cancel(self.hover_hide_job)
+            self.hover_hide_job = None
+
+    def _hover_schedule_hide(self):
+        self._hover_cancel_hide()
+        self.hover_hide_job = self.root.after(350, self._hide_hover)
+
+    def _show_hover(self):
+        import tkinter as tk
+
+        self.hover_show_job = None
+        if not self.app.s.get("widget", True) or self.hover_visible:
+            return
+        if self.hover is None:
+            win = tk.Toplevel(self.root)
+            win.withdraw()
+            win.overrideredirect(True)
+            win.attributes("-topmost", True, "-alpha", 0.96)
+            bg = "#17181c"
+            win.configure(bg=bg)
+            card = tk.Frame(win, bg=bg, padx=6, pady=6)
+            card.pack()
+            title = tk.Label(
+                card,
+                text="Quick actions",
+                bg=bg,
+                fg="#9a9aa2",
+                font=("Segoe UI", 9, "bold"),
+                anchor="w",
+            )
+            title.pack(fill="x", padx=4, pady=(0, 4))
+            title.bind("<Enter>", self._hover_enter)
+            title.bind("<Leave>", self._hover_leave)
+            for label, prompt in QUICK_ACTIONS:
+                row = tk.Label(
+                    card,
+                    text=label,
+                    bg=bg,
+                    fg="#f2f2f4",
+                    font=("Segoe UI", 10),
+                    anchor="w",
+                    padx=8,
+                    pady=4,
+                    cursor="hand2",
+                )
+                row.pack(fill="x")
+                row.bind("<Button-1>", lambda _e, p=prompt: self._hover_action(p))
+                row.bind(
+                    "<Enter>",
+                    lambda _e, w=row: (
+                        w.configure(bg="#2b2d35"),
+                        self._hover_enter(),
+                    ),
+                )
+                row.bind(
+                    "<Leave>",
+                    lambda _e, w=row: (
+                        w.configure(bg=bg),
+                        self._hover_leave(),
+                    ),
+                )
+            win.bind("<Enter>", self._hover_enter)
+            win.bind("<Leave>", self._hover_leave)
+            self.hover = win
+        self.hover.update_idletasks()
+        width = self.hover.winfo_reqwidth()
+        height = self.hover.winfo_reqheight()
+        wx, wy = self.win.winfo_x(), self.win.winfo_y()
+        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        x = wx - width - 10
+        if x < 0:
+            x = wx + self.SIZE + 10
+        x = min(max(0, x), max(0, sw - width))
+        y = min(max(0, wy + (self.SIZE - height) // 2), max(0, sh - height))
+        self.hover.geometry(f"{width}x{height}+{x}+{y}")
+        self.hover.deiconify()
+        self.hover_visible = True
+
+    def _hide_hover(self, *_args):
+        self.hover_show_job = None
+        self.hover_hide_job = None
+        if self.hover is not None and self.hover_visible:
+            self.hover.withdraw()
+        self.hover_visible = False
+
+    def _hover_action(self, prompt):
+        self._hide_hover()
+        if prompt:
+            threading.Thread(
+                target=self.app._quick_ask,
+                args=(prompt,),
+                daemon=True,
+                name="ultron-quick-ask",
+            ).start()
+        else:
+            self.app.toggle_widget()
 
     def _init_edge(self):
         """Build the small edge handle that shows while the orb is hidden."""
@@ -1087,6 +1208,9 @@ class Widget:
         if visible != self.shown:
             (self.win.deiconify if visible else self.win.withdraw)()
             self.shown = visible
+            if not visible:
+                self._hover_cancel_show()
+                self._hide_hover()
         from PIL import ImageTk
 
         if visible:
@@ -1253,6 +1377,15 @@ class UltronApp:
                     self.toggle(str(data.get("key", "")))
                 elif cmd == "speaking_mode":
                     self.speaking_mode()
+                elif cmd == "ask":
+                    text = str(data.get("text", "")).strip()
+                    if text:
+                        threading.Thread(
+                            target=self._quick_ask,
+                            args=(text,),
+                            daemon=True,
+                            name="ultron-quick-ask",
+                        ).start()
                 elif cmd == "move":
                     self.s["widget_pos"] = list(data.get("pos") or [])
                     save_settings(self.s)
@@ -1295,6 +1428,15 @@ class UltronApp:
             self.toggle(key)
 
         return fn
+
+    def _quick_ask(self, text: str) -> None:
+        """Run a hover-panel action: answer aloud without opening the HUD."""
+        try:
+            self.mouth.stop()
+            self.set_state("thinking")
+            self.brain.ask(text)
+        except Exception:
+            log.warning("Quick action failed", exc_info=True)
 
     def speaking_mode(self) -> None:
         """Shortcut: turn the mic on and open voice mode with the mic live."""

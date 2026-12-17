@@ -15,14 +15,17 @@ import json
 import logging
 import threading
 import time
-from functools import lru_cache
 
 import objc
 from AppKit import (
+    NSAppearance,
+    NSAppearanceNameVibrantDark,
     NSBackingStoreBuffered,
+    NSButton,
     NSColor,
     NSEvent,
     NSFloatingWindowLevel,
+    NSFont,
     NSImage,
     NSImageScaleProportionallyUpOrDown,
     NSImageView,
@@ -30,13 +33,17 @@ from AppKit import (
     NSMakeRect,
     NSMenu,
     NSMenuItem,
+    NSMomentaryChangeButton,
     NSPanel,
     NSScreen,
+    NSTextAlignmentLeft,
+    NSTextField,
+    NSView,
     NSWindowStyleMaskBorderless,
     NSWindowStyleMaskNonactivatingPanel,
 )
 from Foundation import NSData, NSMakeSize, NSObject, NSTimer
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image
 
 from ultron.core.paths import get_config_dir
 from ultron.orb_render import (
@@ -84,10 +91,7 @@ def _start_render() -> None:
             orb_state_frames = None
             edge_state_frames = None
             try:
-                orb_state_frames = [
-                    _labelled(frame)
-                    for frame in orb_frames(rgb, SIZE, active=state in ORB_ACTIVE)
-                ]
+                orb_state_frames = orb_frames(rgb, SIZE, active=state in ORB_ACTIVE)
             except Exception:
                 log.warning("Orb frames failed for %s", state, exc_info=True)
             try:
@@ -126,32 +130,17 @@ def _state() -> dict:
         return {}
 
 
-@lru_cache(maxsize=8)
-def _font(size: int):
-    for path in (
-        "/System/Library/Fonts/Helvetica.ttc",
-        "/System/Library/Fonts/SFNS.ttf",
-    ):
-        try:
-            return ImageFont.truetype(path, size)
-        except OSError:
-            continue
-    return ImageFont.load_default()
-
-
-def _labelled(frame: Image.Image) -> Image.Image:
-    """Paint "ULTRON" under the orb, the same label as on Windows."""
-    label_h = round(SIZE * 0.24)
-    out = Image.new("RGBA", (SIZE, SIZE + label_h), (0, 0, 0, 0))
-    out.paste(frame, (0, 0), frame)
-    draw = ImageDraw.Draw(out)
-    font = _font(max(9, round(SIZE * 0.125)))
-    box = draw.textbbox((0, 0), "ULTRON", font=font)
-    x = (SIZE - (box[2] - box[0])) // 2
-    y = SIZE + (label_h - (box[3] - box[1])) // 2 - 1
-    draw.text((x + 1, y + 1), "ULTRON", font=font, fill=(26, 2, 2, 220))
-    draw.text((x, y), "ULTRON", font=font, fill=(255, 106, 92, 235))
-    return out
+# Hover actions: label shown in the panel, then the prompt sent to Ultron.
+QUICK_ACTIONS = (
+    ("Where am I?", "What am I looking at right now?"),
+    ("What time is it?", "What time is it?"),
+    ("Play / pause music", "Pause the music"),
+    ("Mute sound", "Mute the sound"),
+    ("Volume up", "Turn the volume up"),
+    ("Volume down", "Turn the volume down"),
+    ("Lock screen", "Lock my screen"),
+    ("Hide orb", ""),
+)
 
 
 def _nsimage(frame: Image.Image) -> NSImage:
@@ -243,14 +232,125 @@ def _pick(title: str):
     return "open", {}
 
 
+class HoverPanel:
+    """Small quick-action card shown while the pointer rests on the orb."""
+
+    def __init__(self) -> None:
+        self.width = 214
+        self.row_h = 30
+        self.title_h = 24
+        self.pad = 8
+        self._size = (
+            self.width,
+            self.pad * 2 + self.title_h + len(QUICK_ACTIONS) * self.row_h,
+        )
+        width, height = self._size
+        self.panel = NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
+            NSMakeRect(0, 0, width, height),
+            NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel,
+            NSBackingStoreBuffered,
+            False,
+        )
+        self.panel.setAppearance_(
+            NSAppearance.appearanceNamed_(NSAppearanceNameVibrantDark)
+        )
+        self.panel.setOpaque_(False)
+        self.panel.setBackgroundColor_(NSColor.clearColor())
+        self.panel.setHasShadow_(True)
+        self.panel.setLevel_(NSFloatingWindowLevel)
+        self.panel.setCollectionBehavior_(1 | 16)  # all spaces, stationary
+        view = NSView.alloc().initWithFrame_(NSMakeRect(0, 0, width, height))
+        view.setWantsLayer_(True)
+        layer = view.layer()
+        layer.setBackgroundColor_(
+            NSColor.colorWithCalibratedRed_green_blue_alpha_(
+                0.08, 0.08, 0.10, 0.93
+            ).CGColor()
+        )
+        layer.setCornerRadius_(12.0)
+        layer.setBorderWidth_(1.0)
+        layer.setBorderColor_(
+            NSColor.colorWithCalibratedWhite_alpha_(1.0, 0.12).CGColor()
+        )
+        self.panel.setContentView_(view)
+
+        title = NSTextField.alloc().initWithFrame_(
+            NSMakeRect(12, height - self.pad - 18, width - 24, 18)
+        )
+        title.setStringValue_("Quick actions")
+        title.setBezeled_(False)
+        title.setDrawsBackground_(False)
+        title.setEditable_(False)
+        title.setSelectable_(False)
+        title.setFont_(NSFont.boldSystemFontOfSize_(11))
+        title.setTextColor_(NSColor.colorWithCalibratedWhite_alpha_(1.0, 0.55))
+        view.addSubview_(title)
+
+        self.target = _MenuTarget.alloc().initWithHandler_(self._activate)
+        y = height - self.pad - self.title_h
+        for label, _prompt in QUICK_ACTIONS:
+            y -= self.row_h
+            btn = NSButton.alloc().initWithFrame_(
+                NSMakeRect(6, y, width - 12, self.row_h)
+            )
+            btn.setTitle_(label)
+            btn.setBordered_(False)
+            btn.setAlignment_(NSTextAlignmentLeft)
+            btn.setFont_(NSFont.systemFontOfSize_(13))
+            btn.setButtonType_(NSMomentaryChangeButton)
+            btn.setTarget_(self.target)
+            btn.setAction_("fire:")
+            view.addSubview_(btn)
+        self.visible = False
+
+    def _activate(self, title: str) -> None:
+        for label, prompt in QUICK_ACTIONS:
+            if label == title:
+                if prompt:
+                    _send("ask", text=prompt)
+                else:
+                    _send("toggle_widget")
+                break
+        self.hide()
+
+    def show_at(self, orb_frame) -> None:
+        screen = NSScreen.mainScreen().visibleFrame()
+        width, height = self._size
+        x = orb_frame.origin.x - width - 10
+        if x < screen.origin.x + 4:
+            x = orb_frame.origin.x + orb_frame.size.width + 10
+        y = orb_frame.origin.y + (orb_frame.size.height - height) / 2
+        y = max(
+            screen.origin.y + 4,
+            min(y, screen.origin.y + screen.size.height - height - 4),
+        )
+        self.panel.setFrameOrigin_(NSMakePoint(x, y))
+        if not self.visible:
+            self.visible = True
+            self.panel.orderFrontRegardless()
+
+    def contains(self, point) -> bool:
+        if not self.visible:
+            return False
+        frame = self.panel.frame()
+        return (
+            frame.origin.x <= point.x <= frame.origin.x + frame.size.width
+            and frame.origin.y <= point.y <= frame.origin.y + frame.size.height
+        )
+
+    def hide(self) -> None:
+        if self.visible:
+            self.visible = False
+            self.panel.orderOut_(None)
+
+
 class Orb:
     def __init__(self) -> None:
         state = _state()
         name = state.get("state") or "starting"
         self.frames: dict[str, list[NSImage]] = {}
         _start_render()
-        w = SIZE
-        h = SIZE + round(SIZE * 0.24)
+        w = h = SIZE
         screen = NSScreen.mainScreen().frame()
         x, y = state.get("pos") or (screen.size.width - w - 24, 90)
         self._height = h
@@ -276,6 +376,9 @@ class Orb:
         self.tick = 0
         self.visible = False
         self.edge = EdgeTab()
+        self.hover = HoverPanel()
+        self._hover_since = 0.0
+        self._leave_since = 0.0
         NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
             FRAME_MS, self, "tick:", None, True
         )
@@ -304,6 +407,7 @@ class Orb:
             if self.visible:
                 self.visible = False
                 self.panel.orderOut_(None)
+            self.hover.hide()
             self.edge.show(name)
             return
         self.edge.hide()
@@ -316,6 +420,36 @@ class Orb:
         self.state = name
         i = self.tick if name in ORB_ACTIVE else self.tick // 2
         self.view.setImage_(frames[i % len(frames)])
+        self._update_hover()
+
+    def _update_hover(self) -> None:
+        mouse = NSEvent.mouseLocation()
+        frame = self.panel.frame()
+        over_orb = (
+            frame.origin.x <= mouse.x <= frame.origin.x + frame.size.width
+            and frame.origin.y <= mouse.y <= frame.origin.y + frame.size.height
+        )
+        over_panel = self.hover.contains(mouse)
+        now = time.monotonic()
+        if over_orb or over_panel:
+            self._leave_since = 0.0
+            if self.hover.visible:
+                if over_orb:
+                    self.hover.show_at(frame)
+                return
+            if not self._hover_since:
+                self._hover_since = now
+                return
+            if now - self._hover_since >= 0.35:
+                self.hover.show_at(frame)
+            return
+        self._hover_since = 0.0
+        if self.hover.visible:
+            if not self._leave_since:
+                self._leave_since = now
+            elif now - self._leave_since >= 0.35:
+                self.hover.hide()
+                self._leave_since = 0.0
 
 
 class EdgeTab:
