@@ -866,6 +866,13 @@ _INSTANT: list[tuple[re.Pattern[str], Any]] = [
     ),
     (
         re.compile(
+            r"(monitor|track|watch) (what i('m| am) doing|me|my (activity|screen|work|apps|computer))",
+            re.I,
+        ),
+        lambda m: _monitor_activity(),
+    ),
+    (
+        re.compile(
             r"(what('?s| is) on|describe|read|look at|check) (my |the )?screen( right now| now)?"
             r"|what am i (looking at|seeing)( right now)?",
             re.I,
@@ -877,6 +884,14 @@ _INSTANT: list[tuple[re.Pattern[str], Any]] = [
         lambda m: ("open_app", {"name": m.group(2).strip()}),
     ),
 ]
+
+
+def _monitor_activity() -> str:
+    """Allow activity monitoring on battery when the user explicitly asks."""
+    from ultron.server import app_tracker
+
+    app_tracker.allow_monitoring()
+    return "I'll monitor what you are doing for the next 30 minutes."
 
 
 def _instant(conv: str, said: str) -> str | None:

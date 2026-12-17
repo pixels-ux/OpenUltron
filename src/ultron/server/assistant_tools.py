@@ -40,7 +40,7 @@ import httpx
 import tomllib
 
 from ultron.core.paths import get_config_dir
-from ultron.power_mode import meeting_mode, profile
+from ultron.power_mode import meeting_mode, on_battery, profile
 from ultron.server.ultron_safety import _lock, db, looks_secret
 
 logger = logging.getLogger(__name__)
@@ -59,9 +59,15 @@ VISION_KEEP = (
 
 
 def _vision_keep() -> Any:
-    """Env override if set; otherwise the time set by the power mode."""
+    """Env override if set; otherwise the time set by the power mode.
+
+    On battery the local vision model is unloaded right after a screen read,
+    so it does not use GPU and battery while idle.
+    """
     if os.environ.get("ULTRON_VISION_KEEP"):
         return VISION_KEEP
+    if on_battery():
+        return "0"
     return profile()["vision_keep_alive"]
 
 
@@ -370,7 +376,7 @@ def _scheduler() -> None:
 
 def _warm_vision() -> None:
     """Load the local model now so the first screen read (and cloud fallback) is fast."""
-    if not profile()["warm_vision"]:
+    if not profile()["warm_vision"] or on_battery():
         return
     try:
         httpx.post(

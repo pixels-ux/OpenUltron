@@ -757,10 +757,27 @@ def test_vision_keep_follows_power_mode(tmp_path, monkeypatch):
 
     monkeypatch.delenv("ULTRON_VISION_KEEP", raising=False)
     monkeypatch.setattr(power_mode, "SETTINGS", tmp_path / "desktop.json")
+    monkeypatch.setattr(assistant_tools, "on_battery", lambda: False)
     (tmp_path / "desktop.json").write_text(json.dumps({"power_mode": "performance"}))
     assert assistant_tools._vision_keep() == "-1"
     (tmp_path / "desktop.json").write_text(json.dumps({"power_mode": "saver"}))
-    assert assistant_tools._vision_keep() == "2m"
+    assert assistant_tools._vision_keep() == "0"
+    # On battery the vision model unloads right after a screen read.
+    monkeypatch.setattr(assistant_tools, "on_battery", lambda: True)
+    (tmp_path / "desktop.json").write_text(json.dumps({"power_mode": "performance"}))
+    assert assistant_tools._vision_keep() == "0"
+
+
+def test_activity_monitor_is_off_on_battery_until_asked(monkeypatch):
+    from ultron.server import app_tracker
+
+    monkeypatch.setattr(app_tracker, "on_battery", lambda: True)
+    monkeypatch.setattr(app_tracker, "_monitor_until", 0.0)
+    assert app_tracker.monitoring_allowed() is False
+    app_tracker.allow_monitoring(5)
+    assert app_tracker.monitoring_allowed() is True
+    monkeypatch.setattr(app_tracker, "on_battery", lambda: False)
+    assert app_tracker.monitoring_allowed() is True
 
 
 def test_speaking_mode_turns_mic_on_and_opens_hud(monkeypatch):

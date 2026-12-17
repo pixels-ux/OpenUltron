@@ -44,8 +44,8 @@ PROFILES: dict[str, dict[str, Any]] = {
         "app_tracker_s": 15,
         "tray_follow_s": 2.0,
         "power_check_s": 15.0,
-        "vision_keep_alive": "10m",
-        "warm_vision": True,
+        "vision_keep_alive": "0",
+        "warm_vision": False,
     },
     "saver": {
         "events_sleep_s": 15.0,
@@ -53,7 +53,7 @@ PROFILES: dict[str, dict[str, Any]] = {
         "app_tracker_s": 60,
         "tray_follow_s": 5.0,
         "power_check_s": 30.0,
-        "vision_keep_alive": "2m",
+        "vision_keep_alive": "0",
         "warm_vision": False,
     },
 }
@@ -111,6 +111,11 @@ def on_ac_power() -> bool | None:
         except Exception:
             pass
     return None
+
+
+def on_battery() -> bool:
+    """True when the computer is running on battery power."""
+    return on_ac_power() is False
 
 
 def mode_for_choice(choice: Any, plugged: bool | None = None) -> str:

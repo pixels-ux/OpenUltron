@@ -19,7 +19,7 @@ from datetime import date, timedelta
 from typing import Any
 
 from ultron.core.paths import get_config_dir
-from ultron.power_mode import profile
+from ultron.power_mode import on_battery, profile
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +83,18 @@ _IGNORE = {
 _started = False
 _lock = threading.Lock()
 _current = ""
+_monitor_until = 0.0
+
+
+def allow_monitoring(minutes: int = 30) -> None:
+    """Allow activity monitoring on battery for a short time, when asked."""
+    global _monitor_until
+    _monitor_until = time.time() + max(1, int(minutes)) * 60
+
+
+def monitoring_allowed() -> bool:
+    """Background activity tracking is off on battery unless the user asked."""
+    return not on_battery() or time.time() < _monitor_until
 
 
 def _db() -> sqlite3.Connection:
@@ -174,6 +186,10 @@ def _loop() -> None:
     global _current
     con = _db()
     while True:
+        if not monitoring_allowed():
+            _current = ""
+            time.sleep(60)
+            continue
         interval = int(profile()["app_tracker_s"])
         try:
             app = _foreground_app()
