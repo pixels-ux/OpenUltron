@@ -47,14 +47,14 @@ POWER_COLORS = {
 
 # "White orb" mode: soft white at the same visual brightness as the colour orbs.
 WHITE_COLORS = {
-    "idle": (145, 145, 145),
-    "follow": (158, 158, 158),
-    "hearing": (162, 162, 162),
-    "thinking": (150, 150, 150),
-    "speaking": (160, 160, 160),
-    "paused": (105, 105, 105),
-    "error": (165, 150, 150),
-    "starting": (130, 130, 130),
+    "idle": (133, 133, 133),
+    "follow": (146, 146, 146),
+    "hearing": (150, 150, 150),
+    "thinking": (138, 138, 138),
+    "speaking": (148, 148, 148),
+    "paused": (97, 97, 97),
+    "error": (152, 138, 138),
+    "starting": (120, 120, 120),
 }
 
 EDGE_SIZE = 46
