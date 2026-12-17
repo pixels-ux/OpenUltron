@@ -265,7 +265,6 @@ export function UltronPage() {
   const ctxRef = useRef<AudioContext | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const micStartingRef = useRef(false);
-  const startMicRef = useRef<() => Promise<void>>(() => Promise.resolve());
   const micAnalyserRef = useRef<AnalyserNode | null>(null);
   const outAnalyserRef = useRef<AnalyserNode | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
@@ -733,25 +732,6 @@ export function UltronPage() {
     [go, playBrowser, playKokoro, resume, say],
   );
 
-  // Reminders and the morning brief. While this page is listening it speaks
-  // them and the background desktop app keeps its mic off (no double answers).
-  useEffect(() => {
-    const id = setInterval(() => {
-      const listening = streamRef.current ? 1 : 0;
-      fetch(`/v1/ultron/events?client=hud&listening=${listening}`, { headers: authHeaders() })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((d) => {
-          if (d?.listen && !streamRef.current) void startMicRef.current();
-          for (const ev of d?.events ?? []) {
-            if (phaseRef.current === 'idle' || phaseRef.current === 'listening') void announce(ev.text);
-            else say({ role: 'system', text: ev.text });
-          }
-        })
-        .catch(() => undefined);
-    }, 4000);
-    return () => clearInterval(id);
-  }, [announce, say]);
-
   /** Shared by both ears: filter noise, apply the wake word, then answer. */
   const handleHeard = useCallback(
     async (raw: string) => {
@@ -831,13 +811,37 @@ export function UltronPage() {
       micStartingRef.current = false;
     }
   }, [orbBeat, resume, say]);
-  startMicRef.current = startMic;
 
-  // The global shortcut opens /ultron?listen=1: turn the mic on in voice mode.
+  // Reminders, the morning brief, and the desktop shortcut's listen request.
+  // While this page is listening it speaks events and the desktop app pauses
+  // its own mic, so there are no double answers.
   useEffect(() => {
-    if (new URLSearchParams(location.search).get('listen') !== '1') return;
-    navigate('/ultron', { replace: true });
-    if (!streamRef.current) void startMic();
+    const poll = () => {
+      const listening = streamRef.current ? 1 : 0;
+      fetch(`/v1/ultron/events?client=hud&listening=${listening}`, { headers: authHeaders() })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (d?.listen) void startMic();
+          for (const ev of d?.events ?? []) {
+            if (phaseRef.current === 'idle' || phaseRef.current === 'listening') void announce(ev.text);
+            else say({ role: 'system', text: ev.text });
+          }
+        })
+        .catch(() => undefined);
+    };
+    poll();
+    const id = setInterval(poll, 4000);
+    return () => clearInterval(id);
+  }, [announce, say, startMic]);
+
+  // The shortcut opens /ultron?listen=1: keep other query params, turn the mic on.
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    if (params.get('listen') !== '1') return;
+    params.delete('listen');
+    const search = params.toString();
+    navigate({ pathname: '/ultron', search: search ? `?${search}` : '' }, { replace: true });
+    void startMic();
   }, [location.search, navigate, startMic]);
 
   const stopMic = useCallback(() => {

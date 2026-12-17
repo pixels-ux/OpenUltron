@@ -158,16 +158,20 @@ def _start_hotkey() -> None:
         return
 
     def on_key(event) -> None:
-        flags = event.modifierFlags()
-        if event.keyCode() == 49 and flags & cmd_mask and flags & shift_mask:
+        mods = event.modifierFlags() & (cmd_mask | shift_mask)
+        if event.keyCode() == 49 and mods == (cmd_mask | shift_mask):
             _send("speaking_mode")
+
+    def on_local_key(event):
+        on_key(event)
+        return event
 
     try:
         global_mon = NSEvent.addGlobalMonitorForEventsMatchingMask_handler_(
             key_mask, on_key
         )
         local_mon = NSEvent.addLocalMonitorForEventsMatchingMask_handler_(
-            key_mask, lambda e: (on_key(e), e)[1]
+            key_mask, on_local_key
         )
         _HOTKEY_MONITORS = [m for m in (global_mon, local_mon) if m is not None]
     except Exception:

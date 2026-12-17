@@ -172,16 +172,10 @@ export default function App() {
   // Global shortcut: turn the mic on and open voice mode (Cmd/Ctrl+Shift+Space).
   useEffect(() => {
     const openVoice = () => navigate('/ultron?listen=1');
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.code === 'Space') {
-        e.preventDefault();
-        openVoice();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    let unlisten: (() => void) | undefined;
-    let cancelled = false;
     if (isTauri()) {
+      // The Tauri shell registers the OS shortcut, including while unfocused.
+      let unlisten: (() => void) | undefined;
+      let cancelled = false;
       void import('@tauri-apps/api/event')
         .then(({ listen }) => listen('ultron-voice-mode', openVoice))
         .then((stop) => {
@@ -189,12 +183,21 @@ export default function App() {
           else unlisten = stop;
         })
         .catch(() => {});
+      return () => {
+        cancelled = true;
+        unlisten?.();
+      };
     }
-    return () => {
-      cancelled = true;
-      window.removeEventListener('keydown', onKey);
-      unlisten?.();
+    const isMac = /Mac/.test(navigator.platform);
+    const onKey = (e: KeyboardEvent) => {
+      const primary = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+      if (primary && e.shiftKey && !e.altKey && e.code === 'Space' && !e.repeat) {
+        e.preventDefault();
+        openVoice();
+      }
     };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
   }, [navigate]);
 
   // Global keyboard shortcuts

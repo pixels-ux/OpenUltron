@@ -209,9 +209,13 @@ def push_event(kind: str, text: str) -> None:
     _EVENTS.append({"kind": kind, "text": text, "ts": time.time()})
 
 
-def request_hud_listen() -> None:
-    """Ask the open HUD to turn its microphone on."""
-    _HUD_LISTENING["listen"] = time.time()
+def request_hud_listen() -> bool:
+    """Ask an open HUD to turn its microphone on. False means no HUD is open."""
+    now = time.time()
+    if now - _HUD_LISTENING["seen"] >= 10:
+        return False
+    _HUD_LISTENING["listen"] = now
+    return True
 
 
 def pop_events() -> list[dict[str, Any]]:

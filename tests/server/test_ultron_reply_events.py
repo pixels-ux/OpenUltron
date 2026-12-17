@@ -153,18 +153,22 @@ def test_hud_listen_command_is_consumed_once():
     assistant_tools._HUD_LISTENING.update(at=0.0, seen=0.0, listen=0.0)
     client = _client()
     try:
-        assert client.post("/v1/ultron/hud/listen").status_code == 200
+        assert client.post("/v1/ultron/hud/listen").json() == {"ok": False}
+        assert (
+            client.get(
+                "/v1/ultron/events", params={"client": "hud", "listening": "false"}
+            ).json()["listen"]
+            is False
+        )
+        assert client.post("/v1/ultron/hud/listen").json() == {"ok": True}
         h = client.get(
             "/v1/ultron/events", params={"client": "hud", "listening": "false"}
         ).json()
         assert h["listen"] is True
-        assert h["hud_open"] is True
         h2 = client.get(
             "/v1/ultron/events", params={"client": "hud", "listening": "false"}
         ).json()
         assert h2["listen"] is False
-        d = client.get("/v1/ultron/events", params={"client": "desktop"}).json()
-        assert d["hud_open"] is True
     finally:
         assistant_tools._HUD_LISTENING.update(saved)
 

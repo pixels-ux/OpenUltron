@@ -1087,7 +1087,6 @@ class UltronApp:
         self.brain = Brain(self.mouth)
         self.ears = Ears(self)
         self.hud_listening = False
-        self.hud_open = False
         self.conversing = False
         self.state = ""
         self.icon = None
@@ -1200,7 +1199,6 @@ class UltronApp:
                     f"{API}/v1/ultron/events", params={"client": "desktop"}, timeout=5
                 ).json()
                 self.hud_listening = bool(d.get("hud_listening"))
-                self.hud_open = bool(d.get("hud_open"))
                 if not self.hud_listening:
                     for ev in d.get("events", []):
                         if (
@@ -1225,12 +1223,12 @@ class UltronApp:
             self.s["listening"] = True
             save_settings(self.s)
             self._tray_state()
-        if self.hud_open:
-            try:
-                httpx.post(f"{API}/v1/ultron/hud/listen", timeout=2)
-            except Exception:
-                pass
-            return
+        try:
+            r = httpx.post(f"{API}/v1/ultron/hud/listen", timeout=2)
+            if r.json().get("ok"):
+                return
+        except Exception:
+            pass
         open_hud(listen=True)
 
     def toggle(self, key: str) -> None:

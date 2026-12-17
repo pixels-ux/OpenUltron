@@ -567,23 +567,50 @@ def test_speaking_mode_turns_mic_on_and_opens_hud(monkeypatch):
 
     app = desktop.UltronApp.__new__(desktop.UltronApp)
     app.s = {"listening": False}
-    app.hud_open = False
     app.hud_listening = False
     app._tray_state = lambda: None
     calls = []
+    posted = []
     monkeypatch.setattr(desktop, "save_settings", lambda _s: None)
     monkeypatch.setattr(
         desktop, "open_hud", lambda listen=False: calls.append(("hud", listen))
     )
+
+    class Reply:
+        def __init__(self, ok):
+            self.ok = ok
+
+        def json(self):
+            return {"ok": self.ok}
+
+    def post(url, **_k):
+        posted.append(url)
+        return Reply(False)
+
+    monkeypatch.setattr(desktop.httpx, "post", post)
     app.speaking_mode()
     assert app.s["listening"] is True
+    assert posted == [f"{desktop.API}/v1/ultron/hud/listen"]
     assert calls == [("hud", True)]
 
-    posted = []
-    app.hud_open = True
-    monkeypatch.setattr(desktop.httpx, "post", lambda url, **_k: posted.append(url))
+    def post_ok(url, **_k):
+        posted.append(url)
+        return Reply(True)
+
+    calls.clear()
+    posted.clear()
+    monkeypatch.setattr(desktop.httpx, "post", post_ok)
     app.speaking_mode()
     assert posted == [f"{desktop.API}/v1/ultron/hud/listen"]
+    assert calls == []
+
+    def post_fail(_url, **_k):
+        raise RuntimeError("server down")
+
+    calls.clear()
+    monkeypatch.setattr(desktop.httpx, "post", post_fail)
+    app.speaking_mode()
+    assert calls == [("hud", True)]
 
 
 def test_autostart_round_trip_on_mac(tmp_path, monkeypatch):

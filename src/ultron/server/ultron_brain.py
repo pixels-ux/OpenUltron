@@ -1236,8 +1236,7 @@ def ultron_hud_listen(request: Request) -> dict[str, bool]:
     _check(request)
     from ultron.server import assistant_tools
 
-    assistant_tools.request_hud_listen()
-    return {"ok": True}
+    return {"ok": assistant_tools.request_hud_listen()}
 
 
 @ultron_router.get("/v1/ultron/events")
@@ -1257,7 +1256,6 @@ def ultron_events(
     if client == "hud" and listening:
         assistant_tools._HUD_LISTENING["at"] = now
     hud_listening = now - assistant_tools._HUD_LISTENING["at"] < 8
-    hud_open = now - assistant_tools._HUD_LISTENING["seen"] < 10
     listen = now - assistant_tools._HUD_LISTENING["listen"] < 8
     if listen and client == "hud":
         assistant_tools._HUD_LISTENING["listen"] = 0.0
@@ -1269,7 +1267,6 @@ def ultron_events(
     return {
         "events": assistant_tools.pop_events() if take else [],
         "hud_listening": hud_listening,
-        "hud_open": hud_open,
         "listen": listen,
     }
 
