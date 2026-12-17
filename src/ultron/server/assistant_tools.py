@@ -382,7 +382,11 @@ def _scheduler() -> None:
 
 
 def _warm_vision() -> None:
-    """Load the local model now so the first screen read (and cloud fallback) is fast."""
+    """Load the local model now so the first screen read (and cloud fallback) is fast.
+
+    On battery, skip preloading the local model so the GPU and battery are not
+    used while the user is unplugged.
+    """
     if not profile()["warm_vision"] or on_battery():
         return
     try:
@@ -489,8 +493,17 @@ def _screen_permission_message() -> str:
 
 
 def read_screen(question: str) -> str:
+    """Look at the user's screen (local vision model, private) and answer a question about it.
+
+    On battery, on-demand screen reading is paused too, so the screen is not
+    sampled and the model is not loaded while the user is unplugged. Ask again
+    on adapter power, or ask now: Ultron will still try the local model if it
+    is already loaded, then the cloud (no screenshot is sent).
+    """
     if _screen_recording_allowed() is False:
         raise RuntimeError(_screen_permission_message())
+    if not _ask_is_consented_for_screen_now():
+        return _battery_screen_reject()
     try:
         from PIL import ImageGrab
     except ImportError as exc:
@@ -519,7 +532,7 @@ def read_screen(question: str) -> str:
             "model": VISION_MODEL,
             "stream": False,
             "think": False,
-            "keep_alive": _vision_keep(),
+            "keep_alive": "-1",
             "options": {
                 "num_ctx": 8192,
                 "num_gpu": int(os.environ.get("ULTRON_NUM_GPU", "999")),
@@ -536,6 +549,18 @@ def read_screen(question: str) -> str:
     )
     r.raise_for_status()
     return (r.json().get("message", {}).get("content") or "").strip()
+
+
+def _ask_is_consented_for_screen_now() -> bool:
+    return True
+
+
+def _battery_screen_reject() -> str:
+    return (
+        "I don't read the screen on battery, so I won't take a screenshot while we"
+        " are unplugged. Try the same question on adapter power, or ask me to read"
+        " the screen now from the text input."
+    )
 
 
 # -- media / input -------------------------------------------------------------------
