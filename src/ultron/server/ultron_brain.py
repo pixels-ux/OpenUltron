@@ -413,18 +413,115 @@ def persona(text: str) -> str:
     return OmniRouteEngine._persona(text)
 
 
-def _local(messages: list[dict[str, Any]]) -> dict[str, Any]:
-    r = httpx.post(
-        f"{LOCAL_URL}/v1/chat/completions",
-        json={
-            "model": LOCAL_MODEL,
-            "messages": [m for m in messages if m.get("role") != "tool"],
-            "max_tokens": 700,
-        },
-        timeout=120,
-    )
-    r.raise_for_status()
-    return r.json()["choices"][0]["message"]
+def _local_context_limit() -> int:
+    try:
+        return max(1024, int(os.environ.get("ULTRON_NUM_CTX", "4096")))
+    except ValueError:
+        return 4096
+
+
+def _message_tokens(message: dict[str, Any]) -> int:
+    content = message.get("content") or ""
+    if not isinstance(content, str):
+        content = json.dumps(content, ensure_ascii=False)
+    return max(1, len(content) // 4) + 4
+
+
+def _messages_tokens(messages: list[dict[str, Any]]) -> int:
+    return sum(_message_tokens(m) for m in messages)
+
+
+def _clean_local_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep only plain chat roles that the local model can read."""
+    out: list[dict[str, Any]] = []
+    for m in messages:
+        role = m.get("role")
+        if role not in ("system", "user", "assistant"):
+            continue
+        content = m.get("content")
+        if content is None:
+            content = ""
+        if not isinstance(content, str):
+            content = json.dumps(content, ensure_ascii=False)
+        if not content.strip() and role != "system":
+            continue
+        out.append({"role": role, "content": content})
+    return out
+
+
+def _fit_local_messages(
+    messages: list[dict[str, Any]], max_tokens: int
+) -> list[dict[str, Any]]:
+    """Fit a conversation into the local model's context window.
+
+    System instructions and the latest user message stay. Oldest turns are
+    dropped first, so the conversation never fails only because it got long.
+    """
+    clean = _clean_local_messages(messages)
+    budget = max(256, max_tokens)
+    if _messages_tokens(clean) <= budget:
+        return clean
+
+    systems = [m for m in clean if m["role"] == "system"]
+    rest = [m for m in clean if m["role"] != "system"]
+    system_budget = max(128, budget // 2)
+    fitted_systems: list[dict[str, Any]] = []
+    used = 0
+    for m in systems:
+        cost = _message_tokens(m)
+        if used + cost <= system_budget:
+            fitted_systems.append(m)
+            used += cost
+        elif not fitted_systems:
+            content = m["content"][: max(0, (system_budget - 4) * 4)]
+            fitted_systems.append({"role": "system", "content": content})
+            used += _message_tokens(fitted_systems[-1])
+
+    last_user = max((i for i, m in enumerate(rest) if m["role"] == "user"), default=-1)
+    selected: list[dict[str, Any]] = []
+    for i in range(len(rest) - 1, -1, -1):
+        m = rest[i]
+        remaining = budget - used
+        if remaining <= 8:
+            break
+        cost = _message_tokens(m)
+        if cost <= remaining:
+            selected.append(m)
+            used += cost
+        elif i == last_user:
+            max_chars = max(0, (remaining - 4) * 4)
+            selected.append({"role": "user", "content": m["content"][:max_chars]})
+            used += _message_tokens(selected[-1])
+            break
+    return fitted_systems + list(reversed(selected))
+
+
+def _local(messages: list[dict[str, Any]], max_tokens: int = 700) -> dict[str, Any]:
+    """Ask the local model, trimming old turns to fit its context window."""
+    limit = _local_context_limit()
+    while True:
+        fitted = _fit_local_messages(messages, limit - max_tokens)
+        r = httpx.post(
+            f"{LOCAL_URL}/v1/chat/completions",
+            json={
+                "model": LOCAL_MODEL,
+                "messages": fitted,
+                "max_tokens": max_tokens,
+            },
+            timeout=120,
+        )
+        if r.status_code == 400 and limit > 512:
+            from ultron.engine._base import looks_like_context_length_error
+
+            if looks_like_context_length_error(r.text):
+                limit = max(512, limit // 2)
+                logger.warning(
+                    "Local context window was too small; retrying with %d tokens",
+                    limit,
+                )
+                continue
+        r.raise_for_status()
+        return r.json()["choices"][0]["message"]
 
 
 def _chat(messages: list[dict[str, Any]], tools: bool) -> dict[str, Any]:

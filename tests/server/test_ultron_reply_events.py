@@ -153,14 +153,8 @@ def test_hud_listen_command_is_consumed_once():
     assistant_tools._HUD_LISTENING.update(at=0.0, seen=0.0, listen=0.0)
     client = _client()
     try:
+        # No HUD has polled yet, but the command waits for the next HUD poll.
         assert client.post("/v1/ultron/hud/listen").json() == {"ok": False}
-        assert (
-            client.get(
-                "/v1/ultron/events", params={"client": "hud", "listening": "false"}
-            ).json()["listen"]
-            is False
-        )
-        assert client.post("/v1/ultron/hud/listen").json() == {"ok": True}
         h = client.get(
             "/v1/ultron/events", params={"client": "hud", "listening": "false"}
         ).json()
@@ -169,8 +163,127 @@ def test_hud_listen_command_is_consumed_once():
             "/v1/ultron/events", params={"client": "hud", "listening": "false"}
         ).json()
         assert h2["listen"] is False
+
+        assert client.post("/v1/ultron/hud/listen").json() == {"ok": True}
+        h3 = client.get(
+            "/v1/ultron/events", params={"client": "hud", "listening": "false"}
+        ).json()
+        assert h3["listen"] is True
     finally:
         assistant_tools._HUD_LISTENING.update(saved)
+
+
+def _local_reply(content: str = "local answer"):
+    return {"choices": [{"message": {"role": "assistant", "content": content}}]}
+
+
+def test_local_fallback_fits_context_and_keeps_latest_user(monkeypatch):
+    monkeypatch.setenv("ULTRON_NUM_CTX", "2048")
+    sent = []
+
+    class Resp:
+        status_code = 200
+        text = ""
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return _local_reply()
+
+    def post(_url, json, **_kwargs):
+        sent.append(json)
+        return Resp()
+
+    monkeypatch.setattr(ultron_brain.httpx, "post", post)
+    messages = [{"role": "system", "content": "You are Ultron."}]
+    for i in range(30):
+        messages.append({"role": "user", "content": f"old question {i} " + "x" * 600})
+        messages.append(
+            {"role": "assistant", "content": f"old answer {i} " + "y" * 600}
+        )
+    messages.append({"role": "user", "content": "latest question"})
+
+    msg = ultron_brain._local(messages)
+    assert msg["content"] == "local answer"
+    payload = sent[0]
+    fitted = payload["messages"]
+    assert fitted[0] == {"role": "system", "content": "You are Ultron."}
+    assert fitted[-1] == {"role": "user", "content": "latest question"}
+    assert len(fitted) < len(messages)
+    assert ultron_brain._messages_tokens(fitted) <= 2048 - payload["max_tokens"]
+
+
+def test_cloud_failure_uses_local_model_with_fitted_context(monkeypatch):
+    monkeypatch.setenv("ULTRON_NUM_CTX", "2048")
+    sent = []
+
+    class Resp:
+        status_code = 200
+        text = ""
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return _local_reply("fallback answer")
+
+    def cloud_down(*_args, **_kwargs):
+        raise RuntimeError("401 invalid api key")
+
+    def post(_url, json, **_kwargs):
+        sent.append(json)
+        return Resp()
+
+    monkeypatch.setattr(ultron_brain.httpx, "stream", cloud_down)
+    monkeypatch.setattr(ultron_brain.httpx, "post", post)
+    messages = [{"role": "system", "content": "guard"}]
+    for i in range(20):
+        messages.append({"role": "user", "content": f"old {i} " + "a" * 500})
+        messages.append({"role": "assistant", "content": f"reply {i} " + "b" * 500})
+    messages.append({"role": "user", "content": "still here?"})
+
+    parts = list(ultron_brain._chat_stream(messages))
+    assert "".join(parts) == "fallback answer"
+    fitted = sent[0]["messages"]
+    assert fitted[0]["content"] == "guard"
+    assert fitted[-1] == {"role": "user", "content": "still here?"}
+    assert ultron_brain._messages_tokens(fitted) <= 2048 - sent[0]["max_tokens"]
+
+
+def test_local_fallback_retries_smaller_context(monkeypatch):
+    monkeypatch.setenv("ULTRON_NUM_CTX", "4096")
+    payloads = []
+
+    class Resp:
+        def __init__(self, status, text):
+            self.status_code = status
+            self.text = text
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise RuntimeError(self.text)
+
+        def json(self):
+            return _local_reply("ok after retry")
+
+    def post(_url, json, **_kwargs):
+        payloads.append(json)
+        if len(payloads) == 1:
+            return Resp(400, "maximum context length exceeded")
+        return Resp(200, "")
+
+    monkeypatch.setattr(ultron_brain.httpx, "post", post)
+    messages = [
+        {"role": "system", "content": "guard"},
+        {"role": "user", "content": "hello " + "z" * 8000},
+    ]
+    msg = ultron_brain._local(messages)
+    assert msg["content"] == "ok after retry"
+    assert len(payloads) == 2
+    assert ultron_brain._messages_tokens(
+        payloads[1]["messages"]
+    ) < ultron_brain._messages_tokens(payloads[0]["messages"])
 
 
 def _split(body: str, mark: str) -> tuple[str, list[dict]]:

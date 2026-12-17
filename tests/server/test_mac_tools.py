@@ -571,10 +571,12 @@ def test_speaking_mode_turns_mic_on_and_opens_hud(monkeypatch):
     app._tray_state = lambda: None
     calls = []
     posted = []
+    focused = []
     monkeypatch.setattr(desktop, "save_settings", lambda _s: None)
     monkeypatch.setattr(
         desktop, "open_hud", lambda listen=False: calls.append(("hud", listen))
     )
+    monkeypatch.setattr(desktop, "_focus_hud", lambda: False)
 
     class Reply:
         def __init__(self, ok):
@@ -600,17 +602,58 @@ def test_speaking_mode_turns_mic_on_and_opens_hud(monkeypatch):
     calls.clear()
     posted.clear()
     monkeypatch.setattr(desktop.httpx, "post", post_ok)
+    monkeypatch.setattr(
+        desktop,
+        "_focus_hud",
+        lambda: focused.append(True) is None or bool(focused),
+    )
     app.speaking_mode()
+    assert focused == [True]
     assert posted == [f"{desktop.API}/v1/ultron/hud/listen"]
     assert calls == []
+
+    # Stale server heartbeat: an open window is still found and focused.
+    app._hud_opening_at = 0.0
+    posted.clear()
+    monkeypatch.setattr(desktop.httpx, "post", post)
+    app.speaking_mode()
+    assert calls == []
+
+    monkeypatch.setattr(desktop, "_focus_hud", lambda: False)
 
     def post_fail(_url, **_k):
         raise RuntimeError("server down")
 
     calls.clear()
+    app._hud_opening_at = 0.0
     monkeypatch.setattr(desktop.httpx, "post", post_fail)
     app.speaking_mode()
     assert calls == [("hud", True)]
+
+
+def test_hud_title_match_avoids_other_ultron_windows():
+    from ultron import ultron_desktop as desktop
+
+    assert desktop._is_hud_title("Ultron")
+    assert desktop._is_hud_title("Ultron - Google Chrome")
+    assert desktop._is_hud_title("Ultron \u2014 Brave")
+    assert not desktop._is_hud_title("OpenUltron-main")
+    assert not desktop._is_hud_title("Terminal")
+
+
+def test_focus_hud_mac_raises_matching_window(monkeypatch):
+    from ultron import ultron_desktop as desktop
+
+    seen = []
+
+    def fake_run(cmd, **_kwargs):
+        seen.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout="yes\n", stderr="")
+
+    monkeypatch.setattr(desktop, "_MAC", True)
+    monkeypatch.setattr(desktop.subprocess, "run", fake_run)
+    assert desktop._focus_hud() is True
+    assert "AXRaise" in seen[0][-1]
 
 
 def test_autostart_round_trip_on_mac(tmp_path, monkeypatch):

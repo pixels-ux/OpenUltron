@@ -745,6 +745,85 @@ def open_hud(listen: bool = False) -> None:
     threading.Thread(target=go, daemon=True, name="ultron-open-hud").start()
 
 
+def _is_hud_title(title: str) -> bool:
+    low = (title or "").strip().lower()
+    return low == "ultron" or low.startswith(
+        ("ultron - ", "ultron \u2014 ", "ultron | ")
+    )
+
+
+def _focus_hud_mac() -> bool:
+    """Raise an open HUD browser window to the front on macOS."""
+    script = """
+ tell application "System Events"
+   repeat with p in (application processes whose background only is false)
+     try
+       repeat with w in windows of p
+         set n to name of w as text
+         if n is "Ultron" or n starts with "Ultron - " or n starts with "Ultron \u2014 " or n starts with "Ultron | " then
+           set frontmost of p to true
+           try
+             perform action "AXRaise" of w
+           end try
+           return "yes"
+         end if
+       end repeat
+     end try
+   end repeat
+   return "no"
+ end tell
+ """
+    try:
+        r = subprocess.run(
+            ["osascript", "-e", script], capture_output=True, text=True, timeout=3
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.returncode == 0 and "yes" in (r.stdout or "")
+
+
+def _focus_hud_windows() -> bool:
+    """Raise an open HUD browser window to the front on Windows."""
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    found: list[int] = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def each(hwnd, _lp):
+        if not user32.IsWindowVisible(hwnd):
+            return True
+        n = user32.GetWindowTextLengthW(hwnd)
+        if n <= 0:
+            return True
+        buf = ctypes.create_unicode_buffer(n + 1)
+        user32.GetWindowTextW(hwnd, buf, n + 1)
+        if _is_hud_title(buf.value):
+            found.append(hwnd)
+            return False
+        return True
+
+    user32.EnumWindows(each, 0)
+    if not found:
+        return False
+    from ultron.server.desktop_control import focus
+
+    return focus(found[0])
+
+
+def _focus_hud() -> bool:
+    """Bring an already-open HUD to the front. Never opens another window."""
+    try:
+        if _MAC:
+            return _focus_hud_mac()
+        if sys.platform == "win32":
+            return _focus_hud_windows()
+    except Exception:
+        log.warning("Could not focus the HUD", exc_info=True)
+    return False
+
+
 def _hotkey_loop(callback) -> None:
     """Windows global shortcut: Ctrl+Shift+Space runs callback."""
     if sys.platform != "win32":
@@ -1223,12 +1302,18 @@ class UltronApp:
             self.s["listening"] = True
             save_settings(self.s)
             self._tray_state()
+        ok = False
         try:
             r = httpx.post(f"{API}/v1/ultron/hud/listen", timeout=2)
-            if r.json().get("ok"):
-                return
+            ok = bool(r.json().get("ok"))
         except Exception:
             pass
+        if _focus_hud() or ok:
+            return
+        now = time.time()
+        if now - getattr(self, "_hud_opening_at", 0.0) < 8:
+            return
+        self._hud_opening_at = now
         open_hud(listen=True)
 
     def toggle(self, key: str) -> None:

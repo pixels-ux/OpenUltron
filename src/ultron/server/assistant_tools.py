@@ -210,12 +210,10 @@ def push_event(kind: str, text: str) -> None:
 
 
 def request_hud_listen() -> bool:
-    """Ask an open HUD to turn its microphone on. False means no HUD is open."""
+    """Ask the HUD to turn its microphone on. True means a HUD polled recently."""
     now = time.time()
-    if now - _HUD_LISTENING["seen"] >= 10:
-        return False
     _HUD_LISTENING["listen"] = now
-    return True
+    return now - _HUD_LISTENING["seen"] < 10
 
 
 def pop_events() -> list[dict[str, Any]]:
