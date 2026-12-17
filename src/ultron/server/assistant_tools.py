@@ -470,7 +470,7 @@ def calendar_events(day: str | None = "today", days: int = 1) -> list[dict[str, 
 
 
 def _screen_recording_allowed() -> bool | None:
-    """macOS: is Screen Recording allowed for this process? None = unknown."""
+    """macOS: is Screen Recording allowed for this process? Windows: not used."""
     if not _MAC:
         return None
     try:
@@ -485,19 +485,24 @@ def _screen_recording_allowed() -> bool | None:
 
 def _screen_permission_message() -> str:
     return (
-        "I can't read the screen: Screen Recording permission is off. Open System "
-        "Settings > Privacy & Security > Screen Recording, turn on the app that "
-        "runs Ultron (Terminal or Ultron), then quit and reopen that app and ask "
-        "again."
+        "I can't read the screen: on macOS, Screen Recording permission is off for "
+        "this app. Open System Settings > Privacy & Security > Screen Recording, "
+        "turn on the app that runs Ultron (Terminal or Ultron), then quit and "
+        "reopen that app and ask again."
     )
 
 
 def read_screen(question: str) -> str:
-    """Look at the user's screen (local vision model, private) and answer a question about it.
+    """Read the user's screen locally with a vision model and answer a question about it.
 
-    On battery below 25% while unplugged, on-demand screen reading is paused,
-    so the screen is not sampled and the model is not loaded. On macOS, the
-    screen is only read when Screen Recording is allowed for this process.
+    On battery below 25% while unplugged, on-demand screen reading is paused, so
+    the screen is not sampled and the model is not loaded; otherwise the direct
+    ask is honoured.
+
+    On macOS, the screen is only read when Screen Recording is allowed for this
+    process. On Windows, there is no separate screen-capture permission check,
+    so the screen is read unless the image library (Pillow/ImageGrab) is missing
+    or the capture itself fails.
     """
     if _screen_recording_allowed() is False:
         raise RuntimeError(_screen_permission_message())
@@ -516,15 +521,15 @@ def read_screen(question: str) -> str:
     except Exception as exc:
         if _MAC:
             raise RuntimeError(
-                f"I couldn't take a screenshot: {exc}. If Screen Recording is off, "
-                "turn it on in System Settings > Privacy & Security."
+                f"I couldn't take a screenshot: {exc}. If Screen Recording is off for "
+                "this app, turn it on in System Settings > Privacy & Security, then "
+                "quit and reopen Ultron."
             ) from exc
-        if not _MAC:
-            raise RuntimeError(
-                f"I couldn't take a screenshot: {exc}. On Windows, make sure this app"
-                " can read the screen and that Pillow (ImageGrab) is installed."
-            ) from exc
-        raise
+        raise RuntimeError(
+            f"I couldn't take a screenshot: {exc}. On Windows, if this app cannot read "
+            "the screen, grant it screen-capture permission and reopen it. Otherwise, "
+            "reinstall the Pillow extra with 'uv sync --extra desktop'."
+        ) from exc
     # ponytail: 896 px reads ~5 s warm on a GTX 1650 (1280 px: ~9 s); first use adds model load time.
     img.thumbnail((896, 896))
     buf = io.BytesIO()
@@ -558,9 +563,9 @@ def read_screen(question: str) -> str:
 def _ask_is_consented_for_screen_now() -> bool:
     """Is an on-demand screen read allowed right now?
 
-    On battery below 25% while unplugged, the screen is not sampled for an
-    on-demand read. At or above 25% on battery, or while charging, a direct
-    ask is honoured.
+    On battery below 25% while unplugged, on-demand screen reading is paused.
+    Otherwise — at or above 25% on battery, or while charging — a direct ask
+    is honoured.
     """
     if not on_battery():
         return True
@@ -574,7 +579,7 @@ def _battery_screen_reject() -> str:
     """Text for an on-demand screen read refused on low battery.
 
     This helper is only called after _ask_is_consented_for_screen_now has
-    already decided the read is not allowed, so it only needs to describe the
+    already decided the read is not allowed, so it only describes the
     low-battery, unplugged case.
     """
     pct = battery_percent()

@@ -1089,7 +1089,7 @@ def test_macos_screen_recording_allowed_shapes(monkeypatch):
     monkeypatch.setattr(assistant_tools, "_screen_recording_allowed", lambda: False)
     out = assistant_tools.run("read_screen", {"question": "x"}, "what is on my screen")
     assert "Screen Recording permission is off" in out["final"]
-    assert "System Settings" in out["final"]
+    assert "Privacy & Security" in out["final"]
 
     # allowed
     monkeypatch.setattr(assistant_tools, "_screen_recording_allowed", lambda: True)
@@ -1156,8 +1156,8 @@ def test_windows_read_screen_reports_screen_failure_hint(monkeypatch):
     out = assistant_tools.run("read_screen", {"question": "x"}, "what is on my screen")
     assert "couldn't take a screenshot" in out["final"]
     assert "Pillow" in out["final"]
-    assert "ImageGrab" in out["final"]
-    assert "Windows" in out["final"]
+    assert "screen-capture permission" in out["final"]
+    assert "uv sync --extra desktop" in out["final"]
 
 
 def test_read_screen_reports_battery_rejection_below_25(monkeypatch):
