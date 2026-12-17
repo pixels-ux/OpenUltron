@@ -577,10 +577,14 @@ def gui(frontend_port: int, api_port: int, no_server: bool, no_browser: bool) ->
                 "The graphical frontend did not start on the requested port."
             )
         owner.refresh()
-        url = f"http://127.0.0.1:{frontend_port}"
-        console.print(f"[green]Ultron graphical mode is ready:[/green] {url}")
+        frontend_url = f"http://127.0.0.1:{frontend_port}"
+        api_url = f"http://127.0.0.1:{api_port}"
+        console.print(f"[green]Ultron graphical mode is ready:[/green] {frontend_url}")
         if not no_browser:
-            webbrowser.open(url)
+            webbrowser.open(frontend_url)
+        else:
+            console.print(f"  Frontend URL: {frontend_url}")
+            console.print(f"  API URL: {api_url}")
 
         watch_api = _api_healthy(api_port)
         failures = 0
