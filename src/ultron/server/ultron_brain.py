@@ -1351,6 +1351,41 @@ def ultron_hud_listen(request: Request) -> dict[str, bool]:
     return {"ok": assistant_tools.request_hud_listen()}
 
 
+@ultron_router.post("/v1/ultron/hud/settings")
+def ultron_hud_settings(request: Request) -> dict[str, bool]:
+    """Ask the open HUD to open its Settings drawer to Quick settings."""
+    _check(request)
+    from ultron.server import assistant_tools
+
+    return {"ok": assistant_tools.request_hud_settings()}
+
+
+class _QuickSettingsRequest(BaseModel):
+    enabled: list[str] = Field(default_factory=list)
+
+
+@ultron_router.get("/v1/ultron/quick_settings")
+def ultron_quick_settings(request: Request) -> dict[str, Any]:
+    """Hover quick actions and which ones are enabled."""
+    _check(request)
+    from ultron import quick_actions
+
+    return {
+        "actions": quick_actions.actions_for_hud(),
+        "enabled": quick_actions.load_enabled(),
+    }
+
+
+@ultron_router.post("/v1/ultron/quick_settings")
+def ultron_quick_settings_save(
+    req: _QuickSettingsRequest, request: Request
+) -> dict[str, Any]:
+    _check(request, json_body=True)
+    from ultron import quick_actions
+
+    return {"enabled": quick_actions.save_enabled(req.enabled)}
+
+
 @ultron_router.get("/v1/ultron/events")
 def ultron_events(
     request: Request, client: str = "hud", listening: bool = False
@@ -1372,6 +1407,11 @@ def ultron_events(
     if meeting:
         assistant_tools._HUD_LISTENING["at"] = 0.0
     hud_listening = now - assistant_tools._HUD_LISTENING["at"] < 8
+    open_settings = now - assistant_tools._HUD_LISTENING.get("settings", 0.0) < 8
+    if open_settings and client == "hud":
+        assistant_tools._HUD_LISTENING["settings"] = 0.0
+    else:
+        open_settings = False
     listen = now - assistant_tools._HUD_LISTENING["listen"] < 8
     if listen and client == "hud" and not meeting:
         assistant_tools._HUD_LISTENING["listen"] = 0.0
@@ -1387,6 +1427,7 @@ def ultron_events(
         "listen": listen,
         "meeting_mode": meeting,
         "on_battery": on_battery(),
+        "open_settings": open_settings,
     }
 
 

@@ -694,6 +694,41 @@ def test_text_box_path_updates_reply_on_main_thread(monkeypatch):
     assert real_ask("Hi") == "Hi from server"
 
 
+def test_hover_quick_actions_can_be_changed(tmp_path, monkeypatch):
+    from ultron import quick_actions
+
+    monkeypatch.setattr(quick_actions, "SETTINGS_FILE", tmp_path / "quick.json")
+    all_labels = [label for label, _prompt in quick_actions.QUICK_ACTIONS]
+    assert quick_actions.load_enabled() == all_labels
+    quick_actions.save_enabled(["What time is it?"])
+    hover = quick_actions.hover_actions()
+    assert hover[0] == ("What time is it?", "What time is it?")
+    assert hover[-1] == ("Quick settings", quick_actions.SETTINGS_PROMPT)
+    assert quick_actions.load_enabled() == ["What time is it?"]
+
+
+def test_open_settings_opens_or_focuses_hud(monkeypatch):
+    from ultron import ultron_desktop as desktop
+
+    app = desktop.UltronApp.__new__(desktop.UltronApp)
+    app._hud_opening_at = 0.0
+    calls = []
+    monkeypatch.setattr(desktop, "_focus_hud", lambda: False)
+    monkeypatch.setattr(
+        desktop,
+        "open_hud",
+        lambda listen=False, settings=False: calls.append((listen, settings)),
+    )
+
+    class Reply:
+        def json(self):
+            return {"ok": False}
+
+    monkeypatch.setattr(desktop.httpx, "post", lambda *_a, **_k: Reply())
+    app.open_settings()
+    assert calls == [(False, True)]
+
+
 def test_auto_power_mode_follows_power_source(tmp_path, monkeypatch):
     from ultron import power_mode
 

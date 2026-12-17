@@ -55,7 +55,7 @@ from ultron.power_mode import (
     normalize_choice,
     profile,
 )
-from ultron.quick_actions import QUICK_ACTIONS
+from ultron.quick_actions import SETTINGS_PROMPT, hover_actions
 
 ROOT = Path(__file__).resolve().parents[2]
 HOME_DIR = get_config_dir()
@@ -752,13 +752,18 @@ EDGE = next(
 )
 
 
-def open_hud(listen: bool = False) -> None:
+def open_hud(listen: bool = False, settings: bool = False) -> None:
     """Open the HUD in its own app window (no tabs, no address bar) once the web server is up."""
 
     def go():
         # Wait for Ultron's own HUD. Another app (e.g. a different vite site) may hold
         # the default port, so check the page itself, not just that the port is open.
-        suffix = "?listen=1" if listen else ""
+        params = []
+        if listen:
+            params.append("listen=1")
+        if settings:
+            params.append("settings=1")
+        suffix = "?" + "&".join(params) if params else ""
         url = HUD + suffix
         for _ in range(120):
             env = os.environ.get("ULTRON_HUD_PORT", "")
@@ -1133,6 +1138,10 @@ class Widget:
         self.hover_show_job = None
         if not self.app.s.get("widget", True) or self.hover_visible:
             return
+        actions = hover_actions()
+        if self.hover is not None and getattr(self, "hover_actions", None) != actions:
+            self.hover.destroy()
+            self.hover = None
         if self.hover is None:
             win = tk.Toplevel(self.root)
             win.withdraw()
@@ -1155,7 +1164,7 @@ class Widget:
             title.pack(fill="x", padx=4, pady=(0, 4))
             title.bind("<Enter>", self._hover_enter)
             title.bind("<Leave>", self._hover_leave)
-            for label, prompt in QUICK_ACTIONS:
+            for label, prompt in actions:
                 row = tk.Label(
                     card,
                     text=label,
@@ -1186,6 +1195,7 @@ class Widget:
             win.bind("<Enter>", self._hover_enter)
             win.bind("<Leave>", self._hover_leave)
             self.hover = win
+            self.hover_actions = actions
         self.hover.update_idletasks()
         width = self.hover.winfo_reqwidth()
         height = self.hover.winfo_reqheight()
@@ -1211,7 +1221,9 @@ class Widget:
         self._hover_cancel_show()
         self._hover_cancel_hide()
         self._hide_hover()
-        if prompt:
+        if prompt == SETTINGS_PROMPT:
+            self.app.open_settings()
+        elif prompt:
             self.app.ask_async(prompt)
         else:
             self.app.toggle_widget()
@@ -1634,6 +1646,8 @@ class UltronApp:
             try:
                 if cmd == "open":
                     open_hud()
+                elif cmd == "open_settings":
+                    self.open_settings()
                 elif cmd == "toggle_widget":
                     self.toggle_widget()
                 elif cmd == "toggle":
@@ -1741,6 +1755,22 @@ class UltronApp:
         widget = getattr(self, "widget", None)
         if widget is not None:
             widget.show_text_input()
+
+    def open_settings(self) -> None:
+        """Open the HUD Settings drawer at Quick settings."""
+        ok = False
+        try:
+            r = httpx.post(f"{API}/v1/ultron/hud/settings", timeout=2)
+            ok = bool(r.json().get("ok"))
+        except Exception:
+            pass
+        if _focus_hud() or ok:
+            return
+        now = time.time()
+        if now - getattr(self, "_hud_opening_at", 0.0) < 8:
+            return
+        self._hud_opening_at = now
+        open_hud(settings=True)
 
     def speaking_mode(self) -> None:
         """Shortcut: turn the mic on and open voice mode with the mic live."""

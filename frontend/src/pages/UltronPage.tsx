@@ -205,6 +205,35 @@ export function UltronPage() {
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const [showSettings, setShowSettings] = useState(false);
+  const [quickActions, setQuickActions] = useState<Array<{ label: string; prompt: string }>>([]);
+  const [enabledQuick, setEnabledQuick] = useState<string[]>([]);
+  const [focusQuick, setFocusQuick] = useState(false);
+  const quickSettingsRef = useRef<HTMLFieldSetElement>(null);
+  const loadQuickSettings = useCallback(() => {
+    fetch('/v1/ultron/quick_settings', { headers: authHeaders() })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d?.actions) {
+          setQuickActions(d.actions);
+          setEnabledQuick(d.enabled ?? []);
+        }
+      })
+      .catch(() => undefined);
+  }, []);
+  const toggleQuickAction = (label: string, enabled: boolean) => {
+    const next = enabled ? [...enabledQuick, label] : enabledQuick.filter((x) => x !== label);
+    setEnabledQuick(next);
+    fetch('/v1/ultron/quick_settings', {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ enabled: next }),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d?.enabled) setEnabledQuick(d.enabled);
+      })
+      .catch(() => undefined);
+  };
   type Action = { ts: number; channel: string; tool: string; args: string; result: string };
   const [actions, setActions] = useState<Action[] | null>(null);
   const openActions = useCallback(() => {
@@ -225,6 +254,23 @@ export function UltronPage() {
   const [bounty, setBounty] = useState<Bounty>({ active: null });
 
   // Active bug-bounty session + findings, refreshed often (they grow during recon).
+  useEffect(() => {
+    loadQuickSettings();
+  }, [loadQuickSettings]);
+
+  useEffect(() => {
+    if (showSettings) loadQuickSettings();
+  }, [loadQuickSettings, showSettings]);
+
+  useEffect(() => {
+    if (!showSettings || !focusQuick) return;
+    const id = window.requestAnimationFrame(() => {
+      quickSettingsRef.current?.scrollIntoView({ block: 'start' });
+      setFocusQuick(false);
+    });
+    return () => window.cancelAnimationFrame(id);
+  }, [focusQuick, showSettings]);
+
   useEffect(() => {
     const load = () =>
       fetch('/v1/ultron/bugbounty', { headers: authHeaders() })
@@ -843,6 +889,10 @@ export function UltronPage() {
             setOnBattery(d.on_battery);
             if (d.on_battery) setVibe(false);
           }
+          if (d?.open_settings) {
+            setShowSettings(true);
+            setFocusQuick(true);
+          }
           if (d?.listen && !meetingRef.current) void startMic();
           for (const ev of d?.events ?? []) {
             if (meetingRef.current) say({ role: 'ultron', text: cleanForSpeech(ev.text, settingsRef.current.creator) });
@@ -866,6 +916,17 @@ export function UltronPage() {
     navigate({ pathname: '/ultron', search: search ? `?${search}` : '' }, { replace: true });
     void startMic();
   }, [location.search, navigate, startMic]);
+
+  // Hovering the orb and choosing Quick settings opens /ultron?settings=1.
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    if (params.get('settings') !== '1') return;
+    params.delete('settings');
+    const search = params.toString();
+    navigate({ pathname: '/ultron', search: search ? `?${search}` : '' }, { replace: true });
+    setShowSettings(true);
+    setFocusQuick(true);
+  }, [location.search, navigate]);
 
   const stopMic = useCallback(() => {
     void stopRecorder();
@@ -1281,6 +1342,23 @@ export function UltronPage() {
                 <X size={18} />
               </button>
             </div>
+
+            <fieldset id="jv-quick-settings" ref={quickSettingsRef}>
+              <legend>Quick settings</legend>
+              <p className="jv-hint">
+                Choose the actions shown when you hover over the orb. “Quick settings” always opens this panel.
+              </p>
+              {quickActions.map((a) => (
+                <label key={a.label} className="jv-check">
+                  <input
+                    type="checkbox"
+                    checked={enabledQuick.includes(a.label)}
+                    onChange={(e) => toggleQuickAction(a.label, e.target.checked)}
+                  />
+                  {a.label}
+                </label>
+              ))}
+            </fieldset>
 
             <fieldset>
               <legend>Theme</legend>

@@ -64,7 +64,7 @@ from ultron.power_mode import (
     normalize_mode,
     profile,
 )
-from ultron.quick_actions import QUICK_ACTIONS
+from ultron.quick_actions import SETTINGS_PROMPT, hover_actions
 
 CMD = get_config_dir() / "tray_cmd.json"
 STATE = get_config_dir() / "tray_state.json"
@@ -287,13 +287,19 @@ class HoverPanel:
     """Small quick-action card shown while the pointer rests on the orb."""
 
     def __init__(self) -> None:
+        self.visible = False
+        self._actions: list[tuple[str, str]] = []
+        self._build(hover_actions())
+
+    def _build(self, actions) -> None:
+        self._actions = list(actions)
         self.width = 214
         self.row_h = 30
         self.title_h = 24
         self.pad = 8
         self._size = (
             self.width,
-            self.pad * 2 + self.title_h + len(QUICK_ACTIONS) * self.row_h,
+            self.pad * 2 + self.title_h + len(self._actions) * self.row_h,
         )
         width, height = self._size
         self.panel = NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
@@ -339,7 +345,7 @@ class HoverPanel:
 
         self.target = _MenuTarget.alloc().initWithHandler_(self._activate)
         y = height - self.pad - self.title_h
-        for label, _prompt in QUICK_ACTIONS:
+        for label, _prompt in self._actions:
             y -= self.row_h
             btn = NSButton.alloc().initWithFrame_(
                 NSMakeRect(6, y, width - 12, self.row_h)
@@ -352,19 +358,24 @@ class HoverPanel:
             btn.setTarget_(self.target)
             btn.setAction_("fire:")
             view.addSubview_(btn)
-        self.visible = False
 
     def _activate(self, title: str) -> None:
         self.hide()
-        prompt = dict(QUICK_ACTIONS).get(title)
+        prompt = dict(self._actions).get(title)
         if prompt is None:
             return
-        if prompt:
+        if prompt == SETTINGS_PROMPT:
+            _send("open_settings")
+        elif prompt:
             _send("ask", text=prompt)
         else:
             _send("toggle_widget")
 
     def show_at(self, orb_frame) -> None:
+        actions = hover_actions()
+        if actions != self._actions:
+            self.hide()
+            self._build(actions)
         screen = NSScreen.mainScreen().visibleFrame()
         width, height = self._size
         x = orb_frame.origin.x - width - 10
