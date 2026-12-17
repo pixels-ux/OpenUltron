@@ -1133,6 +1133,25 @@ def test_read_screen_passes_at_25_percent_on_battery(monkeypatch):
     assert out["final"] == "a terminal"
 
 
+def test_read_screen_rejection_names_percent_when_known(monkeypatch):
+    monkeypatch.setattr(assistant_tools, "_screen_recording_allowed", lambda: True)
+    monkeypatch.setattr(assistant_tools, "on_battery", lambda: True)
+    monkeypatch.setattr(assistant_tools, "battery_percent", lambda: 12)
+    out = assistant_tools.run("read_screen", {"question": "x"}, "what is on my screen")
+    assert "I have about 12% battery" in out["final"]
+    assert "won't take a screenshot" in out["final"]
+
+
+def test_read_screen_battery_gate_applies_on_windows(monkeypatch):
+    monkeypatch.setattr(assistant_tools, "_MAC", False)
+    monkeypatch.setattr(assistant_tools, "_screen_recording_allowed", lambda: None)
+    monkeypatch.setattr(assistant_tools, "on_battery", lambda: True)
+    monkeypatch.setattr(assistant_tools, "battery_percent", lambda: 8)
+    out = assistant_tools.run("read_screen", {"question": "x"}, "what is on my screen")
+    assert "won't take a screenshot" in out["final"]
+    assert "I have about 8% battery" in out["final"]
+
+
 def test_read_screen_rejection_does_not_name_percent_when_unknown(monkeypatch):
     monkeypatch.setattr(assistant_tools, "_screen_recording_allowed", lambda: True)
     monkeypatch.setattr(assistant_tools, "on_battery", lambda: True)
