@@ -1010,6 +1010,10 @@ class Widget:
         self.text_reply = None
         self.text_entry = None
         self.text_visible = False
+        self.text_queue: queue.Queue[tuple[int, str]] = queue.Queue()
+        self.text_request_id = 0
+        self.text_answered = 0
+        self.text_poll_job = None
         self.transparent_var = tk.BooleanVar(value=bool(app.s.get("transparent_orb")))
         self.meeting_var = tk.BooleanVar(value=bool(app.s.get("meeting_mode")))
         self.menu = tk.Menu(self.win, tearoff=0)
@@ -1274,23 +1278,39 @@ class Widget:
             return "break"
         self.text_entry.delete(0, "end")
         self.text_reply.configure(text="Thinking…")
+        self.text_request_id += 1
+        request_id = self.text_request_id
 
         def work():
-            answer = _ask_text_api(text)
-            try:
-                self.root.after(
-                    0,
-                    lambda: (
-                        self.text_reply.configure(text=answer)
-                        if self.text_reply is not None
-                        else None
-                    ),
-                )
-            except RuntimeError:
-                pass
+            # Only touch Tk on the main thread. The worker sends the answer
+            # through the queue; _poll_text_reply applies it on the UI thread.
+            self.text_queue.put((request_id, _ask_text_api(text)))
 
         threading.Thread(target=work, daemon=True, name="ultron-textbox").start()
+        if self.text_poll_job is None:
+            self.text_poll_job = self.root.after(100, self._poll_text_reply)
         return "break"
+
+    def _poll_text_reply(self):
+        """Main-thread poll for text box answers (Tk is not thread-safe)."""
+        self.text_poll_job = None
+        while True:
+            try:
+                request_id, answer = self.text_queue.get_nowait()
+            except queue.Empty:
+                break
+            if request_id == self.text_request_id:
+                self.text_answered = request_id
+                if self.text_reply is not None:
+                    try:
+                        self.text_reply.configure(text=answer)
+                    except Exception:
+                        pass
+        if self.text_answered != self.text_request_id or not self.text_queue.empty():
+            try:
+                self.text_poll_job = self.root.after(100, self._poll_text_reply)
+            except RuntimeError:
+                self.text_poll_job = None
 
     def _init_edge(self):
         """Build the small edge handle that shows while the orb is hidden."""
