@@ -997,7 +997,7 @@ class Widget:
         self.win.geometry(f"{self.SIZE}x{self.SIZE}+{x}+{y}")
         self.frames: dict[tuple[str, str], list] = {}
         self.tick, self.press, self.shown = 0, None, None
-        self._mode: str | None = None
+        self._mode_key: str | None = None
         self._fade_from: str | None = None
         self._fade_start = 0.0
         self._fade_photo = None
@@ -1030,7 +1030,7 @@ class Widget:
         self.menu.add_command(label="Open Ultron", command=open_hud)
         self.menu.add_command(label="Text input", command=self.show_text_input)
         self.menu.add_checkbutton(
-            label="Transparent orb",
+            label="White orb",
             variable=self.transparent_var,
             command=lambda: app.toggle("transparent_orb"),
         )
@@ -1077,26 +1077,27 @@ class Widget:
         self._init_hover()
         self._frame()
 
-    def _render_mode(self, mode: str) -> None:
+    def _render_mode(self, mode: str, white: bool = False) -> None:
+        key = "white" if white else mode
         with self._render_lock:
-            if mode in self._rendered_modes:
+            if key in self._rendered_modes:
                 return
-            self._rendered_modes.add(mode)
+            self._rendered_modes.add(key)
 
         def render():
             try:
-                colors = colors_for_mode(mode)
+                colors = colors_for_mode(mode, white=white)
                 for st in self.render_states:
                     rgb = colors.get(st, colors["idle"])
                     orb = orb_frames(rgb, self.SIZE, active=st in self.ACTIVE)
                     edge = edge_frames(rgb, EDGE_SIZE, active=st in self.ACTIVE)
                     with self._render_lock:
-                        self.pil[(mode, st)] = orb
-                        self.pil_edge[(mode, st)] = edge
+                        self.pil[(key, st)] = orb
+                        self.pil_edge[(key, st)] = edge
             except Exception:
-                log.exception("Orb rendering failed for %s", mode)
+                log.exception("Orb rendering failed for %s", key)
 
-        threading.Thread(target=render, daemon=True, name=f"ultron-orb-{mode}").start()
+        threading.Thread(target=render, daemon=True, name=f"ultron-orb-{key}").start()
 
     def _init_hover(self):
         """Show quick actions while the pointer rests on the orb."""
@@ -1417,25 +1418,26 @@ class Widget:
         target_mode = getattr(self.app, "effective_mode", None) or mode_for_choice(
             choice
         )
-        self._render_mode(target_mode)
-        if self._mode is None:
-            self._mode = target_mode
-            mode = target_mode
-        elif target_mode != self._mode:
+        self._render_mode(target_mode, transparent)
+        target_key = "white" if transparent else target_mode
+        if self._mode_key is None:
+            self._mode_key = target_key
+            mode_key = target_key
+        elif target_key != self._mode_key:
             with self._render_lock:
-                ready = (target_mode, state) in self.pil or (
-                    target_mode,
+                ready = (target_key, state) in self.pil or (
+                    target_key,
                     "idle",
                 ) in self.pil
             if ready:
-                self._fade_from = self._mode
+                self._fade_from = self._mode_key
                 self._fade_start = time.monotonic()
-                self._mode = target_mode
-                mode = target_mode
+                self._mode_key = target_key
+                mode_key = target_key
             else:
-                mode = self._mode
+                mode_key = self._mode_key
         else:
-            mode = self._mode
+            mode_key = self._mode_key
         visible = self.app.s.get("widget", True)
         if visible != self.shown:
             (self.win.deiconify if visible else self.win.withdraw)()
@@ -1447,8 +1449,7 @@ class Widget:
         from PIL import Image, ImageTk
 
         if visible:
-            alpha = self.ALPHA[state] * (0.45 if transparent else 1.0)
-            self.win.attributes("-topmost", True, "-alpha", alpha)
+            self.win.attributes("-topmost", True, "-alpha", self.ALPHA[state])
             if self.edge_shown:
                 self.edge.withdraw()
                 self.edge_shown = False
@@ -1457,12 +1458,16 @@ class Widget:
                 state,
                 "idle",
             ):  # the idle look stands in until this state's frames are drawn
-                if (mode, st) not in self.frames:
+                if (mode_key, st) not in self.frames:
                     with self._render_lock:
-                        pil = self.pil.get((mode, st))
+                        pil = self.pil.get((mode_key, st))
                     if pil is not None:
-                        self.frames[(mode, st)] = [ImageTk.PhotoImage(f) for f in pil]
-            frames = self.frames.get((mode, state)) or self.frames.get((mode, "idle"))
+                        self.frames[(mode_key, st)] = [
+                            ImageTk.PhotoImage(f) for f in pil
+                        ]
+            frames = self.frames.get((mode_key, state)) or self.frames.get(
+                (mode_key, "idle")
+            )
             if frames:
                 self.tick += 1
                 i = (
@@ -1480,8 +1485,8 @@ class Widget:
                             old_pil = self.pil.get((old_mode, state)) or self.pil.get(
                                 (old_mode, "idle")
                             )
-                            new_pil = self.pil.get((mode, state)) or self.pil.get(
-                                (mode, "idle")
+                            new_pil = self.pil.get((mode_key, state)) or self.pil.get(
+                                (mode_key, "idle")
                             )
                         if old_pil and new_pil:
                             progress = elapsed / ORB_FADE_S
@@ -1499,15 +1504,15 @@ class Widget:
             # The orb is hidden: dock a small glowing handle at the right edge.
             # It slides out when the pointer comes close, and a click opens the HUD.
             for st in (state, "idle"):
-                if (mode, st) not in self.edge_frames:
+                if (mode_key, st) not in self.edge_frames:
                     with self._render_lock:
-                        pil = self.pil_edge.get((mode, st))
+                        pil = self.pil_edge.get((mode_key, st))
                     if pil is not None:
-                        self.edge_frames[(mode, st)] = [
+                        self.edge_frames[(mode_key, st)] = [
                             ImageTk.PhotoImage(f) for f in pil
                         ]
-            eframes = self.edge_frames.get((mode, state)) or self.edge_frames.get(
-                (mode, "idle")
+            eframes = self.edge_frames.get((mode_key, state)) or self.edge_frames.get(
+                (mode_key, "idle")
             )
             if eframes:
                 self.edge_tick += 1
@@ -1530,7 +1535,9 @@ class Widget:
                     self.edge.deiconify()
                     self.edge.attributes("-topmost", True)
                     self.edge_shown = True
-        self.root.after(round(float(profile(mode)["orb_frame_s"]) * 1000), self._frame)
+        self.root.after(
+            round(float(profile(target_mode)["orb_frame_s"]) * 1000), self._frame
+        )
 
     def run(self):
         self.root.mainloop()
@@ -1849,7 +1856,7 @@ class UltronApp:
             ),
             Item("Text input", lambda *_: self.open_text_input()),
             Item(
-                "Transparent orb",
+                "White orb",
                 self._toggle("transparent_orb"),
                 checked=lambda _i: bool(self.s.get("transparent_orb")),
             ),

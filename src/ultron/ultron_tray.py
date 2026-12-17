@@ -96,7 +96,7 @@ def _menu_items():
         ('Listening ("Ultron")', "toggle", {"key": "listening"}),
         ("Private voice (offline, robotic)", "toggle", {"key": "private_voice"}),
         ("Text input", "text_input", {}),
-        ("Transparent orb", "toggle", {"key": "transparent_orb"}),
+        ("White orb", "toggle", {"key": "transparent_orb"}),
         ("Meeting mode (text only)", "toggle", {"key": "meeting_mode"}),
     ]
     for name in state.get("mics", []):
@@ -138,7 +138,7 @@ def _menu():
         ),
         Item("Text input", lambda *_: _open_text_input()),
         Item(
-            "Transparent orb",
+            "White orb",
             lambda *_: _send("toggle", key="transparent_orb"),
             checked=_flag("transparent_orb"),
         ),

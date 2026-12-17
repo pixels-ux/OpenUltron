@@ -45,12 +45,26 @@ POWER_COLORS = {
     },
 }
 
+# "Transparent orb" mode is a full-opacity white orb, not a faded colour.
+WHITE_COLORS = {
+    "idle": (240, 240, 240),
+    "follow": (255, 255, 255),
+    "hearing": (255, 255, 255),
+    "thinking": (245, 245, 245),
+    "speaking": (255, 255, 255),
+    "paused": (165, 165, 165),
+    "error": (255, 220, 220),
+    "starting": (210, 210, 210),
+}
+
 EDGE_SIZE = 46
 EDGE_SLIVER = 12
 ORB_FADE_S = 0.55
 
 
-def colors_for_mode(mode: str) -> dict[str, tuple[int, int, int]]:
+def colors_for_mode(mode: str, white: bool = False) -> dict[str, tuple[int, int, int]]:
+    if white:
+        return WHITE_COLORS
     return POWER_COLORS.get(str(mode), POWER_COLORS["balanced"])
 
 

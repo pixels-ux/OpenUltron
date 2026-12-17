@@ -90,15 +90,20 @@ _PIL_EDGE: dict[tuple[str, str], list[Image.Image]] = {}
 _RENDERED_MODES: set[str] = set()
 
 
-def _start_render(mode: str) -> None:
-    """Render one power mode off the AppKit thread, only when first needed."""
+def _render_key(mode: str, white: bool = False) -> str:
+    return "white" if white else mode
+
+
+def _start_render(mode: str, white: bool = False) -> None:
+    """Render one colour set off the AppKit thread, only when first needed."""
+    key = _render_key(mode, white)
     with _RENDER_LOCK:
-        if mode in _RENDERED_MODES:
+        if key in _RENDERED_MODES:
             return
-        _RENDERED_MODES.add(mode)
+        _RENDERED_MODES.add(key)
 
     def work() -> None:
-        colors = colors_for_mode(mode)
+        colors = colors_for_mode(mode, white=white)
         for state in _STATES:
             rgb = colors.get(state, colors["idle"])
             orb_state_frames = None
@@ -106,20 +111,20 @@ def _start_render(mode: str) -> None:
             try:
                 orb_state_frames = orb_frames(rgb, SIZE, active=state in ORB_ACTIVE)
             except Exception:
-                log.warning("Orb frames failed for %s/%s", mode, state, exc_info=True)
+                log.warning("Orb frames failed for %s/%s", key, state, exc_info=True)
             try:
                 edge_state_frames = edge_frames(
                     rgb, EDGE_SIZE, active=state in ORB_ACTIVE
                 )
             except Exception:
-                log.warning("Edge frames failed for %s/%s", mode, state, exc_info=True)
+                log.warning("Edge frames failed for %s/%s", key, state, exc_info=True)
             with _RENDER_LOCK:
                 if orb_state_frames is not None:
-                    _PIL_ORB[(mode, state)] = orb_state_frames
+                    _PIL_ORB[(key, state)] = orb_state_frames
                 if edge_state_frames is not None:
-                    _PIL_EDGE[(mode, state)] = edge_state_frames
+                    _PIL_EDGE[(key, state)] = edge_state_frames
 
-    threading.Thread(target=work, daemon=True, name=f"ultron-orb-render-{mode}").start()
+    threading.Thread(target=work, daemon=True, name=f"ultron-orb-render-{key}").start()
 
 
 def _cached(cache: dict[tuple[str, str], list[Image.Image]], key: tuple[str, str]):
@@ -409,8 +414,9 @@ class Orb:
         state = _state()
         name = state.get("state") or "starting"
         mode = normalize_mode(state.get("power_mode", DEFAULT_MODE))
+        white = bool(state.get("transparent_orb"))
         self.frames: dict[tuple[str, str], list[NSImage]] = {}
-        _start_render(mode)
+        _start_render(mode, white)
         w = h = SIZE
         screen = NSScreen.mainScreen().frame()
         x, y = state.get("pos") or (screen.size.width - w - 24, 90)
@@ -427,7 +433,7 @@ class Orb:
         self.panel.setHasShadow_(False)
         self.panel.setLevel_(NSFloatingWindowLevel)
         self.panel.setCollectionBehavior_(1 | 16)  # all spaces, stationary
-        self.panel.setAlphaValue_(0.45 if state.get("transparent_orb") else 1.0)
+        self.panel.setAlphaValue_(1.0)
         view = _OrbView.alloc().initWithFrame_(NSMakeRect(0, 0, w, h))
         view.setImageScaling_(NSImageScaleProportionallyUpOrDown)
         view._height = h
@@ -440,6 +446,7 @@ class Orb:
         view.addSubview_(fade)
         self.fade_view = fade
         self._mode = mode
+        self._white = white
         self._fade_started = 0.0
         self.state = name
         self._state: dict = state
@@ -465,14 +472,16 @@ class Orb:
             )
         )
 
-    def _frames(self, name: str, mode: str) -> list[NSImage] | None:
-        key = (mode, name if name in _STATES else "idle")
+    def _frames(
+        self, name: str, mode: str, white: bool = False
+    ) -> list[NSImage] | None:
+        key = (_render_key(mode, white), name if name in _STATES else "idle")
         frames = self.frames.get(key)
         if frames is not None:
             return frames
         pil = _cached(_PIL_ORB, key)
         if pil is None:
-            _start_render(mode)
+            _start_render(mode, white)
             return None
         frames = [_nsimage(frame) for frame in pil]
         self.frames[key] = frames
@@ -484,7 +493,8 @@ class Orb:
         if self.tick % 7 == 0:
             self._state = _state()
         state = self._state
-        self.panel.setAlphaValue_(0.45 if state.get("transparent_orb") else 1.0)
+        self.panel.setAlphaValue_(1.0)
+        white = bool(state.get("transparent_orb"))
         name = state.get("state") or "starting"
         mode = normalize_mode(state.get("power_mode", DEFAULT_MODE))
         frame_s = float(profile(mode)["orb_frame_s"])
@@ -496,14 +506,14 @@ class Orb:
                 self.visible = False
                 self.panel.orderOut_(None)
             self.hover.hide()
-            self.edge.show(name, mode)
+            self.edge.show(name, mode, white)
             return
         self.edge.hide()
-        frames = self._frames(name, mode)
+        frames = self._frames(name, mode, white)
         if not frames:
             return
-        if mode != self._mode:
-            old_frames = self._frames(name, self._mode)
+        if mode != self._mode or white != self._white:
+            old_frames = self._frames(name, self._mode, self._white)
             if old_frames:
                 old_i = self.tick if name in ORB_ACTIVE else self.tick // 2
                 self.fade_view.setImage_(old_frames[old_i % len(old_frames)])
@@ -511,6 +521,7 @@ class Orb:
                 self.fade_view.setHidden_(False)
                 self._fade_started = time.monotonic()
             self._mode = mode
+            self._white = white
         if self._fade_started:
             alpha = 1.0 - (time.monotonic() - self._fade_started) / ORB_FADE_S
             if alpha <= 0.0:
@@ -592,22 +603,24 @@ class EdgeTab:
         self.open = 0.0
         self.visible = False
 
-    def _frames(self, name: str, mode: str) -> list[NSImage] | None:
-        key = (mode, name if name in _STATES else "idle")
+    def _frames(
+        self, name: str, mode: str, white: bool = False
+    ) -> list[NSImage] | None:
+        key = (_render_key(mode, white), name if name in _STATES else "idle")
         frames = self.frames.get(key)
         if frames is not None:
             return frames
         pil = _cached(_PIL_EDGE, key)
         if pil is None:
-            _start_render(mode)
+            _start_render(mode, white)
             return None
         frames = [_nsimage(frame) for frame in pil]
         self.frames[key] = frames
         return frames
 
-    def show(self, name: str, mode: str) -> None:
+    def show(self, name: str, mode: str, white: bool = False) -> None:
         self.tick += 1
-        frames = self._frames(name, mode)
+        frames = self._frames(name, mode, white)
         if not frames:
             return
         active = name in ORB_ACTIVE
