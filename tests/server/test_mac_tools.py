@@ -569,6 +569,129 @@ def test_tray_state_file_has_the_windows_menu_items(tmp_path, monkeypatch):
     assert data["start_label"] == "Start at login"
     assert data["power_mode"] == "balanced"
     assert data["power_choice"] == "balanced"
+    assert data["transparent_orb"] is False
+    assert data["meeting_mode"] is False
+
+
+def test_transparent_orb_and_meeting_mode_toggles(monkeypatch):
+    from types import SimpleNamespace
+
+    from ultron import ultron_desktop as desktop
+
+    app = desktop.UltronApp.__new__(desktop.UltronApp)
+    app.s = {
+        "listening": True,
+        "private_voice": False,
+        "transparent_orb": False,
+        "meeting_mode": False,
+    }
+    saved, stopped, states = [], [], []
+    app.mouth = SimpleNamespace(stop=lambda: stopped.append(True))
+    monkeypatch.setattr(desktop, "save_settings", lambda s: saved.append(dict(s)))
+    app._tray_state = lambda: states.append(
+        (app.s["transparent_orb"], app.s["meeting_mode"])
+    )
+
+    app.toggle("transparent_orb")
+    assert app.s["transparent_orb"] is True
+    assert stopped == []
+    app.toggle("meeting_mode")
+    assert app.s["meeting_mode"] is True
+    assert stopped == [True]
+    app.toggle("meeting_mode")
+    assert app.s["meeting_mode"] is False
+    assert states == [(True, False), (True, True), (True, False)]
+    assert len(saved) == 3
+
+
+def test_meeting_mode_stops_desktop_speech_and_server_listen(tmp_path, monkeypatch):
+    from ultron import power_mode
+    from ultron import ultron_desktop as desktop
+
+    mouth = desktop.Mouth.__new__(desktop.Mouth)
+    mouth.s = {"meeting_mode": True}
+    mouth.gen = 0
+    mouth.q = desktop.queue.Queue()
+    mouth.say("should stay silent")
+    assert mouth.q.empty()
+
+    monkeypatch.setattr(power_mode, "SETTINGS", tmp_path / "desktop.json")
+    (tmp_path / "desktop.json").write_text(json.dumps({"meeting_mode": True}))
+    assert power_mode.meeting_mode() is True
+    saved = dict(assistant_tools._HUD_LISTENING)
+    assistant_tools._HUD_LISTENING.update(seen=0.0, listen=0.0)
+    try:
+        assert assistant_tools.request_hud_listen() is False
+        assert assistant_tools._HUD_LISTENING["listen"] == 0.0
+    finally:
+        assistant_tools._HUD_LISTENING.update(saved)
+
+
+def test_text_box_path_updates_reply_on_main_thread(monkeypatch):
+    import threading
+    from types import SimpleNamespace
+
+    from ultron import ultron_desktop as desktop
+
+    real_ask = desktop._ask_text_api
+    widget = desktop.Widget.__new__(desktop.Widget)
+    calls = []
+
+    class Entry:
+        def __init__(self):
+            self.value = "Hello"
+            self.deleted = False
+
+        def get(self):
+            return self.value
+
+        def delete(self, *_args):
+            self.deleted = True
+
+    class Reply:
+        def __init__(self):
+            self.text = ""
+
+        def configure(self, **kwargs):
+            self.text = kwargs["text"]
+
+    class Root:
+        def after(self, ms, callback):
+            calls.append((threading.get_ident(), ms, callback))
+            return "job"
+
+    widget.text_entry = Entry()
+    widget.text_reply = Reply()
+    widget.root = Root()
+    widget.text_queue = desktop.queue.Queue()
+    widget.text_request_id = 0
+    widget.text_answered = 0
+    widget.text_poll_job = None
+    monkeypatch.setattr(desktop, "_ask_text_api", lambda text: f"re: {text}")
+
+    widget._submit_text()
+    assert widget.text_entry.deleted is True
+    assert widget.text_reply.text == "Thinking…"
+    assert widget.text_request_id == 1
+    assert calls and calls[0][0] == threading.get_ident()
+    for _ in range(50):
+        if not widget.text_queue.empty():
+            break
+        import time
+
+        time.sleep(0.02)
+    assert widget.text_queue.get_nowait() == (1, "re: Hello")
+    widget.text_queue.put((1, "re: Hello"))
+    widget._poll_text_reply()
+    assert widget.text_reply.text == "re: Hello"
+    assert widget.text_poll_job is None
+
+    reply = SimpleNamespace(
+        raise_for_status=lambda: None,
+        json=lambda: {"text": "Hi from server"},
+    )
+    monkeypatch.setattr(desktop.httpx, "post", lambda *a, **k: reply)
+    assert real_ask("Hi") == "Hi from server"
 
 
 def test_auto_power_mode_follows_power_source(tmp_path, monkeypatch):
