@@ -1360,7 +1360,7 @@ def ultron_events(
     _check(request)
     import time as _time
 
-    from ultron.power_mode import meeting_mode
+    from ultron.power_mode import meeting_mode, on_battery
     from ultron.server import assistant_tools
 
     now = _time.time()
@@ -1386,6 +1386,7 @@ def ultron_events(
         "hud_listening": hud_listening,
         "listen": listen,
         "meeting_mode": meeting,
+        "on_battery": on_battery(),
     }
 
 

@@ -291,6 +291,9 @@ export function UltronPage() {
   const [vibe, setVibe] = useState(false);
   const vibeRef = useRef(false);
   vibeRef.current = vibe;
+  const [onBattery, setOnBattery] = useState(false);
+  const onBatteryRef = useRef(false);
+  onBatteryRef.current = onBattery;
 
   const update = (patch: Partial<Settings>) =>
     setSettings((s) => {
@@ -835,6 +838,11 @@ export function UltronPage() {
             meetingRef.current = d.meeting_mode;
             setMeetingMode(d.meeting_mode);
           }
+          if (typeof d?.on_battery === 'boolean') {
+            onBatteryRef.current = d.on_battery;
+            setOnBattery(d.on_battery);
+            if (d.on_battery) setVibe(false);
+          }
           if (d?.listen && !meetingRef.current) void startMic();
           for (const ev of d?.events ?? []) {
             if (meetingRef.current) say({ role: 'ultron', text: cleanForSpeech(ev.text, settingsRef.current.creator) });
@@ -904,6 +912,10 @@ export function UltronPage() {
     if (!t) return;
     if (/^(vibe|dance)$/i.test(t)) {
       setDraft('');
+      if (onBatteryRef.current) {
+        say({ role: 'system', text: 'Vibe mode works only on adapter power.' });
+        return;
+      }
       setVibe((v) => !v);
       return;
     }
@@ -1011,7 +1023,7 @@ export function UltronPage() {
       const target = p === 'speaking' ? speakingLevel : p === 'listening' ? micLevel * 6 : 0;
       levelRef.current += (Math.min(target, 1) - levelRef.current) * 0.25;
       const lvl = levelRef.current;
-      const vibeOn = vibeRef.current;
+      const vibeOn = vibeRef.current && !onBatteryRef.current;
       const beat = vibeOn ? Math.pow(Math.max(0, Math.sin((t / 1000) * (110 / 60) * Math.PI * 2)), 3) : 0;
 
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
