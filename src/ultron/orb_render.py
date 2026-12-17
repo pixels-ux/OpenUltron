@@ -45,16 +45,16 @@ POWER_COLORS = {
     },
 }
 
-# "Transparent orb" mode is a full-opacity white orb, not a faded colour.
+# "White orb" mode: soft white at the same visual brightness as the colour orbs.
 WHITE_COLORS = {
-    "idle": (240, 240, 240),
-    "follow": (255, 255, 255),
-    "hearing": (255, 255, 255),
-    "thinking": (245, 245, 245),
-    "speaking": (255, 255, 255),
-    "paused": (165, 165, 165),
-    "error": (255, 220, 220),
-    "starting": (210, 210, 210),
+    "idle": (165, 165, 165),
+    "follow": (180, 180, 180),
+    "hearing": (185, 185, 185),
+    "thinking": (170, 170, 170),
+    "speaking": (180, 180, 180),
+    "paused": (120, 120, 120),
+    "error": (190, 170, 170),
+    "starting": (150, 150, 150),
 }
 
 EDGE_SIZE = 46

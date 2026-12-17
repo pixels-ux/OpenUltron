@@ -760,8 +760,9 @@ def test_power_modes_change_background_work_and_colours(tmp_path, monkeypatch):
     }
     assert len(colors) == 3
     white = orb_render.colors_for_mode("balanced", white=True)
-    assert white["idle"] == (240, 240, 240)
-    assert white["speaking"] == (255, 255, 255)
+    assert white["idle"] == (165, 165, 165)
+    assert white["speaking"] == (180, 180, 180)
+    assert max(white["idle"]) < 200
     assert white["idle"] != orb_render.colors_for_mode("balanced")["idle"]
 
 
