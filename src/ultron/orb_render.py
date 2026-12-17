@@ -19,8 +19,38 @@ ORB_COLORS = {
 
 ORB_ACTIVE = ("hearing", "thinking", "speaking", "follow")
 
+# Each power mode has its own orb colour: performance = red/orange,
+# balanced = blue/cyan, battery saver = green.
+POWER_COLORS = {
+    "performance": dict(ORB_COLORS),
+    "balanced": {
+        "idle": (40, 150, 255),
+        "follow": (70, 185, 255),
+        "hearing": (60, 215, 255),
+        "thinking": (120, 175, 255),
+        "speaking": (30, 125, 255),
+        "paused": (110, 110, 110),
+        "error": (180, 0, 200),
+        "starting": (110, 110, 110),
+    },
+    "saver": {
+        "idle": (40, 210, 120),
+        "follow": (80, 230, 140),
+        "hearing": (40, 245, 160),
+        "thinking": (130, 225, 110),
+        "speaking": (30, 200, 90),
+        "paused": (110, 110, 110),
+        "error": (180, 0, 200),
+        "starting": (110, 110, 110),
+    },
+}
+
 EDGE_SIZE = 46
 EDGE_SLIVER = 12
+
+
+def colors_for_mode(mode: str) -> dict[str, tuple[int, int, int]]:
+    return POWER_COLORS.get(str(mode), POWER_COLORS["balanced"])
 
 
 def orb_frames(rgb, size: int = 96, n: int = 48, active: bool = False):

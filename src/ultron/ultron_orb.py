@@ -50,11 +50,18 @@ from ultron.orb_render import (
     EDGE_SIZE,
     EDGE_SLIVER,
     ORB_ACTIVE,
-    ORB_COLORS,
+    colors_for_mode,
     edge_frames,
     orb_frames,
 )
-from ultron.power_mode import DEFAULT_MODE, LABELS, MODES, normalize_mode, profile
+from ultron.power_mode import (
+    CHOICES,
+    DEFAULT_MODE,
+    LABELS,
+    normalize_choice,
+    normalize_mode,
+    profile,
+)
 from ultron.quick_actions import QUICK_ACTIONS
 
 CMD = get_config_dir() / "tray_cmd.json"
@@ -76,44 +83,44 @@ _STATES = (
 )
 _RENDER_LOCK = threading.Lock()
 _MENU_TARGETS: list[object] = []
-_PIL_ORB: dict[str, list[Image.Image]] = {}
-_PIL_EDGE: dict[str, list[Image.Image]] = {}
-_RENDER_STARTED = False
+_PIL_ORB: dict[tuple[str, str], list[Image.Image]] = {}
+_PIL_EDGE: dict[tuple[str, str], list[Image.Image]] = {}
+_RENDERED_MODES: set[str] = set()
 
 
-def _start_render() -> None:
-    """Render all looks off the AppKit thread so state changes never freeze the orb."""
-    global _RENDER_STARTED
-    if _RENDER_STARTED:
-        return
-    _RENDER_STARTED = True
+def _start_render(mode: str) -> None:
+    """Render one power mode off the AppKit thread, only when first needed."""
+    with _RENDER_LOCK:
+        if mode in _RENDERED_MODES:
+            return
+        _RENDERED_MODES.add(mode)
 
     def work() -> None:
+        colors = colors_for_mode(mode)
         for state in _STATES:
-            rgb = ORB_COLORS.get(state, ORB_COLORS["idle"])
+            rgb = colors.get(state, colors["idle"])
             orb_state_frames = None
             edge_state_frames = None
             try:
                 orb_state_frames = orb_frames(rgb, SIZE, active=state in ORB_ACTIVE)
             except Exception:
-                log.warning("Orb frames failed for %s", state, exc_info=True)
+                log.warning("Orb frames failed for %s/%s", mode, state, exc_info=True)
             try:
                 edge_state_frames = edge_frames(
                     rgb, EDGE_SIZE, active=state in ORB_ACTIVE
                 )
             except Exception:
-                log.warning("Edge frames failed for %s", state, exc_info=True)
+                log.warning("Edge frames failed for %s/%s", mode, state, exc_info=True)
             with _RENDER_LOCK:
                 if orb_state_frames is not None:
-                    _PIL_ORB[state] = orb_state_frames
+                    _PIL_ORB[(mode, state)] = orb_state_frames
                 if edge_state_frames is not None:
-                    _PIL_EDGE[state] = edge_state_frames
+                    _PIL_EDGE[(mode, state)] = edge_state_frames
 
-    threading.Thread(target=work, daemon=True, name="ultron-orb-render").start()
+    threading.Thread(target=work, daemon=True, name=f"ultron-orb-render-{mode}").start()
 
 
-def _cached(cache: dict[str, list[Image.Image]], state: str):
-    key = state if state in _STATES else "idle"
+def _cached(cache: dict[tuple[str, str], list[Image.Image]], key: tuple[str, str]):
     with _RENDER_LOCK:
         return cache.get(key)
 
@@ -225,21 +232,21 @@ def _menu() -> NSMenu:
         )
         item.setTarget_(target)
         menu.addItem_(item)
-    current = normalize_mode(_state().get("power_mode"))
-    mode_by_label = {LABELS[mode]: mode for mode in MODES}
+    current = normalize_choice(_state().get("power_choice"))
+    choice_by_label = {LABELS[choice]: choice for choice in CHOICES}
     power_target = _MenuTarget.alloc().initWithHandler_(
-        lambda label: _send("power_mode", mode=mode_by_label[label])
+        lambda label: _send("power_mode", mode=choice_by_label[label])
     )
     power_item = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(
         "Power mode", "", ""
     )
     submenu = NSMenu.alloc().init()
-    for mode in MODES:
+    for choice in CHOICES:
         entry = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(
-            LABELS[mode], "fire:", ""
+            LABELS[choice], "fire:", ""
         )
         entry.setTarget_(power_target)
-        entry.setState_(1 if current == mode else 0)
+        entry.setState_(1 if current == choice else 0)
         submenu.addItem_(entry)
     power_item.setSubmenu_(submenu)
     menu.addItem_(power_item)
@@ -375,8 +382,9 @@ class Orb:
     def __init__(self) -> None:
         state = _state()
         name = state.get("state") or "starting"
-        self.frames: dict[str, list[NSImage]] = {}
-        _start_render()
+        mode = normalize_mode(state.get("power_mode", DEFAULT_MODE))
+        self.frames: dict[tuple[str, str], list[NSImage]] = {}
+        _start_render(mode)
         w = h = SIZE
         screen = NSScreen.mainScreen().frame()
         x, y = state.get("pos") or (screen.size.width - w - 24, 90)
@@ -410,9 +418,7 @@ class Orb:
         self._hover_blocked = False
         self._timer = None
         self._frame_s = 0.0
-        self._schedule(
-            float(profile(state.get("power_mode", DEFAULT_MODE))["orb_frame_s"])
-        )
+        self._schedule(float(profile(mode)["orb_frame_s"]))
 
     def _schedule(self, seconds: float) -> None:
         if self._timer is not None:
@@ -424,14 +430,15 @@ class Orb:
             )
         )
 
-    def _frames(self, name: str) -> list[NSImage] | None:
-        key = name if name in _STATES else "idle"
+    def _frames(self, name: str, mode: str) -> list[NSImage] | None:
+        key = (mode, name if name in _STATES else "idle")
         frames = self.frames.get(key)
         if frames is not None:
             return frames
         pil = _cached(_PIL_ORB, key)
         if pil is None:
-            return self.frames.get("idle")
+            _start_render(mode)
+            return None
         frames = [_nsimage(frame) for frame in pil]
         self.frames[key] = frames
         return frames
@@ -443,7 +450,8 @@ class Orb:
             self._state = _state()
         state = self._state
         name = state.get("state") or "starting"
-        frame_s = float(profile(state.get("power_mode", DEFAULT_MODE))["orb_frame_s"])
+        mode = normalize_mode(state.get("power_mode", DEFAULT_MODE))
+        frame_s = float(profile(mode)["orb_frame_s"])
         if abs(frame_s - self._frame_s) > 1e-6:
             self._schedule(frame_s)
         visible = state.get("widget", True)
@@ -452,10 +460,10 @@ class Orb:
                 self.visible = False
                 self.panel.orderOut_(None)
             self.hover.hide()
-            self.edge.show(name)
+            self.edge.show(name, mode)
             return
         self.edge.hide()
-        frames = self._frames(name)
+        frames = self._frames(name, mode)
         if not frames:
             return
         if not self.visible:
@@ -526,26 +534,27 @@ class EdgeTab:
         )
         self.view.setImageScaling_(NSImageScaleProportionallyUpOrDown)
         self.panel.setContentView_(self.view)
-        self.frames: dict[str, list[NSImage]] = {}
+        self.frames: dict[tuple[str, str], list[NSImage]] = {}
         self.tick = 0
         self.open = 0.0
         self.visible = False
 
-    def _frames(self, name: str) -> list[NSImage] | None:
-        key = name if name in _STATES else "idle"
+    def _frames(self, name: str, mode: str) -> list[NSImage] | None:
+        key = (mode, name if name in _STATES else "idle")
         frames = self.frames.get(key)
         if frames is not None:
             return frames
         pil = _cached(_PIL_EDGE, key)
         if pil is None:
-            return self.frames.get("idle")
+            _start_render(mode)
+            return None
         frames = [_nsimage(frame) for frame in pil]
         self.frames[key] = frames
         return frames
 
-    def show(self, name: str) -> None:
+    def show(self, name: str, mode: str) -> None:
         self.tick += 1
-        frames = self._frames(name)
+        frames = self._frames(name, mode)
         if not frames:
             return
         active = name in ORB_ACTIVE

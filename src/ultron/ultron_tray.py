@@ -22,7 +22,13 @@ from PIL import Image, ImageDraw
 from pystray import MenuItem as Item
 
 from ultron.core.paths import get_config_dir
-from ultron.power_mode import DEFAULT_MODE, LABELS, MODES, normalize_mode, profile
+from ultron.power_mode import (
+    CHOICES,
+    DEFAULT_MODE,
+    LABELS,
+    normalize_choice,
+    profile,
+)
 
 HOME = get_config_dir()
 STATE = HOME / "tray_state.json"
@@ -133,14 +139,14 @@ def _menu():
             pystray.Menu(
                 *[
                     Item(
-                        LABELS[mode],
-                        lambda *_, m=mode: _send("power_mode", mode=m),
-                        checked=lambda _i, m=mode: (
-                            normalize_mode(_state().get("power_mode")) == m
+                        LABELS[choice],
+                        lambda *_, c=choice: _send("power_mode", mode=c),
+                        checked=lambda _i, c=choice: (
+                            normalize_choice(_state().get("power_choice")) == c
                         ),
                         radio=True,
                     )
-                    for mode in MODES
+                    for choice in CHOICES
                 ]
             ),
         ),

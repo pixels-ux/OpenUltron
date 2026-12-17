@@ -551,7 +551,14 @@ def test_tray_state_file_has_the_windows_menu_items(tmp_path, monkeypatch):
     monkeypatch.setattr(desktop, "list_mics", lambda: ["Mic A"])
     monkeypatch.setattr(desktop, "autostart_on", lambda: False)
     app = desktop.UltronApp.__new__(desktop.UltronApp)
-    app.s = {"widget": False, "listening": True, "private_voice": True, "mic": "Mic A"}
+    app.s = {
+        "widget": False,
+        "listening": True,
+        "private_voice": True,
+        "mic": "Mic A",
+        "power_mode": "balanced",
+    }
+    app.effective_mode = "balanced"
     app.state = "thinking"
     app._tray_state()
     data = json.loads(target.read_text())
@@ -561,13 +568,27 @@ def test_tray_state_file_has_the_windows_menu_items(tmp_path, monkeypatch):
     assert data["widget"] is False
     assert data["start_label"] == "Start at login"
     assert data["power_mode"] == "balanced"
+    assert data["power_choice"] == "balanced"
 
 
-def test_power_modes_change_background_work(tmp_path, monkeypatch):
+def test_auto_power_mode_follows_power_source(tmp_path, monkeypatch):
     from ultron import power_mode
 
     monkeypatch.setattr(power_mode, "SETTINGS", tmp_path / "desktop.json")
-    assert power_mode.profile() == power_mode.PROFILES["balanced"]
+    assert power_mode.normalize_choice(None) == "auto"
+    monkeypatch.setattr(power_mode, "on_ac_power", lambda: True)
+    assert power_mode.mode_for_choice("auto") == "performance"
+    monkeypatch.setattr(power_mode, "on_ac_power", lambda: False)
+    assert power_mode.mode_for_choice("auto") == "balanced"
+    monkeypatch.setattr(power_mode, "on_ac_power", lambda: True)
+    assert power_mode.mode_for_choice("saver") == "saver"
+    assert power_mode.mode_for_choice("balanced") == "balanced"
+
+
+def test_power_modes_change_background_work_and_colours(tmp_path, monkeypatch):
+    from ultron import orb_render, power_mode
+
+    monkeypatch.setattr(power_mode, "SETTINGS", tmp_path / "desktop.json")
     (tmp_path / "desktop.json").write_text(json.dumps({"power_mode": "saver"}))
     assert power_mode.current_mode() == "saver"
     saver = power_mode.profile()
@@ -576,6 +597,10 @@ def test_power_modes_change_background_work(tmp_path, monkeypatch):
     assert saver["events_sleep_s"] > performance["events_sleep_s"]
     assert saver["orb_frame_s"] > performance["orb_frame_s"]
     assert saver["warm_vision"] is False
+    colors = {
+        orb_render.colors_for_mode(mode)["idle"] for mode in orb_render.POWER_COLORS
+    }
+    assert len(colors) == 3
 
 
 def test_set_power_mode_saves_and_updates_tray(monkeypatch):
@@ -583,14 +608,25 @@ def test_set_power_mode_saves_and_updates_tray(monkeypatch):
 
     app = desktop.UltronApp.__new__(desktop.UltronApp)
     app.s = {"power_mode": "balanced"}
+    app.effective_mode = "balanced"
     saved, updates = [], []
     monkeypatch.setattr(desktop, "save_settings", lambda s: saved.append(dict(s)))
-    app._tray_state = lambda: updates.append(app.s["power_mode"])
+    monkeypatch.setattr(
+        desktop,
+        "mode_for_choice",
+        lambda choice, plugged=None: {"auto": "performance"}.get(choice, choice),
+    )
+    app._tray_state = lambda: updates.append((app.s["power_mode"], app.effective_mode))
     app.set_power_mode("saver")
     assert app.s["power_mode"] == "saver"
-    assert saved and updates == ["saver"]
+    assert app.effective_mode == "saver"
+    assert saved and updates == [("saver", "saver")]
+    app.set_power_mode("auto")
+    assert app.s["power_mode"] == "auto"
+    assert app.effective_mode == "performance"
+    assert updates[-1] == ("auto", "performance")
     app.set_power_mode("unknown")
-    assert app.s["power_mode"] == "balanced"
+    assert app.s["power_mode"] == "auto"
 
 
 def test_vision_keep_follows_power_mode(tmp_path, monkeypatch):

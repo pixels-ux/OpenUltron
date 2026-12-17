@@ -42,14 +42,16 @@ from ultron.orb_render import (
     EDGE_SLIVER,
     ORB_ACTIVE,
     ORB_COLORS,
+    colors_for_mode,
     edge_frames,
     orb_frames,
 )
 from ultron.power_mode import (
-    DEFAULT_MODE,
+    CHOICES,
+    DEFAULT_CHOICE,
     LABELS,
-    MODES,
-    normalize_mode,
+    mode_for_choice,
+    normalize_choice,
     profile,
 )
 from ultron.quick_actions import QUICK_ACTIONS
@@ -81,7 +83,7 @@ _DEFAULTS = {
     "wake_threshold": 0.5,
     "follow_up_s": 8,
     "pause_s": 1.1,
-    "power_mode": DEFAULT_MODE,
+    "power_mode": DEFAULT_CHOICE,
 }
 _HALLUCINATION = re.compile(
     r"^\W*(thank you|thanks for watching|you|bye|\.+|okay)\W*$", re.I
@@ -949,12 +951,10 @@ class Widget:
                 min(max(vy, y), vy + vh - self.SIZE),
             )
         self.win.geometry(f"{self.SIZE}x{self.SIZE}+{x}+{y}")
-        self.frames: dict[str, list] = {}
+        self.frames: dict[tuple[str, str], list] = {}
         self.tick, self.press, self.shown = 0, None, None
-        # Rendering all looks takes a few seconds, so do it off the UI thread.
-        self.pil: dict[str, list] = {}
-        self.pil_edge: dict[str, list] = {}
-        states = (
+        # Rendering one power mode takes a few seconds, so do it off the UI thread.
+        self.render_states = (
             "idle",
             "starting",
             "paused",
@@ -964,33 +964,21 @@ class Widget:
             "follow",
             "error",
         )
-
-        def render():
-            try:
-                for st in states:
-                    self.pil[st] = orb_frames(
-                        UltronApp.COLORS[st], self.SIZE, active=st in self.ACTIVE
-                    )
-                    self.pil_edge[st] = edge_frames(
-                        UltronApp.COLORS[st],
-                        EDGE_SIZE,
-                        active=st in self.ACTIVE,
-                    )
-            except Exception:
-                log.exception("Orb rendering failed")
-
-        threading.Thread(target=render, daemon=True, name="ultron-orb").start()
+        self.pil: dict[tuple[str, str], list] = {}
+        self.pil_edge: dict[tuple[str, str], list] = {}
+        self._render_lock = threading.Lock()
+        self._rendered_modes: set[str] = set()
         self.menu = tk.Menu(self.win, tearoff=0)
         self.menu.add_command(label="Open Ultron", command=open_hud)
         self.menu.add_command(label="Hide this widget", command=app.toggle_widget)
-        self.power_var = tk.StringVar(value=normalize_mode(app.s.get("power_mode")))
+        self.power_var = tk.StringVar(value=normalize_choice(app.s.get("power_mode")))
         self.power_menu = tk.Menu(self.menu, tearoff=0)
-        for mode in MODES:
+        for choice in CHOICES:
             self.power_menu.add_radiobutton(
-                label=LABELS[mode],
+                label=LABELS[choice],
                 variable=self.power_var,
-                value=mode,
-                command=lambda m=mode: app.set_power_mode(m),
+                value=choice,
+                command=lambda c=choice: app.set_power_mode(c),
             )
         self.menu.add_cascade(label="Power mode", menu=self.power_menu)
         if _MAC:
@@ -1019,6 +1007,27 @@ class Widget:
         self._init_edge()
         self._init_hover()
         self._frame()
+
+    def _render_mode(self, mode: str) -> None:
+        with self._render_lock:
+            if mode in self._rendered_modes:
+                return
+            self._rendered_modes.add(mode)
+
+        def render():
+            try:
+                colors = colors_for_mode(mode)
+                for st in self.render_states:
+                    rgb = colors.get(st, colors["idle"])
+                    orb = orb_frames(rgb, self.SIZE, active=st in self.ACTIVE)
+                    edge = edge_frames(rgb, EDGE_SIZE, active=st in self.ACTIVE)
+                    with self._render_lock:
+                        self.pil[(mode, st)] = orb
+                        self.pil_edge[(mode, st)] = edge
+            except Exception:
+                log.exception("Orb rendering failed for %s", mode)
+
+        threading.Thread(target=render, daemon=True, name=f"ultron-orb-{mode}").start()
 
     def _init_hover(self):
         """Show quick actions while the pointer rests on the orb."""
@@ -1218,9 +1227,11 @@ class Widget:
             self.root.destroy()
             return
         state = self.app.state or "starting"
-        mode = normalize_mode(self.app.s.get("power_mode"))
-        if self.power_var.get() != mode:
-            self.power_var.set(mode)
+        choice = normalize_choice(self.app.s.get("power_mode"))
+        if self.power_var.get() != choice:
+            self.power_var.set(choice)
+        mode = getattr(self.app, "effective_mode", None) or mode_for_choice(choice)
+        self._render_mode(mode)
         visible = self.app.s.get("widget", True)
         if visible != self.shown:
             (self.win.deiconify if visible else self.win.withdraw)()
@@ -1241,9 +1252,12 @@ class Widget:
                 state,
                 "idle",
             ):  # the idle look stands in until this state's frames are drawn
-                if st not in self.frames and st in self.pil:
-                    self.frames[st] = [ImageTk.PhotoImage(f) for f in self.pil[st]]
-            frames = self.frames.get(state) or self.frames.get("idle")
+                if (mode, st) not in self.frames:
+                    with self._render_lock:
+                        pil = self.pil.get((mode, st))
+                    if pil is not None:
+                        self.frames[(mode, st)] = [ImageTk.PhotoImage(f) for f in pil]
+            frames = self.frames.get((mode, state)) or self.frames.get((mode, "idle"))
             if frames:
                 self.tick += 1
                 i = (
@@ -1254,11 +1268,16 @@ class Widget:
             # The orb is hidden: dock a small glowing handle at the right edge.
             # It slides out when the pointer comes close, and a click opens the HUD.
             for st in (state, "idle"):
-                if st not in self.edge_frames and st in self.pil_edge:
-                    self.edge_frames[st] = [
-                        ImageTk.PhotoImage(f) for f in self.pil_edge[st]
-                    ]
-            eframes = self.edge_frames.get(state) or self.edge_frames.get("idle")
+                if (mode, st) not in self.edge_frames:
+                    with self._render_lock:
+                        pil = self.pil_edge.get((mode, st))
+                    if pil is not None:
+                        self.edge_frames[(mode, st)] = [
+                            ImageTk.PhotoImage(f) for f in pil
+                        ]
+            eframes = self.edge_frames.get((mode, state)) or self.edge_frames.get(
+                (mode, "idle")
+            )
             if eframes:
                 self.edge_tick += 1
                 ei = self.edge_tick if state in self.ACTIVE else self.edge_tick // 2
@@ -1313,7 +1332,8 @@ class UltronApp:
         self.icon = None
         self.tray = None
         self.done = False
-        self.s["power_mode"] = normalize_mode(self.s.get("power_mode"))
+        self.s["power_mode"] = normalize_choice(self.s.get("power_mode"))
+        self.effective_mode = mode_for_choice(self.s["power_mode"])
 
     def _image(self, rgb):
         from PIL import Image, ImageDraw
@@ -1358,7 +1378,8 @@ class UltronApp:
                         if _MAC
                         else "Start with Windows",
                         "pos": self.s.get("widget_pos"),
-                        "power_mode": normalize_mode(self.s.get("power_mode")),
+                        "power_mode": self.effective_mode,
+                        "power_choice": normalize_choice(self.s.get("power_mode")),
                     }
                 )
             )
@@ -1436,19 +1457,36 @@ class UltronApp:
                                 self.icon.notify(ev["text"][:250], "Ultron")
             except Exception:
                 pass
-            time.sleep(
-                float(profile(self.s.get("power_mode", DEFAULT_MODE))["events_sleep_s"])
-            )
+            time.sleep(float(profile(self.effective_mode)["events_sleep_s"]))
 
-    def set_power_mode(self, mode: str) -> None:
+    def _power_watch(self) -> None:
+        """In Automatic mode, follow adapter and battery changes."""
+        while not self.done:
+            choice = normalize_choice(self.s.get("power_mode"))
+            if choice == "auto":
+                effective = mode_for_choice(choice)
+                if effective != self.effective_mode:
+                    self.effective_mode = effective
+                    self._tray_state()
+                    log.info("Power source changed: %s", effective)
+                time.sleep(float(profile(effective)["power_check_s"]))
+            else:
+                time.sleep(10.0)
+
+    def set_power_mode(self, choice: str) -> None:
         """Save a power mode and tell the tray/orb about it."""
-        mode = normalize_mode(mode)
-        if self.s.get("power_mode") == mode:
+        choice = normalize_choice(choice)
+        effective = mode_for_choice(choice)
+        if (
+            self.s.get("power_mode") == choice
+            and getattr(self, "effective_mode", None) == effective
+        ):
             return
-        self.s["power_mode"] = mode
+        self.s["power_mode"] = choice
+        self.effective_mode = effective
         save_settings(self.s)
         self._tray_state()
-        log.info("Power mode: %s", LABELS[mode])
+        log.info("Power mode: %s (%s)", LABELS[choice], effective)
 
     def _toggle(self, key: str):
         def fn(_icon, _item):
@@ -1551,14 +1589,14 @@ class UltronApp:
                 pystray.Menu(
                     *[
                         Item(
-                            LABELS[mode],
-                            lambda *_, m=mode: self.set_power_mode(m),
-                            checked=lambda _i, m=mode: (
-                                normalize_mode(self.s.get("power_mode")) == m
+                            LABELS[choice],
+                            lambda *_, c=choice: self.set_power_mode(c),
+                            checked=lambda _i, c=choice: (
+                                normalize_choice(self.s.get("power_mode")) == c
                             ),
                             radio=True,
                         )
-                        for mode in MODES
+                        for choice in CHOICES
                     ]
                 ),
             ),
@@ -1592,6 +1630,9 @@ class UltronApp:
         self.set_state("starting")
         ensure_services()
         threading.Thread(target=self._events, daemon=True, name="ultron-events").start()
+        threading.Thread(
+            target=self._power_watch, daemon=True, name="ultron-power"
+        ).start()
         threading.Thread(target=self.ears.run, daemon=True, name="ultron-ears").start()
         self.mouth.say("Ultron online.")
 

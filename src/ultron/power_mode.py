@@ -3,19 +3,27 @@
 Modes only change passive background work and cache lifetime. Explicit
 requests still work in every mode: saying "Ultron" wakes the microphone,
 screen reading reads the screen, and quick actions run.
+
+``auto`` uses Performance while the computer is on adapter power and
+Balanced while it runs on battery. The three manual choices always win.
 """
 
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from typing import Any
 
 from ultron.core.paths import get_config_dir
 
 SETTINGS = get_config_dir() / "desktop.json"
 MODES = ("balanced", "performance", "saver")
+CHOICES = ("auto", *MODES)
+DEFAULT_CHOICE = "auto"
 DEFAULT_MODE = "balanced"
 LABELS = {
+    "auto": "Automatic (adapter / battery)",
     "balanced": "Balanced",
     "performance": "Performance",
     "saver": "Battery saver",
@@ -26,6 +34,7 @@ PROFILES: dict[str, dict[str, Any]] = {
         "orb_frame_s": 0.07,
         "app_tracker_s": 5,
         "tray_follow_s": 1.0,
+        "power_check_s": 10.0,
         "vision_keep_alive": "-1",
         "warm_vision": True,
     },
@@ -34,6 +43,7 @@ PROFILES: dict[str, dict[str, Any]] = {
         "orb_frame_s": 0.12,
         "app_tracker_s": 15,
         "tray_follow_s": 2.0,
+        "power_check_s": 15.0,
         "vision_keep_alive": "10m",
         "warm_vision": True,
     },
@@ -42,24 +52,92 @@ PROFILES: dict[str, dict[str, Any]] = {
         "orb_frame_s": 0.25,
         "app_tracker_s": 60,
         "tray_follow_s": 5.0,
+        "power_check_s": 30.0,
         "vision_keep_alive": "2m",
         "warm_vision": False,
     },
 }
 
 
+def normalize_choice(value: Any) -> str:
+    choice = str(value or "").strip().lower()
+    return choice if choice in CHOICES else DEFAULT_CHOICE
+
+
+def on_ac_power() -> bool | None:
+    """True on adapter power, False on battery, None when unknown."""
+    try:
+        import psutil
+
+        battery = psutil.sensors_battery()
+    except Exception:
+        battery = None
+    if battery is not None and battery.power_plugged is not None:
+        return bool(battery.power_plugged)
+    if sys.platform == "darwin":
+        try:
+            r = subprocess.run(
+                ["pmset", "-g", "batt"],
+                capture_output=True,
+                text=True,
+                timeout=3,
+            )
+            if "AC Power" in (r.stdout or ""):
+                return True
+            if "Battery Power" in (r.stdout or ""):
+                return False
+        except (OSError, subprocess.SubprocessError):
+            pass
+    elif sys.platform == "win32":
+        try:
+            import ctypes
+
+            class _Power(ctypes.Structure):
+                _fields_ = [
+                    ("ACLineStatus", ctypes.c_ubyte),
+                    ("BatteryFlag", ctypes.c_ubyte),
+                    ("BatteryLifePercent", ctypes.c_ubyte),
+                    ("SystemStatusFlag", ctypes.c_ubyte),
+                    ("BatteryLifeTime", ctypes.c_ulong),
+                    ("BatteryFullLifeTime", ctypes.c_ulong),
+                ]
+
+            status = _Power()
+            if ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(status)):
+                if status.ACLineStatus == 1:
+                    return True
+                if status.ACLineStatus == 0:
+                    return False
+        except Exception:
+            pass
+    return None
+
+
+def mode_for_choice(choice: Any, plugged: bool | None = None) -> str:
+    choice = normalize_choice(choice)
+    if choice in MODES:
+        return choice
+    if plugged is None:
+        plugged = on_ac_power()
+    return "performance" if plugged is True else "balanced"
+
+
 def normalize_mode(value: Any) -> str:
-    mode = str(value or "").strip().lower()
-    return mode if mode in PROFILES else DEFAULT_MODE
+    return mode_for_choice(value)
 
 
-def current_mode() -> str:
+def current_choice() -> str:
     try:
         data = json.loads(SETTINGS.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return DEFAULT_MODE
-    return normalize_mode(data.get("power_mode") if isinstance(data, dict) else None)
+        return DEFAULT_CHOICE
+    return normalize_choice(data.get("power_mode") if isinstance(data, dict) else None)
+
+
+def current_mode() -> str:
+    return mode_for_choice(current_choice())
 
 
 def profile(mode: Any = None) -> dict[str, Any]:
-    return PROFILES[current_mode() if mode is None else normalize_mode(mode)]
+    effective = current_mode() if mode is None else mode_for_choice(mode)
+    return PROFILES[effective]
