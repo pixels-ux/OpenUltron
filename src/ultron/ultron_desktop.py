@@ -1063,6 +1063,8 @@ class Widget:
             win.configure(bg=bg)
             card = tk.Frame(win, bg=bg, padx=6, pady=6)
             card.pack()
+            card.bind("<Enter>", self._hover_enter)
+            card.bind("<Leave>", self._hover_leave)
             title = tk.Label(
                 card,
                 text="Quick actions",
@@ -1182,6 +1184,8 @@ class Widget:
         self.edge_frames: dict[str, list] = {}
 
     def _down(self, e):
+        self._hover_cancel_show()
+        self._hide_hover()
         self.press = [e.x_root, e.y_root, self.win.winfo_x(), self.win.winfo_y(), False]
 
     def _drag(self, e):
