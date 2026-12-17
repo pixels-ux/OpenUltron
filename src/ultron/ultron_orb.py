@@ -54,12 +54,14 @@ from ultron.orb_render import (
     edge_frames,
     orb_frames,
 )
+from ultron.quick_actions import QUICK_ACTIONS
 
 CMD = get_config_dir() / "tray_cmd.json"
 STATE = get_config_dir() / "tray_state.json"
 
 SIZE = 96
 FRAME_MS = 0.07
+HOVER_DELAY = 0.35
 
 log = logging.getLogger(__name__)
 _STATES = (
@@ -130,17 +132,11 @@ def _state() -> dict:
         return {}
 
 
-# Hover actions: label shown in the panel, then the prompt sent to Ultron.
-QUICK_ACTIONS = (
-    ("Where am I?", "What am I looking at right now?"),
-    ("What time is it?", "What time is it?"),
-    ("Play / pause music", "Pause the music"),
-    ("Mute sound", "Mute the sound"),
-    ("Volume up", "Turn the volume up"),
-    ("Volume down", "Turn the volume down"),
-    ("Lock screen", "Lock my screen"),
-    ("Hide orb", ""),
-)
+def _in_rect(point, rect) -> bool:
+    return (
+        rect.origin.x <= point.x <= rect.origin.x + rect.size.width
+        and rect.origin.y <= point.y <= rect.origin.y + rect.size.height
+    )
 
 
 def _nsimage(frame: Image.Image) -> NSImage:
@@ -176,7 +172,13 @@ class _EdgeView(NSImageView):
 class _OrbView(NSImageView):
     """Handles drag, click and right-click on the orb."""
 
+    def _press(self):
+        callback = getattr(self, "_on_press", None)
+        if callback is not None:
+            callback()
+
     def mouseDown_(self, event):
+        self._press()
         self._start = NSEvent.mouseLocation()
         self._origin = self.window().frame().origin
         self._moved = False
@@ -200,6 +202,7 @@ class _OrbView(NSImageView):
         _send("move", pos=[round(origin.x), round(screen - origin.y - self._height)])
 
     def rightMouseDown_(self, event):
+        self._press()
         menu = _menu()
         NSMenu.popUpContextMenu_withEvent_forView_(menu, event, self)
 
@@ -304,14 +307,14 @@ class HoverPanel:
         self.visible = False
 
     def _activate(self, title: str) -> None:
-        for label, prompt in QUICK_ACTIONS:
-            if label == title:
-                if prompt:
-                    _send("ask", text=prompt)
-                else:
-                    _send("toggle_widget")
-                break
         self.hide()
+        prompt = dict(QUICK_ACTIONS).get(title)
+        if prompt is None:
+            return
+        if prompt:
+            _send("ask", text=prompt)
+        else:
+            _send("toggle_widget")
 
     def show_at(self, orb_frame) -> None:
         screen = NSScreen.mainScreen().visibleFrame()
@@ -319,6 +322,10 @@ class HoverPanel:
         x = orb_frame.origin.x - width - 10
         if x < screen.origin.x + 4:
             x = orb_frame.origin.x + orb_frame.size.width + 10
+        x = max(
+            screen.origin.x + 4,
+            min(x, screen.origin.x + screen.size.width - width - 4),
+        )
         y = orb_frame.origin.y + (orb_frame.size.height - height) / 2
         y = max(
             screen.origin.y + 4,
@@ -330,13 +337,7 @@ class HoverPanel:
             self.panel.orderFrontRegardless()
 
     def contains(self, point) -> bool:
-        if not self.visible:
-            return False
-        frame = self.panel.frame()
-        return (
-            frame.origin.x <= point.x <= frame.origin.x + frame.size.width
-            and frame.origin.y <= point.y <= frame.origin.y + frame.size.height
-        )
+        return self.visible and _in_rect(point, self.panel.frame())
 
     def hide(self) -> None:
         if self.visible:
@@ -377,8 +378,10 @@ class Orb:
         self.visible = False
         self.edge = EdgeTab()
         self.hover = HoverPanel()
+        view._on_press = self._on_orb_press
         self._hover_since = 0.0
         self._leave_since = 0.0
+        self._hover_blocked = False
         NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
             FRAME_MS, self, "tick:", None, True
         )
@@ -422,34 +425,40 @@ class Orb:
         self.view.setImage_(frames[i % len(frames)])
         self._update_hover()
 
+    def _on_orb_press(self) -> None:
+        """Hide the card and wait for the pointer to leave before showing it again."""
+        self._hover_since = 0.0
+        self._leave_since = 0.0
+        self._hover_blocked = True
+        self.hover.hide()
+
     def _update_hover(self) -> None:
         mouse = NSEvent.mouseLocation()
         frame = self.panel.frame()
-        over_orb = (
-            frame.origin.x <= mouse.x <= frame.origin.x + frame.size.width
-            and frame.origin.y <= mouse.y <= frame.origin.y + frame.size.height
-        )
+        over_orb = _in_rect(mouse, frame)
         over_panel = self.hover.contains(mouse)
         now = time.monotonic()
-        if over_orb or over_panel:
-            self._leave_since = 0.0
+        if not (over_orb or over_panel):
+            self._hover_blocked = False
+            self._hover_since = 0.0
             if self.hover.visible:
-                if over_orb:
-                    self.hover.show_at(frame)
-                return
-            if not self._hover_since:
-                self._hover_since = now
-                return
-            if now - self._hover_since >= 0.35:
+                if not self._leave_since:
+                    self._leave_since = now
+                elif now - self._leave_since >= HOVER_DELAY:
+                    self.hover.hide()
+                    self._leave_since = 0.0
+            return
+        self._leave_since = 0.0
+        if self.hover.visible:
+            if over_orb:
                 self.hover.show_at(frame)
             return
-        self._hover_since = 0.0
-        if self.hover.visible:
-            if not self._leave_since:
-                self._leave_since = now
-            elif now - self._leave_since >= 0.35:
-                self.hover.hide()
-                self._leave_since = 0.0
+        if over_orb and self._hover_blocked:
+            return
+        if not self._hover_since:
+            self._hover_since = now
+        elif now - self._hover_since >= HOVER_DELAY:
+            self.hover.show_at(frame)
 
 
 class EdgeTab:

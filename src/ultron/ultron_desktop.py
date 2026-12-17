@@ -45,6 +45,7 @@ from ultron.orb_render import (
     edge_frames,
     orb_frames,
 )
+from ultron.quick_actions import QUICK_ACTIONS
 
 ROOT = Path(__file__).resolve().parents[2]
 HOME_DIR = get_config_dir()
@@ -867,18 +868,6 @@ def _hotkey_loop(callback) -> None:
         user32.UnregisterHotKey(None, hotkey_id)
 
 
-QUICK_ACTIONS = (
-    ("Where am I?", "What am I looking at right now?"),
-    ("What time is it?", "What time is it?"),
-    ("Play / pause music", "Pause the music"),
-    ("Mute sound", "Mute the sound"),
-    ("Volume up", "Turn the volume up"),
-    ("Volume down", "Turn the volume down"),
-    ("Lock screen", "Lock my screen"),
-    ("Hide orb", ""),
-)
-
-
 class Widget:
     """Small always-on-top orb: dim when idle, bright while you talk to Ultron. Click = open Ultron, drag = move."""
 
@@ -1004,12 +993,9 @@ class Widget:
             ("<ButtonPress-1>", self._down),
             ("<B1-Motion>", self._drag),
             ("<ButtonRelease-1>", self._up),
-            ("<Button-3>", lambda e: self.menu.tk_popup(e.x_root, e.y_root)),
-            ("<Button-2>", lambda e: self.menu.tk_popup(e.x_root, e.y_root)),
-            (
-                "<Control-Button-1>",
-                lambda e: self.menu.tk_popup(e.x_root, e.y_root),
-            ),
+            ("<Button-3>", self._popup_menu),
+            ("<Button-2>", self._popup_menu),
+            ("<Control-Button-1>", self._popup_menu),
         ):
             self.canvas.bind(ev, fn)
         self._init_edge()
@@ -1027,6 +1013,8 @@ class Widget:
 
     def _hover_enter(self, _e=None):
         self._hover_cancel_hide()
+        if self.hover_visible:
+            return
         self._hover_cancel_show()
         self.hover_show_job = self.root.after(350, self._show_hover)
 
@@ -1129,14 +1117,11 @@ class Widget:
         self.hover_visible = False
 
     def _hover_action(self, prompt):
+        self._hover_cancel_show()
+        self._hover_cancel_hide()
         self._hide_hover()
         if prompt:
-            threading.Thread(
-                target=self.app._quick_ask,
-                args=(prompt,),
-                daemon=True,
-                name="ultron-quick-ask",
-            ).start()
+            self.app.ask_async(prompt)
         else:
             self.app.toggle_widget()
 
@@ -1183,8 +1168,15 @@ class Widget:
         self.edge_tick = 0
         self.edge_frames: dict[str, list] = {}
 
+    def _popup_menu(self, e):
+        self._hover_cancel_show()
+        self._hover_cancel_hide()
+        self._hide_hover()
+        self.menu.tk_popup(e.x_root, e.y_root)
+
     def _down(self, e):
         self._hover_cancel_show()
+        self._hover_cancel_hide()
         self._hide_hover()
         self.press = [e.x_root, e.y_root, self.win.winfo_x(), self.win.winfo_y(), False]
 
@@ -1214,6 +1206,7 @@ class Widget:
             self.shown = visible
             if not visible:
                 self._hover_cancel_show()
+                self._hover_cancel_hide()
                 self._hide_hover()
         from PIL import ImageTk
 
@@ -1382,14 +1375,7 @@ class UltronApp:
                 elif cmd == "speaking_mode":
                     self.speaking_mode()
                 elif cmd == "ask":
-                    text = str(data.get("text", "")).strip()
-                    if text:
-                        threading.Thread(
-                            target=self._quick_ask,
-                            args=(text,),
-                            daemon=True,
-                            name="ultron-quick-ask",
-                        ).start()
+                    self.ask_async(str(data.get("text", "")).strip())
                 elif cmd == "move":
                     self.s["widget_pos"] = list(data.get("pos") or [])
                     save_settings(self.s)
@@ -1432,6 +1418,17 @@ class UltronApp:
             self.toggle(key)
 
         return fn
+
+    def ask_async(self, text: str) -> None:
+        """Start a quick action on a worker thread if the text is not empty."""
+        if not text:
+            return
+        threading.Thread(
+            target=self._quick_ask,
+            args=(text,),
+            daemon=True,
+            name="ultron-quick-ask",
+        ).start()
 
     def _quick_ask(self, text: str) -> None:
         """Run a hover-panel action: answer aloud without opening the HUD."""
