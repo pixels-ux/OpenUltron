@@ -40,7 +40,7 @@ import httpx
 import tomllib
 
 from ultron.core.paths import get_config_dir
-from ultron.power_mode import meeting_mode, on_battery, profile
+from ultron.power_mode import battery_percent, meeting_mode, on_battery, profile
 from ultron.server.ultron_safety import _lock, db, looks_secret
 
 logger = logging.getLogger(__name__)
@@ -495,9 +495,10 @@ def _screen_permission_message() -> str:
 def read_screen(question: str) -> str:
     """Look at the user's screen (local vision model, private) and answer a question about it.
 
-    On battery, on-demand screen reading is paused too, so the screen is not
-    sampled and the model is not loaded while the user is unplugged. Ask again
-    on adapter power.
+    On battery below 25% while unplugged, on-demand screen reading is paused,
+    so the screen is not sampled and the model is not loaded. Otherwise, if the
+    user asked about their screen and macOS Screen Recording is on, the screen
+    is read locally.
     """
     if _screen_recording_allowed() is False:
         raise RuntimeError(_screen_permission_message())
@@ -553,17 +554,31 @@ def read_screen(question: str) -> str:
 def _ask_is_consented_for_screen_now() -> bool:
     """Is an on-demand screen read allowed right now?
 
-    On battery power the screen is not sampled for an on-demand read, so a
-    direct ask is only honoured while the user is plugged in.
+    On battery below 25% while unplugged, the screen is not sampled for an
+    on-demand read. At or above 25% on battery, or while charging, a direct
+    ask is honoured.
     """
-    return not on_battery()
+    if not on_battery():
+        return True
+    pct = battery_percent()
+    if pct is None:
+        return True
+    return pct >= 25
 
 
 def _battery_screen_reject() -> str:
+    pct = battery_percent()
+    if pct is None:
+        low = ""
+    elif pct < 25:
+        low = f" (I have about {pct}% battery)"
+    else:
+        low = ""
     return (
-        "I don't read the screen on battery, so I won't take a screenshot while we"
-        " are unplugged. Try the same question on adapter power, or ask me to read"
-        " the screen now from the text input."
+        "I don't read the screen while the battery is low and we are unplugged"
+        + low
+        + ", so I won't take a screenshot right now. Plug in, or ask me to read"
+        " the screen once the battery is above 25%."
     )
 
 

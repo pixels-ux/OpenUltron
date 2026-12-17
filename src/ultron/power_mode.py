@@ -118,6 +118,34 @@ def on_battery() -> bool:
     return on_ac_power() is False
 
 
+def battery_percent() -> int | None:
+    """Current battery charge 0-100, or None when unknown."""
+    try:
+        import psutil
+
+        battery = psutil.sensors_battery()
+    except Exception:
+        battery = None
+    if battery is not None and battery.percent is not None:
+        return int(battery.percent)
+    if sys.platform == "darwin":
+        try:
+            r = subprocess.run(
+                ["pmset", "-g", "batt"],
+                capture_output=True,
+                text=True,
+                timeout=3,
+            )
+            line = (r.stdout or "")
+            if "InternalBattery" in line:
+                for part in line.split():
+                    if part.endswith("%"):
+                        return int(part.rstrip("%"))
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return None
+
+
 def mode_for_choice(choice: Any, plugged: bool | None = None) -> str:
     choice = normalize_choice(choice)
     if choice in MODES:

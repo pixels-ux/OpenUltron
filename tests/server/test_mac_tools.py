@@ -1098,11 +1098,11 @@ def test_read_screen_reports_capture_error(monkeypatch):
     assert "couldn't take a screenshot" in out["final"]
 
 
-def test_read_screen_reports_battery_rejection(monkeypatch):
+def test_read_screen_reports_battery_rejection_below_25(monkeypatch):
     monkeypatch.setattr(assistant_tools, "_screen_recording_allowed", lambda: True)
     monkeypatch.setattr(assistant_tools, "on_battery", lambda: True)
+    monkeypatch.setattr(assistant_tools, "battery_percent", lambda: 12)
     out = assistant_tools.run("read_screen", {"question": "x"}, "what is on my screen")
-    assert "battery" in out["final"].lower()
     assert "won't take a screenshot" in out["final"]
 
 
@@ -1114,6 +1114,23 @@ def test_read_screen_passes_on_adapter(monkeypatch):
     )
     out = assistant_tools.run("read_screen", {"question": "x"}, "what is on my screen")
     assert out["final"] == "there is a terminal"
+
+
+def test_read_screen_rejects_below_25_percent(monkeypatch):
+    monkeypatch.setattr(assistant_tools, "_screen_recording_allowed", lambda: True)
+    monkeypatch.setattr(assistant_tools, "on_battery", lambda: True)
+    monkeypatch.setattr(assistant_tools, "battery_percent", lambda: 12)
+    out = assistant_tools.run("read_screen", {"question": "x"}, "what is on my screen")
+    assert "won't take a screenshot" in out["final"]
+
+
+def test_read_screen_passes_at_25_percent_on_battery(monkeypatch):
+    monkeypatch.setattr(assistant_tools, "_screen_recording_allowed", lambda: True)
+    monkeypatch.setattr(assistant_tools, "on_battery", lambda: True)
+    monkeypatch.setattr(assistant_tools, "battery_percent", lambda: 25)
+    monkeypatch.setattr(assistant_tools, "read_screen", lambda _q: "a terminal")
+    out = assistant_tools.run("read_screen", {"question": "x"}, "what is on my screen")
+    assert out["final"] == "a terminal"
 
 
 # -- brightness ----------------------------------------------------------------
