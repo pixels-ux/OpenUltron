@@ -552,7 +552,13 @@ def read_screen(question: str) -> str:
 
 
 def _ask_is_consented_for_screen_now() -> bool:
-    return True
+    """Is on-demand screen reading allowed right now?
+
+    On battery power the screen is not sampled for an on-demand read, so a
+    direct ask is only honoured while the user is plugged in. A public screen
+    (already in the video conference) is handled by the caller before this.
+    """
+    return not on_battery()
 
 
 def _battery_screen_reject() -> str:
