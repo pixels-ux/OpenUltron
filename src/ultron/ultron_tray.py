@@ -95,6 +95,9 @@ def _menu_items():
         ("Floating widget", "toggle_widget", {}),
         ('Listening ("Ultron")', "toggle", {"key": "listening"}),
         ("Private voice (offline, robotic)", "toggle", {"key": "private_voice"}),
+        ("Text input", "text_input", {}),
+        ("Transparent orb", "toggle", {"key": "transparent_orb"}),
+        ("Meeting mode (text only)", "toggle", {"key": "meeting_mode"}),
     ]
     for name in state.get("mics", []):
         items.append((f"Microphone: {name}", "mic", {"name": name}))
@@ -133,6 +136,17 @@ def _menu():
             lambda *_: _send("toggle", key="private_voice"),
             checked=_flag("private_voice"),
         ),
+        Item("Text input", lambda *_: _open_text_input()),
+        Item(
+            "Transparent orb",
+            lambda *_: _send("toggle", key="transparent_orb"),
+            checked=_flag("transparent_orb"),
+        ),
+        Item(
+            "Meeting mode (text only)",
+            lambda *_: _send("toggle", key="meeting_mode"),
+            checked=_flag("meeting_mode"),
+        ),
         Item("Microphone", pystray.Menu(*mics) if mics else pystray.Menu()),
         Item(
             "Power mode",
@@ -163,8 +177,19 @@ def _menu():
 _HOTKEY_MONITORS: list = []
 
 
+def _open_text_input() -> None:
+    try:
+        from ultron.ultron_orb import show_text_input
+
+        show_text_input()
+    except Exception:
+        import traceback
+
+        traceback.print_exc()
+
+
 def _start_hotkey() -> None:
-    """Cmd+Shift+Space: turn the mic on and open voice mode."""
+    """Cmd+Shift+Space: voice mode. Cmd+Shift+U: text input box."""
     global _HOTKEY_MONITORS
     try:
         from AppKit import NSEvent
@@ -182,8 +207,13 @@ def _start_hotkey() -> None:
 
     def on_key(event) -> None:
         mods = event.modifierFlags() & (cmd_mask | shift_mask)
-        if event.keyCode() == 49 and mods == (cmd_mask | shift_mask):
+        if mods != (cmd_mask | shift_mask):
+            return
+        code = event.keyCode()
+        if code == 49:
             _send("speaking_mode")
+        elif code == 32:  # U
+            _open_text_input()
 
     def on_local_key(event):
         on_key(event)

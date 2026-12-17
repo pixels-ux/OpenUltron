@@ -1345,26 +1345,32 @@ def ultron_events(
     _check(request)
     import time as _time
 
+    from ultron.power_mode import meeting_mode
     from ultron.server import assistant_tools
 
     now = _time.time()
+    meeting = meeting_mode()
     if client == "hud":
         assistant_tools._HUD_LISTENING["seen"] = now
-    if client == "hud" and listening:
+    if client == "hud" and listening and not meeting:
         assistant_tools._HUD_LISTENING["at"] = now
+    if meeting:
+        assistant_tools._HUD_LISTENING["at"] = 0.0
     hud_listening = now - assistant_tools._HUD_LISTENING["at"] < 8
     listen = now - assistant_tools._HUD_LISTENING["listen"] < 8
-    if listen and client == "hud":
+    if listen and client == "hud" and not meeting:
         assistant_tools._HUD_LISTENING["listen"] = 0.0
     else:
         listen = False
     # A listening HUD speaks events. A HUD that isn't listening leaves them for
     # the desktop app, and the desktop app also waits while the HUD listens.
-    take = listening if client == "hud" else not hud_listening
+    # In Meeting mode the HUD is text-only, so it receives events as text.
+    take = (listening or meeting) if client == "hud" else not hud_listening
     return {
         "events": assistant_tools.pop_events() if take else [],
         "hud_listening": hud_listening,
         "listen": listen,
+        "meeting_mode": meeting,
     }
 
 

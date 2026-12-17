@@ -40,7 +40,7 @@ import httpx
 import tomllib
 
 from ultron.core.paths import get_config_dir
-from ultron.power_mode import profile
+from ultron.power_mode import meeting_mode, profile
 from ultron.server.ultron_safety import _lock, db, looks_secret
 
 logger = logging.getLogger(__name__)
@@ -219,6 +219,9 @@ def push_event(kind: str, text: str) -> None:
 
 def request_hud_listen() -> bool:
     """Ask the HUD to turn its microphone on. True means a HUD polled recently."""
+    if meeting_mode():
+        _HUD_LISTENING["listen"] = 0.0
+        return False
     now = time.time()
     _HUD_LISTENING["listen"] = now
     return now - _HUD_LISTENING["seen"] < 10

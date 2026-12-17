@@ -84,6 +84,8 @@ _DEFAULTS = {
     "follow_up_s": 8,
     "pause_s": 1.1,
     "power_mode": DEFAULT_CHOICE,
+    "transparent_orb": False,
+    "meeting_mode": False,
 }
 _HALLUCINATION = re.compile(
     r"^\W*(thank you|thanks for watching|you|bye|\.+|okay)\W*$", re.I
@@ -346,6 +348,8 @@ class Mouth:
         threading.Thread(target=self._loop, daemon=True, name="ultron-mouth").start()
 
     def say(self, text: str) -> None:
+        if self.s.get("meeting_mode"):
+            return
         if re.search(r"[a-z0-9]", text, re.I):
             self.q.put((self.gen, text))
 
@@ -498,6 +502,24 @@ class Brain:
         return full
 
 
+def _ask_text_api(text: str) -> str:
+    """Ask the server for a text-only answer (used by the bottom text box)."""
+    try:
+        r = httpx.post(
+            f"{API}/v1/ultron/reply",
+            timeout=180,
+            json={
+                "conversation_id": "textbox",
+                "messages": [{"role": "user", "content": text}],
+            },
+        )
+        r.raise_for_status()
+        data = r.json()
+        return str(data.get("text") or "").strip() or "No reply."
+    except Exception as exc:
+        return f"Could not reach Ultron: {exc}"
+
+
 # -- ears ------------------------------------------------------------------------------------
 
 
@@ -618,7 +640,7 @@ class Ears:
         pre: collections.deque = collections.deque(maxlen=5)
         while not self.restart.is_set():
             chunk = stream.read(CHUNK)[0][:, 0]
-            if not s["listening"] or self.app.hud_listening:
+            if not s["listening"] or self.app.hud_listening or s.get("meeting_mode"):
                 self.app.set_state("paused")
                 continue
             level = float(np.sqrt(np.mean(chunk.astype(np.float32) ** 2)))
@@ -835,8 +857,8 @@ def _focus_hud() -> bool:
     return False
 
 
-def _hotkey_loop(callback) -> None:
-    """Windows global shortcut: Ctrl+Shift+Space runs callback."""
+def _hotkey_loop(callback, text_callback=None) -> None:
+    """Windows global shortcuts: Ctrl+Shift+Space = voice, Ctrl+Shift+U = text."""
     if sys.platform != "win32":
         return
     import ctypes
@@ -844,8 +866,10 @@ def _hotkey_loop(callback) -> None:
 
     user32 = ctypes.windll.user32
     hotkey_id = 0x554C
+    text_hotkey_id = 0x554D
     mod_control, mod_shift, mod_norepeat = 0x0002, 0x0004, 0x4000
     vk_space = 0x20
+    vk_u = 0x55
     user32.RegisterHotKey.argtypes = [
         wintypes.HWND,
         ctypes.c_int,
@@ -861,21 +885,35 @@ def _hotkey_loop(callback) -> None:
     ]
     user32.GetMessageW.restype = ctypes.c_int
     user32.UnregisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int]
-    if not user32.RegisterHotKey(
+    registered: list[int] = []
+    if user32.RegisterHotKey(
         None, hotkey_id, mod_control | mod_shift | mod_norepeat, vk_space
     ):
+        registered.append(hotkey_id)
+    else:
         log.warning("Could not register Ctrl+Shift+Space")
+    if text_callback is not None and user32.RegisterHotKey(
+        None, text_hotkey_id, mod_control | mod_shift | mod_norepeat, vk_u
+    ):
+        registered.append(text_hotkey_id)
+    elif text_callback is not None:
+        log.warning("Could not register Ctrl+Shift+U")
+    if not registered:
         return
     msg = wintypes.MSG()
     try:
         while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
-            if msg.message == 0x0312 and msg.wParam == hotkey_id:
+            if msg.message == 0x0312 and msg.wParam in registered:
                 try:
-                    callback()
+                    if msg.wParam == hotkey_id:
+                        callback()
+                    elif text_callback is not None:
+                        text_callback()
                 except Exception:
                     log.warning("Global shortcut failed", exc_info=True)
     finally:
-        user32.UnregisterHotKey(None, hotkey_id)
+        for reg_id in registered:
+            user32.UnregisterHotKey(None, reg_id)
 
 
 class Widget:
@@ -968,8 +1006,25 @@ class Widget:
         self.pil_edge: dict[tuple[str, str], list] = {}
         self._render_lock = threading.Lock()
         self._rendered_modes: set[str] = set()
+        self.text_win = None
+        self.text_reply = None
+        self.text_entry = None
+        self.text_visible = False
+        self.transparent_var = tk.BooleanVar(value=bool(app.s.get("transparent_orb")))
+        self.meeting_var = tk.BooleanVar(value=bool(app.s.get("meeting_mode")))
         self.menu = tk.Menu(self.win, tearoff=0)
         self.menu.add_command(label="Open Ultron", command=open_hud)
+        self.menu.add_command(label="Text input", command=self.show_text_input)
+        self.menu.add_checkbutton(
+            label="Transparent orb",
+            variable=self.transparent_var,
+            command=lambda: app.toggle("transparent_orb"),
+        )
+        self.menu.add_checkbutton(
+            label="Meeting mode (text only)",
+            variable=self.meeting_var,
+            command=lambda: app.toggle("meeting_mode"),
+        )
         self.menu.add_command(label="Hide this widget", command=app.toggle_widget)
         self.power_var = tk.StringVar(value=normalize_choice(app.s.get("power_mode")))
         self.power_menu = tk.Menu(self.menu, tearoff=0)
@@ -1152,6 +1207,91 @@ class Widget:
         else:
             self.app.toggle_widget()
 
+    def toggle_text_input(self):
+        if self.text_visible:
+            self.hide_text_input()
+        else:
+            self.show_text_input()
+
+    def show_text_input(self):
+        """Show the bottom-of-screen text box for typing to Ultron."""
+        import tkinter as tk
+
+        if self.text_win is None:
+            win = tk.Toplevel(self.root)
+            win.withdraw()
+            win.overrideredirect(True)
+            win.attributes("-topmost", True, "-alpha", 0.97)
+            win.configure(bg="#17181c")
+            frame = tk.Frame(win, bg="#17181c", padx=12, pady=10)
+            frame.pack(fill="both", expand=True)
+            reply = tk.Label(
+                frame,
+                text="Type a message and press Enter.",
+                bg="#17181c",
+                fg="#c9c9d1",
+                font=("Segoe UI", 11),
+                justify="left",
+                anchor="w",
+                wraplength=600,
+            )
+            reply.pack(fill="x", pady=(0, 8))
+            entry = tk.Entry(
+                frame,
+                bg="#0f1014",
+                fg="#f2f2f4",
+                insertbackground="#f2f2f4",
+                relief="flat",
+                font=("Segoe UI", 14),
+                highlightthickness=1,
+                highlightbackground="#343640",
+                highlightcolor="#ff5a3c",
+            )
+            entry.pack(fill="x", ipady=7)
+            entry.bind("<Return>", self._submit_text)
+            win.bind("<Escape>", lambda _e: self.hide_text_input())
+            win.protocol("WM_DELETE_WINDOW", self.hide_text_input)
+            self.text_win, self.text_reply, self.text_entry = win, reply, entry
+        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        width = min(640, max(320, sw - 80))
+        self.text_win.geometry(f"{width}x120+{(sw - width) // 2}+{sh - 150}")
+        self.text_win.deiconify()
+        self.text_win.lift()
+        self.text_win.focus_force()
+        self.text_entry.focus_set()
+        self.text_visible = True
+
+    def hide_text_input(self):
+        if self.text_win is not None and self.text_visible:
+            self.text_win.withdraw()
+        self.text_visible = False
+
+    def _submit_text(self, _e=None):
+        if self.text_entry is None:
+            return "break"
+        text = self.text_entry.get().strip()
+        if not text:
+            return "break"
+        self.text_entry.delete(0, "end")
+        self.text_reply.configure(text="Thinking…")
+
+        def work():
+            answer = _ask_text_api(text)
+            try:
+                self.root.after(
+                    0,
+                    lambda: (
+                        self.text_reply.configure(text=answer)
+                        if self.text_reply is not None
+                        else None
+                    ),
+                )
+            except RuntimeError:
+                pass
+
+        threading.Thread(target=work, daemon=True, name="ultron-textbox").start()
+        return "break"
+
     def _init_edge(self):
         """Build the small edge handle that shows while the orb is hidden."""
         import tkinter as tk
@@ -1174,6 +1314,7 @@ class Widget:
         self.edge_img = self.edge_canvas.create_image(0, 0, anchor="nw")
         self.edge_menu = tk.Menu(self.edge, tearoff=0)
         self.edge_menu.add_command(label="Open Ultron", command=open_hud)
+        self.edge_menu.add_command(label="Text input", command=self.show_text_input)
         self.edge_menu.add_command(
             label="Show floating widget",
             command=lambda: (
@@ -1230,6 +1371,12 @@ class Widget:
         choice = normalize_choice(self.app.s.get("power_mode"))
         if self.power_var.get() != choice:
             self.power_var.set(choice)
+        transparent = bool(self.app.s.get("transparent_orb"))
+        if self.transparent_var.get() != transparent:
+            self.transparent_var.set(transparent)
+        meeting = bool(self.app.s.get("meeting_mode"))
+        if self.meeting_var.get() != meeting:
+            self.meeting_var.set(meeting)
         mode = getattr(self.app, "effective_mode", None) or mode_for_choice(choice)
         self._render_mode(mode)
         visible = self.app.s.get("widget", True)
@@ -1243,7 +1390,8 @@ class Widget:
         from PIL import ImageTk
 
         if visible:
-            self.win.attributes("-topmost", True, "-alpha", self.ALPHA[state])
+            alpha = self.ALPHA[state] * (0.45 if transparent else 1.0)
+            self.win.attributes("-topmost", True, "-alpha", alpha)
             if self.edge_shown:
                 self.edge.withdraw()
                 self.edge_shown = False
@@ -1380,6 +1528,9 @@ class UltronApp:
                         "pos": self.s.get("widget_pos"),
                         "power_mode": self.effective_mode,
                         "power_choice": normalize_choice(self.s.get("power_mode")),
+                        "transparent_orb": bool(self.s.get("transparent_orb")),
+                        "meeting_mode": bool(self.s.get("meeting_mode")),
+                        "api": API,
                     }
                 )
             )
@@ -1514,8 +1665,18 @@ class UltronApp:
         except Exception:
             log.warning("Quick action failed", exc_info=True)
 
+    def open_text_input(self) -> None:
+        """Open the bottom text box (Windows keeps it inside the widget)."""
+        widget = getattr(self, "widget", None)
+        if widget is not None:
+            widget.show_text_input()
+
     def speaking_mode(self) -> None:
         """Shortcut: turn the mic on and open voice mode with the mic live."""
+        if self.s.get("meeting_mode"):
+            if not _focus_hud():
+                open_hud(listen=False)
+            return
         if not self.s.get("listening"):
             self.s["listening"] = True
             save_settings(self.s)
@@ -1540,7 +1701,9 @@ class UltronApp:
             return
         self.s[key] = not self.s[key]
         save_settings(self.s)
-        if key == "listening" and not self.s[key]:
+        if (key == "listening" and not self.s[key]) or (
+            key == "meeting_mode" and self.s[key]
+        ):
             self.mouth.stop()
         self._tray_state()
 
@@ -1582,6 +1745,17 @@ class UltronApp:
                 "Private voice (offline, robotic)",
                 self._toggle("private_voice"),
                 checked=lambda _i: self.s["private_voice"],
+            ),
+            Item("Text input", lambda *_: self.open_text_input()),
+            Item(
+                "Transparent orb",
+                self._toggle("transparent_orb"),
+                checked=lambda _i: bool(self.s.get("transparent_orb")),
+            ),
+            Item(
+                "Meeting mode (text only)",
+                self._toggle("meeting_mode"),
+                checked=lambda _i: bool(self.s.get("meeting_mode")),
             ),
             Item("Microphone", pystray.Menu(*mics)),
             Item(
@@ -1662,13 +1836,14 @@ class UltronApp:
         )
         threading.Thread(target=self._boot, daemon=True, name="ultron-boot").start()
         self.icon.run_detached()  # tray runs in the background; the widget needs the main thread
+        self.widget = Widget(self)
         threading.Thread(
             target=_hotkey_loop,
-            args=(self.speaking_mode,),
+            args=(self.speaking_mode, self.widget.show_text_input),
             daemon=True,
             name="ultron-hotkey",
         ).start()
-        Widget(self).run()
+        self.widget.run()
 
 
 def main() -> None:

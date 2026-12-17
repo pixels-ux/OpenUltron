@@ -138,6 +138,15 @@ def current_mode() -> str:
     return mode_for_choice(current_choice())
 
 
+def meeting_mode() -> bool:
+    """True while the desktop app is in Meeting mode (text only)."""
+    try:
+        data = json.loads(SETTINGS.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return bool(data.get("meeting_mode")) if isinstance(data, dict) else False
+
+
 def profile(mode: Any = None) -> dict[str, Any]:
     effective = current_mode() if mode is None else mode_for_choice(mode)
     return PROFILES[effective]

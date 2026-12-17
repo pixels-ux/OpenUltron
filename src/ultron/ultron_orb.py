@@ -20,6 +20,7 @@ import objc
 from AppKit import (
     NSAppearance,
     NSAppearanceNameVibrantDark,
+    NSApplication,
     NSBackingStoreBuffered,
     NSButton,
     NSColor,
@@ -220,16 +221,22 @@ def _menu() -> NSMenu:
 
     def run_item(title: str) -> None:
         command, payload = _pick(title)
+        if command == "text_input":
+            toggle_text_input()
+            return
         _send(command, **payload)
 
+    state = _state()
     target = _MenuTarget.alloc().initWithHandler_(run_item)
-    for title, _command, _payload in _items():
+    for title, command, payload in _items():
         if title == "-":
             menu.addItem_(NSMenuItem.separatorItem())
             continue
         item = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(
             title, "fire:", ""
         )
+        if command == "toggle" and payload.get("key"):
+            item.setState_(1 if state.get(payload["key"]) else 0)
         item.setTarget_(target)
         menu.addItem_(item)
     current = normalize_choice(_state().get("power_choice"))
@@ -401,6 +408,7 @@ class Orb:
         self.panel.setHasShadow_(False)
         self.panel.setLevel_(NSFloatingWindowLevel)
         self.panel.setCollectionBehavior_(1 | 16)  # all spaces, stationary
+        self.panel.setAlphaValue_(0.45 if state.get("transparent_orb") else 1.0)
         view = _OrbView.alloc().initWithFrame_(NSMakeRect(0, 0, w, h))
         view.setImageScaling_(NSImageScaleProportionallyUpOrDown)
         view._height = h
@@ -449,6 +457,7 @@ class Orb:
         if self.tick % 7 == 0:
             self._state = _state()
         state = self._state
+        self.panel.setAlphaValue_(0.45 if state.get("transparent_orb") else 1.0)
         name = state.get("state") or "starting"
         mode = normalize_mode(state.get("power_mode", DEFAULT_MODE))
         frame_s = float(profile(mode)["orb_frame_s"])
@@ -580,7 +589,180 @@ class EdgeTab:
             self.panel.orderOut_(None)
 
 
+def _ask_text_api(text: str) -> str:
+    """Ask the local Ultron server for a text-only reply."""
+    api = str(_state().get("api") or "http://127.0.0.1:8000").rstrip("/")
+    try:
+        import httpx
+
+        r = httpx.post(
+            f"{api}/v1/ultron/reply",
+            timeout=180,
+            json={
+                "conversation_id": "textbox",
+                "messages": [{"role": "user", "content": text}],
+            },
+        )
+        r.raise_for_status()
+        return str(r.json().get("text") or "").strip() or "No reply."
+    except Exception as exc:
+        return f"Could not reach Ultron: {exc}"
+
+
+class _TextPanel(NSPanel):
+    """Borderless panel that can still take keyboard focus."""
+
+    def canBecomeKeyWindow(self):
+        return True
+
+    def canBecomeMainWindow(self):
+        return True
+
+
+class TextInputBar(NSObject):
+    """Bottom-of-screen text box: type a message, read the reply as text."""
+
+    def init(self):
+        self = objc.super(TextInputBar, self).init()
+        if self is None:
+            return None
+        self.width = 640
+        self.height = 132
+        screen = NSScreen.mainScreen().visibleFrame()
+        x = screen.origin.x + (screen.size.width - self.width) / 2
+        y = screen.origin.y + 24
+        self.panel = _TextPanel.alloc().initWithContentRect_styleMask_backing_defer_(
+            NSMakeRect(x, y, self.width, self.height),
+            NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel,
+            NSBackingStoreBuffered,
+            False,
+        )
+        self.panel.setOpaque_(False)
+        self.panel.setBackgroundColor_(NSColor.clearColor())
+        self.panel.setHasShadow_(True)
+        self.panel.setLevel_(NSFloatingWindowLevel)
+        self.panel.setCollectionBehavior_(1 | 16)
+        self.panel.setHidesOnDeactivate_(False)
+        view = NSView.alloc().initWithFrame_(NSMakeRect(0, 0, self.width, self.height))
+        view.setWantsLayer_(True)
+        layer = view.layer()
+        layer.setBackgroundColor_(
+            NSColor.colorWithCalibratedRed_green_blue_alpha_(
+                0.06, 0.07, 0.09, 0.96
+            ).CGColor()
+        )
+        layer.setCornerRadius_(14.0)
+        layer.setBorderWidth_(1.0)
+        layer.setBorderColor_(
+            NSColor.colorWithCalibratedWhite_alpha_(1.0, 0.14).CGColor()
+        )
+        self.panel.setContentView_(view)
+
+        self.reply = NSTextField.alloc().initWithFrame_(
+            NSMakeRect(16, 66, self.width - 32, 52)
+        )
+        self.reply.setStringValue_("Type a message and press Enter.")
+        self.reply.setBezeled_(False)
+        self.reply.setDrawsBackground_(False)
+        self.reply.setEditable_(False)
+        self.reply.setSelectable_(False)
+        self.reply.cell().setWraps_(True)
+        self.reply.setUsesSingleLineMode_(False)
+        self.reply.setFont_(NSFont.systemFontOfSize_(13))
+        self.reply.setTextColor_(NSColor.colorWithCalibratedWhite_alpha_(1.0, 0.85))
+        view.addSubview_(self.reply)
+
+        self.field = NSTextField.alloc().initWithFrame_(
+            NSMakeRect(16, 22, self.width - 32, 34)
+        )
+        self.field.setPlaceholderString_("Type a command…")
+        self.field.setFont_(NSFont.systemFontOfSize_(16))
+        self.field.setBezeled_(True)
+        self.field.setDrawsBackground_(True)
+        self.field.setDelegate_(self)
+        self.field.setTarget_(self)
+        self.field.setAction_("submit:")
+        view.addSubview_(self.field)
+        self.visible = False
+        return self
+
+    def control_textView_doCommandBySelector_(self, control, text_view, selector):
+        if selector == "cancelOperation:":
+            self.hide()
+            return True
+        return False
+
+    def submit_(self, sender):
+        text = str(self.field.stringValue()).strip()
+        if not text:
+            return
+        self.field.setStringValue_("")
+        self.reply.setStringValue_("Thinking…")
+        threading.Thread(
+            target=self.work_, args=(text,), daemon=True, name="ultron-textbox"
+        ).start()
+
+    def work_(self, text: str) -> None:
+        answer = _ask_text_api(text)
+        try:
+            self.performSelectorOnMainThread_withObject_waitUntilDone_(
+                "showReply:", answer, False
+            )
+        except Exception:
+            pass
+
+    def showReply_(self, value) -> None:
+        if self.reply is not None:
+            self.reply.setStringValue_(str(value))
+
+    def show(self) -> None:
+        screen = NSScreen.mainScreen().visibleFrame()
+        x = screen.origin.x + (screen.size.width - self.width) / 2
+        y = screen.origin.y + 24
+        self.panel.setFrameOrigin_(NSMakePoint(x, y))
+        self.panel.orderFrontRegardless()
+        try:
+            NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
+        except Exception:
+            pass
+        try:
+            self.panel.makeKeyAndOrderFront_(None)
+        except Exception:
+            pass
+        try:
+            self.field.selectText_(None)
+        except Exception:
+            pass
+        self.visible = True
+
+    def hide(self) -> None:
+        if self.visible:
+            self.panel.orderOut_(None)
+        self.visible = False
+
+
 _orb: Orb | None = None
+_text_input: TextInputBar | None = None
+
+
+def show_text_input() -> None:
+    global _text_input
+    if _text_input is None:
+        _text_input = TextInputBar.alloc().init()
+    if _text_input is not None:
+        _text_input.show()
+
+
+def hide_text_input() -> None:
+    if _text_input is not None:
+        _text_input.hide()
+
+
+def toggle_text_input() -> None:
+    if _text_input is not None and _text_input.visible:
+        _text_input.hide()
+    else:
+        show_text_input()
 
 
 def start() -> Orb:

@@ -285,6 +285,12 @@ export function UltronPage() {
   const bargeRef = useRef<() => void>(() => {}); // stop speaking + listen (set below)
   const [awakeUntil, setAwakeUntil] = useState(0);
   const [heardLive, setHeardLive] = useState('');
+  const [meetingMode, setMeetingMode] = useState(false);
+  const meetingRef = useRef(false);
+  meetingRef.current = meetingMode;
+  const [vibe, setVibe] = useState(false);
+  const vibeRef = useRef(false);
+  vibeRef.current = vibe;
 
   const update = (patch: Partial<Settings>) =>
     setSettings((s) => {
@@ -569,6 +575,7 @@ export function UltronPage() {
       // starts long before the whole reply has been generated.
       let playing: Promise<void> = Promise.resolve();
       const speak = (sentence: string) => {
+        if (meetingRef.current) return;
         const clean = cleanForSpeech(sentence, s.creator);
         if (!/[a-z0-9]/i.test(clean)) return;
         const audio =
@@ -713,6 +720,7 @@ export function UltronPage() {
       const s = settingsRef.current;
       const shown = cleanForSpeech(text, s.creator);
       say({ role: 'ultron', text: shown });
+      if (meetingRef.current) return;
       spokenRef.current = shown;
       go('speaking');
       for (const part of shown.match(/[^.!?…]+[.!?…]*\s*/g) || [shown]) {
@@ -735,6 +743,7 @@ export function UltronPage() {
   /** Shared by both ears: filter noise, apply the wake word, then answer. */
   const handleHeard = useCallback(
     async (raw: string) => {
+      if (meetingRef.current) return;
       let said = raw.trim();
       console.info('[ultron] heard:', JSON.stringify(said));
       // Always listening: speaking over Ultron interrupts it (echo of its own
@@ -788,6 +797,7 @@ export function UltronPage() {
 
   // ---------------------------------------------------------------- session
   const startMic = useCallback(async () => {
+    if (meetingRef.current) return;
     if (streamRef.current || micStartingRef.current) return;
     micStartingRef.current = true;
     try {
@@ -821,9 +831,14 @@ export function UltronPage() {
       fetch(`/v1/ultron/events?client=hud&listening=${listening}`, { headers: authHeaders() })
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => {
-          if (d?.listen) void startMic();
+          if (typeof d?.meeting_mode === 'boolean') {
+            meetingRef.current = d.meeting_mode;
+            setMeetingMode(d.meeting_mode);
+          }
+          if (d?.listen && !meetingRef.current) void startMic();
           for (const ev of d?.events ?? []) {
-            if (phaseRef.current === 'idle' || phaseRef.current === 'listening') void announce(ev.text);
+            if (meetingRef.current) say({ role: 'ultron', text: cleanForSpeech(ev.text, settingsRef.current.creator) });
+            else if (phaseRef.current === 'idle' || phaseRef.current === 'listening') void announce(ev.text);
             else say({ role: 'system', text: ev.text });
           }
         })
@@ -852,6 +867,14 @@ export function UltronPage() {
     if (phaseRef.current === 'listening') go('idle');
   }, [go, stopRecorder]);
 
+  useEffect(() => {
+    if (!meetingMode) return;
+    interrupt();
+    speechSynthesis.cancel();
+    stopMic();
+    go('idle');
+  }, [go, interrupt, meetingMode, stopMic]);
+
   const shutdown = useCallback(() => {
     interrupt();
     stopMic();
@@ -863,6 +886,10 @@ export function UltronPage() {
 
   /** Core / Space: start listening, stop listening, or interrupt a reply. */
   const onCore = useCallback(() => {
+    if (meetingRef.current) {
+      document.getElementById('jv-input')?.focus();
+      return;
+    }
     const p = phaseRef.current;
     if (p === 'thinking' || p === 'speaking') {
       interrupt();
@@ -875,6 +902,11 @@ export function UltronPage() {
     e.preventDefault();
     const t = draft.trim();
     if (!t) return;
+    if (/^(vibe|dance)$/i.test(t)) {
+      setDraft('');
+      setVibe((v) => !v);
+      return;
+    }
     setDraft('');
     interrupt();
     void stopRecorder();
@@ -885,7 +917,10 @@ export function UltronPage() {
     const onKey = (e: KeyboardEvent) => {
       const interactive =
         e.target instanceof Element && e.target.closest('button, a, input, textarea, select, [contenteditable]');
-      if (e.code === 'Space' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && !interactive) {
+      if (!interactive && e.key === '/') {
+        e.preventDefault();
+        document.getElementById('jv-input')?.focus();
+      } else if (e.code === 'Space' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && !interactive) {
         e.preventDefault();
         onCore();
       } else if (e.key === 'Escape') {
@@ -976,6 +1011,8 @@ export function UltronPage() {
       const target = p === 'speaking' ? speakingLevel : p === 'listening' ? micLevel * 6 : 0;
       levelRef.current += (Math.min(target, 1) - levelRef.current) * 0.25;
       const lvl = levelRef.current;
+      const vibeOn = vibeRef.current;
+      const beat = vibeOn ? Math.pow(Math.max(0, Math.sin((t / 1000) * (110 / 60) * Math.PI * 2)), 3) : 0;
 
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const size = canvas.clientWidth;
@@ -998,7 +1035,7 @@ export function UltronPage() {
           dt,
           params: orbParams.step(state, dt),
           stateAge: (t - orbSince) / 1000,
-          amp: tour ? tour.amp : p === 'speaking' ? lvl : 0,
+          amp: tour ? tour.amp : Math.min(1, (p === 'speaking' ? lvl : 0) + beat * 0.6),
           listen: tour ? tour.listen : p === 'listening' ? lvl : 0,
           sinceWake: tour ? tour.sinceWake : (t - o.wakeAt) / 1000,
           sinceDone: tour ? tour.sinceDone : (t - o.doneAt) / 1000,
@@ -1017,9 +1054,9 @@ export function UltronPage() {
         fire(mesh, p === 'thinking' ? 14 : p === 'idle' ? 2 : 8, 6);
         lastPhase = p;
       }
-      const rate = p === 'thinking' ? 0.45 : p === 'idle' ? 0.012 : 0.03 + lvl * 0.9;
-      if (Math.random() < rate) fire(mesh, 1 + Math.floor(lvl * 3), 4);
-      drawSphere(g, mesh, c, size * 0.26, t, lvl, col);
+      const rate = p === 'thinking' ? 0.45 : p === 'idle' ? 0.012 : 0.03 + lvl * 0.9 + beat * 0.5;
+      if (Math.random() < rate) fire(mesh, 1 + Math.floor((lvl + beat * 0.5) * 3), 4);
+      drawSphere(g, mesh, c, size * 0.26, t, Math.min(1, lvl + beat * 0.6), col);
     };
     raf = requestAnimationFrame(frame);
     return () => {
@@ -1031,20 +1068,22 @@ export function UltronPage() {
   // ------------------------------------------------------------------- view
   const accent = ACCENTS[settings.accent].c;
   const listening = !!streamRef.current && phase !== 'idle';
-  const statusText = {
-    idle: 'Standby',
-    listening:
-      settings.wakeWord && now.getTime() >= awakeUntil
-        ? 'Listening for “Ultron”'
-        : settings.wakeWord
-          ? `Listening · follow-up ${Math.max(0, Math.ceil((awakeUntil - now.getTime()) / 1000))}s`
-          : 'Listening',
-    thinking: 'Processing',
-    speaking: 'Speaking',
-  }[phase];
+  const statusText = meetingMode
+    ? 'Meeting mode · text only'
+    : {
+        idle: 'Standby',
+        listening:
+          settings.wakeWord && now.getTime() >= awakeUntil
+            ? 'Listening for “Ultron”'
+            : settings.wakeWord
+              ? `Listening · follow-up ${Math.max(0, Math.ceil((awakeUntil - now.getTime()) / 1000))}s`
+              : 'Listening',
+        thinking: 'Processing',
+        speaking: 'Speaking',
+      }[phase];
 
   return (
-    <div className={`jv jv-${phase}`} style={{ '--acc': accent } as React.CSSProperties}>
+    <div className={`jv jv-${phase}${vibe ? ' jv-vibe' : ''}`} style={{ '--acc': accent } as React.CSSProperties}>
       <style>{CSS}</style>
       <div className="jv-grid" aria-hidden />
 
@@ -1092,7 +1131,11 @@ export function UltronPage() {
         </aside>
 
         <div className="jv-core-wrap">
-          <button className="jv-core" onClick={onCore} aria-label={phase === 'idle' ? 'Start listening' : phase === 'listening' ? 'Stop listening' : 'Interrupt'}>
+          <button
+            className="jv-core"
+            onClick={onCore}
+            aria-label={meetingMode ? 'Type a message' : phase === 'idle' ? 'Start listening' : phase === 'listening' ? 'Stop listening' : 'Interrupt'}
+          >
             <svg viewBox="0 0 400 400" className="jv-rings" aria-hidden>
               <g className="r1"><circle cx="200" cy="200" r="192" strokeWidth="9" strokeDasharray="1.4 5.3" opacity=".55" /></g>
               <g className="r1"><circle cx="200" cy="200" r="192" strokeWidth="16" strokeDasharray="2.5 98" /></g>
@@ -1165,11 +1208,24 @@ export function UltronPage() {
       </main>
 
       <form className="jv-bar" onSubmit={sendTyped}>
-        <button type="button" className={`jv-mic ${listening ? 'on' : ''}`} onClick={onCore} aria-label={listening ? 'Stop listening' : 'Start listening'}>
-          {phase === 'speaking' || phase === 'thinking' ? <Square size={18} /> : listening ? <Mic size={20} /> : <MicOff size={20} />}
+        <button
+          type="button"
+          className={`jv-mic ${listening ? 'on' : ''}`}
+          onClick={onCore}
+          disabled={meetingMode}
+          aria-label={meetingMode ? 'Microphone off in Meeting mode' : listening ? 'Stop listening' : 'Start listening'}
+          title={meetingMode ? 'Microphone is off in Meeting mode' : undefined}
+        >
+          {meetingMode ? <MicOff size={20} /> : phase === 'speaking' || phase === 'thinking' ? <Square size={18} /> : listening ? <Mic size={20} /> : <MicOff size={20} />}
         </button>
         <label className="sr-only" htmlFor="jv-input">Message Ultron</label>
-        <input id="jv-input" value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Type a command…" autoComplete="off" />
+        <input
+          id="jv-input"
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          placeholder={meetingMode ? 'Meeting mode · type only (mic off)…' : 'Type a command…'}
+          autoComplete="off"
+        />
         <button type="submit" className="jv-icon" aria-label="Send" disabled={!draft.trim()}>
           <Send size={18} />
         </button>
@@ -1420,6 +1476,9 @@ const CSS = `
 .jv-thinking .r2,.jv-thinking .r4{animation-duration:6s}
 .jv-idle .jv-rings{opacity:.12}
 .jv-rings{transition:opacity .4s;opacity:.22}
+.jv-vibe .jv-core{animation:jv-vibe .545s ease-in-out infinite}
+.jv-vibe .jv-rings{opacity:.85;filter:drop-shadow(0 0 16px color-mix(in srgb,var(--acc) 75%,transparent))}
+.jv-vibe .jv-dot{animation:jv-blink .545s ease-in-out infinite}
 .jv-status{display:flex;align-items:center;gap:10px;font:600 13px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.35em;text-transform:uppercase;color:var(--acc)}
 .jv-live{min-height:1.6em;max-width:min(560px,80vw);margin:0;text-align:center;font-size:17px;color:var(--text);opacity:.9;overflow-wrap:anywhere}
 .jv-dot{width:8px;height:8px;border-radius:50%;background:var(--acc);box-shadow:0 0 10px var(--acc)}
@@ -1456,6 +1515,7 @@ const CSS = `
 .jv-reset:hover{color:var(--text);border-color:var(--acc)}
 .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 @keyframes jv-rot{to{transform:rotate(360deg)}}
+@keyframes jv-vibe{0%,100%{transform:rotate(-2deg) scale(1)}25%{transform:rotate(2deg) scale(1.035)}50%{transform:rotate(-1deg) scale(1.01)}75%{transform:rotate(1.5deg) scale(1.04)}}
 @keyframes jv-blink{50%{opacity:.35}}
 @keyframes jv-fade{from{opacity:0}}
 @keyframes jv-slide{from{transform:translateX(30px);opacity:0}}
@@ -1484,7 +1544,7 @@ const CSS = `
   .jv-panel{padding:12px 14px}
 }
 @media (prefers-reduced-motion:reduce){
-  .jv-rings g,.jv-dots,.jv-dot{animation:none!important}
+  .jv-rings g,.jv-dots,.jv-dot,.jv-vibe .jv-core{animation:none!important}
   .jv-scrim,.jv-drawer{animation:none}
 }
 `;
