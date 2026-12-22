@@ -16,6 +16,7 @@ import type {
 } from '../types';
 import type { ManagedAgent } from './api';
 import { isEmbedOnlyModel } from './model-capabilities';
+import { loadOrbPrefs, saveOrbPrefs, type OrbPosition, type OrbSize } from './orbSettings';
 import { serializeToolCallArguments } from './tool-call';
 
 export interface CachedConnector {
@@ -151,7 +152,7 @@ const INITIAL_STREAM: StreamState = {
   content: '',
 };
 
-interface AppState {
+export interface AppState {
   // Conversations
   conversations: Conversation[];
   activeId: string | null;
@@ -234,6 +235,28 @@ interface AppState {
   toggleSystemPanel: () => void;
   setSystemPanelOpen: (open: boolean) => void;
 
+  // Orb (shared so the orb can render outside Voice Mode too)
+  orbOpen: boolean;
+  setOrbOpen: (open: boolean) => void;
+      orbSettings: {
+    position: OrbPosition;
+    size: OrbSize; // 0..1 fraction of the shorter viewport edge, or 'small' (96x96)
+    white: boolean;
+    free: { x: number; y: number } | null; // last dragged position for position 'free'
+  };
+  setOrbSettings: (partial: Partial<AppState['orbSettings']>) => void;
+  orbState: {
+    phase: 'idle' | 'listening' | 'thinking' | 'speaking';
+    level: number;
+    effort: 'easy' | 'normal' | 'hard';
+    demo: boolean;
+  };
+  setOrbState: (partial: Partial<AppState['orbState']>) => void;
+  orbHover: boolean;
+  setOrbHover: (hovering: boolean) => void;
+  orbQuickSettingsOpen: boolean;
+      setOrbQuickSettingsOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
+
   // Data sources (cached between visits to avoid empty-state flicker)
   cachedConnectors: CachedConnector[] | null;
   setCachedConnectors: (list: CachedConnector[] | null) => void;
@@ -273,6 +296,7 @@ export const useAppStore = create<AppState>((set, get) => {
   const convList = Object.values(initial.conversations).sort(
     (a, b) => b.updatedAt - a.updatedAt,
   );
+  const orbPrefs = loadOrbPrefs();
 
   return {
     conversations: convList,
@@ -294,6 +318,23 @@ export const useAppStore = create<AppState>((set, get) => {
     commandPaletteOpen: false,
     sidebarOpen: true,
     systemPanelOpen: true,
+
+    orbOpen: orbPrefs.open,
+    orbSettings: {
+      position: orbPrefs.position,
+      size: orbPrefs.size,
+      white: orbPrefs.white,
+      free: orbPrefs.free,
+    },
+    orbState: {
+      phase: 'idle',
+      level: 0,
+      effort: 'easy',
+      demo: orbPrefs.demo,
+    },
+    orbHover: false,
+    orbQuickSettingsOpen: false,
+    cachedConnectors: null,
 
     optInEnabled: localStorage.getItem(OPTIN_KEY) === 'true',
     optInDisplayName: localStorage.getItem(OPTIN_NAME_KEY) || '',
@@ -540,9 +581,6 @@ export const useAppStore = create<AppState>((set, get) => {
     liveEnergy: null,
     setLiveEnergy: (data: LiveEnergyMetrics | null) => set({ liveEnergy: data }),
 
-    cachedConnectors: null,
-    setCachedConnectors: (list) => set({ cachedConnectors: list }),
-
     // ── Settings ───────────────────────────────────────────────────
 
     updateSettings: (partial: Partial<Settings>) => {
@@ -581,6 +619,37 @@ export const useAppStore = create<AppState>((set, get) => {
       logEntries: [...s.logEntries.slice(-499), entry],
     })),
     clearLogs: () => set({ logEntries: [] }),
+
+    // Orb (shared so the orb can render outside Voice Mode too)
+    setOrbOpen: (open) => {
+      saveOrbPrefs({ ...loadOrbPrefs(), open });
+      set({ orbOpen: open, orbHover: false, orbQuickSettingsOpen: false });
+    },
+    setOrbSettings: (partial) =>
+      set((s) => {
+        const orbSettings = { ...s.orbSettings, ...partial };
+        saveOrbPrefs({
+          ...loadOrbPrefs(),
+          position: orbSettings.position,
+          size: orbSettings.size,
+          white: orbSettings.white,
+          free: orbSettings.free,
+        });
+        return { orbSettings };
+      }),
+    setOrbState: (partial) =>
+      set((s) => {
+        if (partial.demo !== undefined) {
+          saveOrbPrefs({ ...loadOrbPrefs(), demo: partial.demo });
+        }
+        return { orbState: { ...s.orbState, ...partial } };
+      }),
+    setOrbHover: (hovering) => set({ orbHover: hovering }),
+    setOrbQuickSettingsOpen: (open) =>
+      set((s) => ({ orbQuickSettingsOpen:
+        typeof open === 'function' ? open(s.orbQuickSettingsOpen) : open,
+      })),
+    setCachedConnectors: (list) => set({ cachedConnectors: list }),
 
     // ── Model loading ───────────────────────────────────────────────
     modelLoading: false,

@@ -38,19 +38,33 @@ import numpy as np
 
 from ultron.core.paths import get_config_dir
 from ultron.orb_render import (
+    ACCENT_LABELS,
+    DEFAULT_ORB_SETTINGS,
     EDGE_SIZE,
     EDGE_SLIVER,
     ORB_ACTIVE,
     ORB_COLORS,
     ORB_FADE_S,
+    ORB_MODE_LABELS,
+    ORB_POSITION_LABELS,
+    ORB_SIZE_CHOICES,
+    classic_frames,
     colors_for_mode,
+    demo_state,
     edge_frames,
+    normalize_orb_settings,
     orb_frames,
+    orb_pixel_size,
+    orb_position,
+    orb_scene_key,
+    size_label,
+    size_value,
 )
 from ultron.power_mode import (
     CHOICES,
     DEFAULT_CHOICE,
     LABELS,
+    meeting_mode,
     mode_for_choice,
     normalize_choice,
     profile,
@@ -87,6 +101,7 @@ _DEFAULTS = {
     "power_mode": DEFAULT_CHOICE,
     "transparent_orb": False,
     "meeting_mode": False,
+    "orb": dict(DEFAULT_ORB_SETTINGS),
 }
 _HALLUCINATION = re.compile(
     r"^\W*(thank you|thanks for watching|you|bye|\.+|okay)\W*$", re.I
@@ -114,9 +129,10 @@ def load_settings() -> dict:
         s = {**_DEFAULTS, **json.loads(SETTINGS.read_text(encoding="utf-8"))}
         if s["voice"] == "en-GB-RyanNeural":  # the old Ultron voice -> Ultron's
             s["voice"] = ""
+        s["orb"] = normalize_orb_settings(s.get("orb"))
         return s
     except (OSError, ValueError):
-        return dict(_DEFAULTS)
+        return {**_DEFAULTS, "orb": dict(DEFAULT_ORB_SETTINGS)}
 
 
 def save_settings(s: dict) -> None:
@@ -349,7 +365,7 @@ class Mouth:
         threading.Thread(target=self._loop, daemon=True, name="ultron-mouth").start()
 
     def say(self, text: str) -> None:
-        if self.s.get("meeting_mode"):
+        if self.s.get("meeting_mode") or meeting_mode():
             return
         if re.search(r"[a-z0-9]", text, re.I):
             self.q.put((self.gen, text))
@@ -641,7 +657,12 @@ class Ears:
         pre: collections.deque = collections.deque(maxlen=5)
         while not self.restart.is_set():
             chunk = stream.read(CHUNK)[0][:, 0]
-            if not s["listening"] or self.app.hud_listening or s.get("meeting_mode"):
+            if (
+                not s["listening"]
+                or self.app.hud_listening
+                or s.get("meeting_mode")
+                or meeting_mode()
+            ):
                 self.app.set_state("paused")
                 continue
             level = float(np.sqrt(np.mean(chunk.astype(np.float32) ** 2)))
@@ -943,12 +964,9 @@ class Widget:
         import tkinter as tk
 
         self.app = app
-        if _MAC:
-            self.SIZE = 96
-        else:
-            self.SIZE = round(
-                96 * ctypes.windll.user32.GetDpiForSystem() / 96
-            )  # same look at any display scale
+        self.dpi_scale = (
+            1.0 if _MAC else ctypes.windll.user32.GetDpiForSystem() / 96
+        )  # same look at any display scale
         self.root = tk.Tk()
         self.root.withdraw()
         self.win = tk.Toplevel(self.root)
@@ -969,33 +987,28 @@ class Widget:
             )
             self.win.configure(bg=self.KEY)
             bg = self.KEY
+        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        orb = normalize_orb_settings(app.s.get("orb"))
+        self.size_px = orb_pixel_size(orb["size"], sw, sh, self.dpi_scale)
         self.canvas = tk.Canvas(
             self.win,
-            width=self.SIZE,
-            height=self.SIZE,
+            width=self.size_px,
+            height=self.size_px,
             bg=bg,
             highlightthickness=0,
             bd=0,
         )
         self.canvas.pack()
         self.img = self.canvas.create_image(0, 0, anchor="nw")
-        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
-        x, y = app.s.get("widget_pos") or (sw - self.SIZE - 24, sh - self.SIZE - 90)
-        if _MAC:
-            x, y = (
-                min(max(0, x), sw - self.SIZE),
-                min(max(0, y), sh - self.SIZE),
+        x, y = app.s.get("widget_pos") or (0, 0)
+        if orb["position"] != "free":
+            x, y = orb_position(
+                orb["position"], sw, sh, self.size_px, bottom_margin=90
             )
-        else:
-            # keep it on screen, counting every monitor (the virtual desktop)
-            m = ctypes.windll.user32.GetSystemMetrics
-            vx, vy, vw, vh = m(76), m(77), m(78), m(79)
-            x, y = (
-                min(max(vx, x), vx + vw - self.SIZE),
-                min(max(vy, y), vy + vh - self.SIZE),
-            )
-        self.win.geometry(f"{self.SIZE}x{self.SIZE}+{x}+{y}")
+        self._clamp_pos(x, y, sw, sh)
+        self._layout_key = (orb["position"], self.size_px)
         self.frames: dict[tuple[str, str], list] = {}
+        self.edge_frames: dict[str, list] = {}
         self.tick, self.press, self.shown = 0, None, None
         self._mode_key: str | None = None
         self._fade_from: str | None = None
@@ -1026,6 +1039,12 @@ class Widget:
         self.text_poll_job = None
         self.transparent_var = tk.BooleanVar(value=bool(app.s.get("transparent_orb")))
         self.meeting_var = tk.BooleanVar(value=bool(app.s.get("meeting_mode")))
+        self.orb_show_var = tk.BooleanVar(value=bool(app.s.get("widget", True)))
+        self.orb_accent_var = tk.StringVar(value=ACCENT_LABELS[orb["accent"]])
+        self.orb_mode_var = tk.StringVar(value=ORB_MODE_LABELS[orb["mode"]])
+        self.orb_demo_var = tk.BooleanVar(value=bool(orb["demo"]))
+        self.orb_position_var = tk.StringVar(value=ORB_POSITION_LABELS[orb["position"]])
+        self.orb_size_var = tk.StringVar(value=size_label(orb["size"]))
         self.menu = tk.Menu(self.win, tearoff=0)
         self.menu.add_command(label="Open Ultron", command=open_hud)
         self.menu.add_command(label="Text input", command=self.show_text_input)
@@ -1077,8 +1096,28 @@ class Widget:
         self._init_hover()
         self._frame()
 
-    def _render_mode(self, mode: str, white: bool = False) -> None:
-        key = "white" if white else mode
+    def _clamp_pos(self, x: int, y: int, sw: int, sh: int) -> tuple[int, int]:
+        if _MAC:
+            x = min(max(0, x), max(0, sw - self.size_px))
+            y = min(max(0, y), max(0, sh - self.size_px))
+        else:
+            # keep it on screen, counting every monitor (the virtual desktop)
+            m = ctypes.windll.user32.GetSystemMetrics
+            vx, vy, vw, vh = m(76), m(77), m(78), m(79)
+            x = min(max(vx, x), vx + vw - self.size_px)
+            y = min(max(vy, y), vy + vh - self.size_px)
+        self.win.geometry(f"{self.size_px}x{self.size_px}+{x}+{y}")
+        return x, y
+
+    def _render_mode(
+        self,
+        key: str,
+        mode: str,
+        white: bool,
+        accent: str,
+        orb_mode: str,
+        size_px: int,
+    ) -> None:
         with self._render_lock:
             if key in self._rendered_modes:
                 return
@@ -1086,11 +1125,13 @@ class Widget:
 
         def render():
             try:
-                colors = colors_for_mode(mode, white=white)
+                colors = colors_for_mode(mode, white=white, accent=accent)
+                make_frames = classic_frames if orb_mode == "classic" else orb_frames
                 for st in self.render_states:
                     rgb = colors.get(st, colors["idle"])
-                    orb = orb_frames(rgb, self.SIZE, active=st in self.ACTIVE)
-                    edge = edge_frames(rgb, EDGE_SIZE, active=st in self.ACTIVE)
+                    active = st in self.ACTIVE
+                    orb = make_frames(rgb, size_px, active=active)
+                    edge = edge_frames(rgb, EDGE_SIZE, active=active)
                     with self._render_lock:
                         self.pil[(key, st)] = orb
                         self.pil_edge[(key, st)] = edge
@@ -1193,6 +1234,103 @@ class Widget:
                         self._hover_leave(),
                     ),
                 )
+            tk.Label(
+                card,
+                text="Quick settings",
+                bg=bg,
+                fg="#9a9aa2",
+                font=("Segoe UI", 9, "bold"),
+                anchor="w",
+            ).pack(fill="x", padx=4, pady=(8, 2))
+            accent_by_label = {v: k for k, v in ACCENT_LABELS.items()}
+            mode_by_label = {v: k for k, v in ORB_MODE_LABELS.items()}
+            pos_by_label = {v: k for k, v in ORB_POSITION_LABELS.items()}
+
+            def add_option(row_label, var, values, command):
+                rowf = tk.Frame(card, bg=bg)
+                rowf.pack(fill="x", pady=1)
+                tk.Label(
+                    rowf,
+                    text=row_label,
+                    bg=bg,
+                    fg="#c9c9d1",
+                    font=("Segoe UI", 9),
+                    width=9,
+                    anchor="w",
+                ).pack(side="left", padx=4)
+                om = tk.OptionMenu(
+                    rowf,
+                    var,
+                    *values,
+                    command=command,
+                )
+                om.configure(
+                    bg="#22242b",
+                    fg="#f2f2f4",
+                    activebackground="#2b2d35",
+                    activeforeground="#f2f2f4",
+                    highlightthickness=0,
+                    bd=0,
+                    font=("Segoe UI", 9),
+                )
+                om["menu"].configure(
+                    bg="#17181c",
+                    fg="#f2f2f4",
+                    activebackground="#2b2d35",
+                    activeforeground="#f2f2f4",
+                )
+                om.pack(side="left", fill="x", expand=True)
+
+            tk.Checkbutton(
+                card,
+                text="Show orb",
+                variable=self.orb_show_var,
+                command=lambda: self.app.set_orb_visible(bool(self.orb_show_var.get())),
+                bg=bg,
+                fg="#f2f2f4",
+                selectcolor="#22242b",
+                activebackground=bg,
+                activeforeground="#f2f2f4",
+                font=("Segoe UI", 9),
+                anchor="w",
+            ).pack(fill="x", padx=4)
+            add_option(
+                "Accent",
+                self.orb_accent_var,
+                list(ACCENT_LABELS.values()),
+                lambda label: self._orb_setting(accent=accent_by_label[label]),
+            )
+            add_option(
+                "Orb",
+                self.orb_mode_var,
+                list(ORB_MODE_LABELS.values()),
+                lambda label: self._orb_setting(mode=mode_by_label[label]),
+            )
+            tk.Checkbutton(
+                card,
+                text="Demo (tour every state)",
+                variable=self.orb_demo_var,
+                command=lambda: self._orb_setting(demo=bool(self.orb_demo_var.get())),
+                bg=bg,
+                fg="#f2f2f4",
+                selectcolor="#22242b",
+                activebackground=bg,
+                activeforeground="#f2f2f4",
+                font=("Segoe UI", 9),
+                anchor="w",
+            ).pack(fill="x", padx=4)
+            add_option(
+                "Position",
+                self.orb_position_var,
+                list(ORB_POSITION_LABELS.values()),
+                lambda label: self._orb_setting(position=pos_by_label[label]),
+            )
+            add_option(
+                "Size",
+                self.orb_size_var,
+                [name for _value, name in ORB_SIZE_CHOICES],
+                lambda label: self._orb_setting(size=size_value(label)),
+            )
             win.bind("<Enter>", self._hover_enter)
             win.bind("<Leave>", self._hover_leave)
             self.hover = win
@@ -1204,9 +1342,9 @@ class Widget:
         sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
         x = wx - width - 10
         if x < 0:
-            x = wx + self.SIZE + 10
+            x = wx + self.size_px + 10
         x = min(max(0, x), max(0, sw - width))
-        y = min(max(0, wy + (self.SIZE - height) // 2), max(0, sh - height))
+        y = min(max(0, wy + (self.size_px - height) // 2), max(0, sh - height))
         self.hover.geometry(f"{width}x{height}+{x}+{y}")
         self.hover.deiconify()
         self.hover_visible = True
@@ -1228,6 +1366,23 @@ class Widget:
             self.app.ask_async(prompt)
         else:
             self.app.toggle_widget()
+
+    def _orb_setting(self, **partial) -> None:
+        self.app.set_orb_settings(partial)
+
+    def _sync_orb_vars(self, orb: dict) -> None:
+        """Keep the Quick settings controls in step with the saved orb look."""
+        pairs = (
+            (self.orb_accent_var, ACCENT_LABELS[orb["accent"]]),
+            (self.orb_mode_var, ORB_MODE_LABELS[orb["mode"]]),
+            (self.orb_position_var, ORB_POSITION_LABELS[orb["position"]]),
+            (self.orb_size_var, size_label(orb["size"])),
+        )
+        for var, value in pairs:
+            if var.get() != value:
+                var.set(value)
+        if bool(self.orb_demo_var.get()) != bool(orb["demo"]):
+            self.orb_demo_var.set(bool(orb["demo"]))
 
     def toggle_text_input(self):
         if self.text_visible:
@@ -1396,6 +1551,9 @@ class Widget:
     def _up(self, _e):
         if self.press and self.press[4]:
             self.app.s["widget_pos"] = [self.win.winfo_x(), self.win.winfo_y()]
+            orb = normalize_orb_settings(self.app.s.get("orb"))
+            orb["position"] = "free"
+            self.app.s["orb"] = orb
             save_settings(self.app.s)
         else:
             open_hud()
@@ -1415,11 +1573,45 @@ class Widget:
         meeting = bool(self.app.s.get("meeting_mode"))
         if self.meeting_var.get() != meeting:
             self.meeting_var.set(meeting)
+        orb = normalize_orb_settings(self.app.s.get("orb"))
+        self._sync_orb_vars(orb)
+        visible = bool(self.app.s.get("widget", True))
+        if bool(self.orb_show_var.get()) != visible:
+            self.orb_show_var.set(visible)
+        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        want_size = orb_pixel_size(orb["size"], sw, sh, self.dpi_scale)
+        layout_key = (orb["position"], want_size)
+        if layout_key != self._layout_key:
+            resized = want_size != self.size_px
+            self.size_px = want_size
+            self.canvas.config(width=want_size, height=want_size)
+            if resized:
+                self.frames.clear()
+                self.edge_frames.clear()
+                self._fade_from = None
+            if orb["position"] != "free":
+                px, py = orb_position(
+                    orb["position"], sw, sh, want_size, bottom_margin=90
+                )
+            else:
+                px, py = self.win.winfo_x(), self.win.winfo_y()
+            px, py = self._clamp_pos(px, py, sw, sh)
+            self.app.s["widget_pos"] = [px, py]
+            self._layout_key = layout_key
         target_mode = getattr(self.app, "effective_mode", None) or mode_for_choice(
             choice
         )
-        self._render_mode(target_mode, transparent)
-        target_key = "white" if transparent else target_mode
+        target_key = orb_scene_key(
+            target_mode, transparent, orb["accent"], orb["mode"], self.size_px
+        )
+        self._render_mode(
+            target_key,
+            target_mode,
+            transparent,
+            orb["accent"],
+            orb["mode"],
+            self.size_px,
+        )
         if self._mode_key is None:
             self._mode_key = target_key
             mode_key = target_key
@@ -1438,6 +1630,8 @@ class Widget:
                 mode_key = self._mode_key
         else:
             mode_key = self._mode_key
+        demo = bool(orb["demo"])
+        shown_state = demo_state(time.monotonic()) if demo else state
         visible = self.app.s.get("widget", True)
         if visible != self.shown:
             (self.win.deiconify if visible else self.win.withdraw)()
@@ -1449,13 +1643,15 @@ class Widget:
         from PIL import Image, ImageTk
 
         if visible:
-            self.win.attributes("-topmost", True, "-alpha", self.ALPHA[state])
+            self.win.attributes(
+                "-topmost", True, "-alpha", 1.0 if demo else self.ALPHA[shown_state]
+            )
             if self.edge_shown:
                 self.edge.withdraw()
                 self.edge_shown = False
                 self.edge_open = 0.0
             for st in (
-                state,
+                shown_state,
                 "idle",
             ):  # the idle look stands in until this state's frames are drawn
                 if (mode_key, st) not in self.frames:
@@ -1465,13 +1661,13 @@ class Widget:
                         self.frames[(mode_key, st)] = [
                             ImageTk.PhotoImage(f) for f in pil
                         ]
-            frames = self.frames.get((mode_key, state)) or self.frames.get(
+            frames = self.frames.get((mode_key, shown_state)) or self.frames.get(
                 (mode_key, "idle")
             )
             if frames:
                 self.tick += 1
                 i = (
-                    self.tick if state in self.ACTIVE else self.tick // 2
+                    self.tick if shown_state in self.ACTIVE else self.tick // 2
                 )  # calm states turn slowly
                 blended = False
                 if self._fade_from is not None:
@@ -1482,12 +1678,12 @@ class Widget:
                     else:
                         old_mode = self._fade_from
                         with self._render_lock:
-                            old_pil = self.pil.get((old_mode, state)) or self.pil.get(
-                                (old_mode, "idle")
-                            )
-                            new_pil = self.pil.get((mode_key, state)) or self.pil.get(
-                                (mode_key, "idle")
-                            )
+                            old_pil = self.pil.get(
+                                (old_mode, shown_state)
+                            ) or self.pil.get((old_mode, "idle"))
+                            new_pil = self.pil.get(
+                                (mode_key, shown_state)
+                            ) or self.pil.get((mode_key, "idle"))
                         if old_pil and new_pil:
                             progress = elapsed / ORB_FADE_S
                             frame = Image.blend(
@@ -1503,7 +1699,7 @@ class Widget:
         else:
             # The orb is hidden: dock a small glowing handle at the right edge.
             # It slides out when the pointer comes close, and a click opens the HUD.
-            for st in (state, "idle"):
+            for st in (shown_state, "idle"):
                 if (mode_key, st) not in self.edge_frames:
                     with self._render_lock:
                         pil = self.pil_edge.get((mode_key, st))
@@ -1511,12 +1707,14 @@ class Widget:
                         self.edge_frames[(mode_key, st)] = [
                             ImageTk.PhotoImage(f) for f in pil
                         ]
-            eframes = self.edge_frames.get((mode_key, state)) or self.edge_frames.get(
-                (mode_key, "idle")
-            )
+            eframes = self.edge_frames.get(
+                (mode_key, shown_state)
+            ) or self.edge_frames.get((mode_key, "idle"))
             if eframes:
                 self.edge_tick += 1
-                ei = self.edge_tick if state in self.ACTIVE else self.edge_tick // 2
+                ei = (
+                    self.edge_tick if shown_state in self.ACTIVE else self.edge_tick // 2
+                )
                 self.edge_canvas.itemconfigure(
                     self.edge_img, image=eframes[ei % len(eframes)]
                 )
@@ -1561,6 +1759,7 @@ class UltronApp:
 
     def __init__(self):
         self.s = load_settings()
+        self.s["orb"] = normalize_orb_settings(self.s.get("orb"))
         self.mouth = Mouth(self.s)
         self.brain = Brain(self.mouth)
         self.ears = Ears(self)
@@ -1620,6 +1819,7 @@ class UltronApp:
                         "power_choice": normalize_choice(self.s.get("power_mode")),
                         "transparent_orb": bool(self.s.get("transparent_orb")),
                         "meeting_mode": bool(self.s.get("meeting_mode")),
+                        "orb": normalize_orb_settings(self.s.get("orb")),
                         "api": API,
                     }
                 )
@@ -1649,38 +1849,50 @@ class UltronApp:
             except (OSError, ValueError):
                 time.sleep(0.4)
                 continue
-            cmd = data.get("cmd")
-            try:
-                if cmd == "open":
-                    open_hud()
-                elif cmd == "open_settings":
-                    self.open_settings()
-                elif cmd == "toggle_widget":
-                    self.toggle_widget()
-                elif cmd == "toggle":
-                    self.toggle(str(data.get("key", "")))
-                elif cmd == "speaking_mode":
-                    self.speaking_mode()
-                elif cmd == "power_mode":
-                    self.set_power_mode(str(data.get("mode", "")))
-                elif cmd == "ask":
-                    self.ask_async(str(data.get("text", "")).strip())
-                elif cmd == "move":
-                    self.s["widget_pos"] = list(data.get("pos") or [])
-                    save_settings(self.s)
-                elif cmd == "mic":
-                    self.s["mic"] = str(data.get("name", ""))
-                    save_settings(self.s)
-                    self.ears.restart.set()
-                    self._tray_state()
-                elif cmd == "autostart":
-                    set_autostart(not autostart_on())
-                    self._tray_state()
-                elif cmd == "quit":
-                    self.quit()
-            except Exception as exc:  # one bad click must not stop the tray
-                log.warning("Tray action %s failed: %s", cmd, exc)
+            self._tray_handle(data)
             time.sleep(0.4)
+
+    def _tray_handle(self, data: dict) -> None:
+        """Apply one tray or orb command."""
+        cmd = data.get("cmd")
+        try:
+            if cmd == "open":
+                open_hud()
+            elif cmd == "open_settings":
+                self.open_settings()
+            elif cmd == "toggle_widget":
+                self.toggle_widget()
+            elif cmd == "show_orb":
+                self.set_orb_visible(bool(data.get("show", True)))
+            elif cmd == "toggle":
+                self.toggle(str(data.get("key", "")))
+            elif cmd == "speaking_mode":
+                self.speaking_mode()
+            elif cmd == "power_mode":
+                self.set_power_mode(str(data.get("mode", "")))
+            elif cmd == "orb_settings":
+                self.set_orb_settings(dict(data.get("orb") or {}))
+            elif cmd == "ask":
+                self.ask_async(str(data.get("text", "")).strip())
+            elif cmd == "move":
+                self.s["widget_pos"] = list(data.get("pos") or [])
+                orb = normalize_orb_settings(self.s.get("orb"))
+                orb["position"] = "free"
+                self.s["orb"] = orb
+                save_settings(self.s)
+                self._tray_state()
+            elif cmd == "mic":
+                self.s["mic"] = str(data.get("name", ""))
+                save_settings(self.s)
+                self.ears.restart.set()
+                self._tray_state()
+            elif cmd == "autostart":
+                set_autostart(not autostart_on())
+                self._tray_state()
+            elif cmd == "quit":
+                self.quit()
+        except Exception as exc:  # one bad click must not stop the tray
+            log.warning("Tray action %s failed: %s", cmd, exc)
 
     def _events(self) -> None:
         """Speak reminders / morning brief and pause while the HUD listens."""
@@ -1702,6 +1914,44 @@ class UltronApp:
                 pass
             time.sleep(float(profile(self.effective_mode)["events_sleep_s"]))
 
+    def _merge_shared_settings(self) -> None:
+        """Pick up Quick settings changes written by the HUD/server."""
+        try:
+            disk = json.loads(SETTINGS.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if not isinstance(disk, dict):
+            return
+        changed = False
+        for key in (
+            "meeting_mode",
+            "transparent_orb",
+            "listening",
+            "private_voice",
+            "power_mode",
+        ):
+            if key not in disk:
+                continue
+            value = (
+                normalize_choice(disk[key])
+                if key == "power_mode"
+                else bool(disk[key])
+            )
+            if self.s.get(key) != value:
+                self.s[key] = value
+                changed = True
+        if not changed:
+            return
+        if self.s.get("meeting_mode") or not self.s.get("listening"):
+            self.mouth.stop()
+        self.effective_mode = mode_for_choice(self.s.get("power_mode"))
+        self._tray_state()
+
+    def _quick_sync(self) -> None:
+        while not self.done:
+            self._merge_shared_settings()
+            time.sleep(0.8)
+
     def _power_watch(self) -> None:
         """In Automatic mode, follow adapter and battery changes."""
         while not self.done:
@@ -1715,6 +1965,25 @@ class UltronApp:
                 time.sleep(float(profile(effective)["power_check_s"]))
             else:
                 time.sleep(10.0)
+
+    def set_orb_settings(self, partial: dict) -> None:
+        """Save orb look changes from Quick settings and tell the orb."""
+        current = normalize_orb_settings(self.s.get("orb"))
+        orb = normalize_orb_settings({**current, **dict(partial or {})})
+        if orb == current:
+            return
+        self.s["orb"] = orb
+        save_settings(self.s)
+        self._tray_state()
+
+    def set_orb_visible(self, show: bool) -> None:
+        """Show or hide the floating orb from Quick settings or the tray."""
+        visible = bool(show)
+        if bool(self.s.get("widget", True)) == visible:
+            return
+        self.s["widget"] = visible
+        save_settings(self.s)
+        self._tray_state()
 
     def set_power_mode(self, choice: str) -> None:
         """Save a power mode and tell the tray/orb about it."""
@@ -1914,6 +2183,9 @@ class UltronApp:
         threading.Thread(target=self._events, daemon=True, name="ultron-events").start()
         threading.Thread(
             target=self._power_watch, daemon=True, name="ultron-power"
+        ).start()
+        threading.Thread(
+            target=self._quick_sync, daemon=True, name="ultron-quick-sync"
         ).start()
         threading.Thread(target=self.ears.run, daemon=True, name="ultron-ears").start()
         self.mouth.say("Ultron online.")

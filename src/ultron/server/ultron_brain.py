@@ -1386,6 +1386,33 @@ def ultron_quick_settings_save(
     return {"enabled": quick_actions.save_enabled(req.enabled)}
 
 
+class _QuickControlRequest(BaseModel):
+    key: str
+    value: Any = None
+
+
+@ultron_router.get("/v1/ultron/quick_controls")
+def ultron_quick_controls(request: Request) -> dict[str, Any]:
+    """Quick settings switches shared with the desktop app."""
+    _check(request)
+    from ultron import quick_controls
+
+    return quick_controls.state()
+
+
+@ultron_router.post("/v1/ultron/quick_controls")
+def ultron_quick_controls_save(
+    req: _QuickControlRequest, request: Request
+) -> dict[str, Any]:
+    _check(request, json_body=True)
+    from ultron import quick_controls
+
+    try:
+        return quick_controls.set_control(req.key, req.value)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @ultron_router.get("/v1/ultron/events")
 def ultron_events(
     request: Request, client: str = "hud", listening: bool = False

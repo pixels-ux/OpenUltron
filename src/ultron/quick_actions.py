@@ -17,7 +17,7 @@ from typing import Any
 from ultron.core.paths import get_config_dir
 
 QUICK_ACTIONS = (
-    ("Where am I?", "What am I looking at right now?"),
+    ("System check", "Check my system status: battery, CPU, memory and disk."),
     ("What time is it?", "What time is it?"),
     ("Play / pause music", "Pause the music"),
     ("Mute sound", "Mute the sound"),
@@ -42,6 +42,9 @@ def load_enabled() -> list[str]:
     if not isinstance(data, dict) or not isinstance(data.get("enabled"), list):
         return list(_LABELS)
     wanted = {str(x) for x in data["enabled"]}
+    # Older settings may still list the removed "Where am I?" action.
+    if "Where am I?" in wanted:
+        wanted.add("System check")
     return [label for label in _LABELS if label in wanted]
 
 

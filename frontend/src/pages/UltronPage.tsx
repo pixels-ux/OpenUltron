@@ -3,9 +3,10 @@ import type React from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { History, Mic, MicOff, Send, Settings2, Square, X } from 'lucide-react';
 import { authHeaders, synthesizeSpeech, transcribeAudio } from '../lib/api';
-import { drawSphere, fire, makeMesh } from '../lib/neuralSphere';
-import { NeuralOrb } from '../lib/neuralOrb';
-import { OrbParams, demoFrame, resolveOrbState, splitStatusFrames, type Effort, type OrbEvent, type OrbState } from '../lib/orbStates';
+import { splitStatusFrames, type Effort, type OrbEvent, type OrbState } from '../lib/orbStates';
+import { useAppStore } from '../lib/store';
+import { ACCENTS, type Accent } from '../lib/orbSettings';
+import { Orb, OrbVisual } from '../components/Orb';
 
 /**
  * Ultron voice mode — a holographic HUD around a reactive core.
@@ -17,17 +18,6 @@ import { OrbParams, demoFrame, resolveOrbState, splitStatusFrames, type Effort, 
 
 type Phase = 'idle' | 'listening' | 'thinking' | 'speaking';
 type Line = { id?: number; role: 'user' | 'ultron' | 'system'; text: string; meta?: string };
-
-const ACCENTS = {
-  ultron: { label: 'Ultron red', c: '#ff2a1f' },
-  neon: { label: 'Neon blue', c: '#2f9bff' },
-  arc: { label: 'Arc cyan', c: '#3ee6ff' },
-  crimson: { label: 'Crimson', c: '#ff4d5e' },
-  gold: { label: 'Gold', c: '#ffc247' },
-  emerald: { label: 'Emerald', c: '#3dffa8' },
-  violet: { label: 'Violet', c: '#b388ff' },
-} as const;
-type Accent = keyof typeof ACCENTS;
 
 const KOKORO_VOICES = [
   ['bm_george', 'George — British male'],
@@ -209,6 +199,7 @@ export function UltronPage() {
   const [enabledQuick, setEnabledQuick] = useState<string[]>([]);
   const [focusQuick, setFocusQuick] = useState(false);
   const quickSettingsRef = useRef<HTMLFieldSetElement>(null);
+  const handledAskRef = useRef<string | null>(null);
   const loadQuickSettings = useCallback(() => {
     fetch('/v1/ultron/quick_settings', { headers: authHeaders() })
       .then((r) => (r.ok ? r.json() : null))
@@ -296,17 +287,32 @@ export function UltronPage() {
   const [now, setNow] = useState(() => new Date());
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
 
-  const canvasRef = useRef<HTMLCanvasElement>(null);
   const logRef = useRef<HTMLDivElement>(null);
   const lineIdRef = useRef(0);
   const phaseRef = useRef<Phase>('idle');
   const levelRef = useRef(0);
   // What the orb reacts to beyond the phase: effort and tools from the brain's
   // status frames, and one-off beats (performance.now() times).
-  const orbRef = useRef({ effort: 'easy' as Effort, tools: 0, wakeAt: -Infinity, doneAt: -Infinity, errorAt: -Infinity });
-  const orbBeat = useCallback((beat: 'wakeAt' | 'doneAt' | 'errorAt') => {
-    orbRef.current[beat] = performance.now();
+  const orbRef = useRef({ effort: 'easy' as Effort, tools: 0 });
+
+  const orbBeat = useCallback(() => {
+    // no-op: one-off beats are now handled as direct effort/state changes
   }, []);
+
+  const setOrbState = useAppStore.getState().setOrbState;
+  const orbOpen = useAppStore((s) => s.orbOpen);
+  const setOrbOpen = useAppStore((s) => s.setOrbOpen);
+  const orbSettings = useAppStore((s) => s.orbSettings);
+  const setOrbSettings = useAppStore((s) => s.setOrbSettings);
+  const setWhiteOrb = (white: boolean) => {
+    setOrbSettings({ white });
+    fetch('/v1/ultron/quick_controls', {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ key: 'transparent_orb', value: white }),
+    }).catch(() => undefined);
+  };
+  const orbDemo = useAppStore((s) => s.orbState.demo);
 
   const ctxRef = useRef<AudioContext | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -349,8 +355,22 @@ export function UltronPage() {
       } catch {
         /* private mode: settings just don't persist */
       }
+      window.dispatchEvent(new Event('ultron-settings'));
       return next;
     });
+
+  useEffect(() => {
+    const sync = () => setSettings(loadSettings());
+    window.addEventListener('ultron-settings', sync);
+    return () => window.removeEventListener('ultron-settings', sync);
+  }, []);
+
+  // /ultron?orbdemo opens the demo tour once; Quick settings can stop it again.
+  useEffect(() => {
+    if (new URLSearchParams(location.search).has('orbdemo')) {
+      useAppStore.getState().setOrbState({ demo: true });
+    }
+  }, [location.search]);
 
   const go = useCallback((p: Phase) => {
     phaseRef.current = p;
@@ -582,7 +602,7 @@ export function UltronPage() {
     [],
   );
 
-  const interrupt = useCallback(() => {
+     const interrupt = useCallback(() => {
     runIdRef.current++;
     orbRef.current.tools = 0;
     orbRef.current.effort = 'easy';
@@ -609,6 +629,7 @@ export function UltronPage() {
       orbRef.current.effort = 'easy';
       orbRef.current.tools = 0;
       go('thinking');
+      orbRef.current.effort = 'normal';
       say({ role: 'user', text });
 
       historyRef.current.push({ role: 'user', content: text });
@@ -640,6 +661,7 @@ export function UltronPage() {
           if (phaseRef.current !== 'speaking') {
             setStats((st) => ({ ...st, firstWord: performance.now() - t0 }));
             go('speaking');
+            orbRef.current.effort = 'hard';
           }
           if (s.engine !== 'browser' && blob) await playKokoro(blob, runId);
           else await playBrowser(clean, runId);
@@ -697,11 +719,16 @@ export function UltronPage() {
           const dec = new TextDecoder();
           let partial = '';
           const onEvent = (ev: OrbEvent) => {
-            if (runId !== runIdRef.current) return;
+                        if (runId !== runIdRef.current) return;
             const o = orbRef.current;
             if (ev.type === 'effort') o.effort = ev.level;
             else if (ev.type === 'tool') o.tools = Math.max(0, o.tools + (ev.phase === 'start' ? 1 : -1));
-            else if (ev.type === 'error') orbBeat('errorAt');
+            else if (ev.type === 'error') {
+              o.effort = 'easy';
+              o.tools = 0;
+            }
+
+      
           };
           for (;;) {
             const { done, value } = await reader.read();
@@ -726,7 +753,13 @@ export function UltronPage() {
           break;
         } catch (e) {
           if (runId !== runIdRef.current) return;
-          if (full) break; // never splice a reply from two models
+          if (full) {
+            orbRef.current.effort = 'easy';
+            orbRef.current.tools = 0;
+            go('idle');
+            break;
+          }
+
           // Insert the notice above the reply line that deltas fill.
           const note: Line = { id: ++lineIdRef.current, role: 'system', text: `Cloud unavailable, using local model (${(e as Error).message}).` };
           setLog((l) => {
@@ -737,7 +770,9 @@ export function UltronPage() {
         }
       }
       if (!full && runId === runIdRef.current) {
-        orbBeat('errorAt');
+        orbRef.current.effort = 'easy';
+        orbRef.current.tools = 0;
+        go('idle');
         const note: Line = { id: ++lineIdRef.current, role: 'system', text: 'No model answered. Check OmniRoute and Ollama.' };
         setLog((l) => {
           const idx = l.findIndex((x) => x.id === replyId);
@@ -749,7 +784,8 @@ export function UltronPage() {
       await playing;
 
       if (runId !== runIdRef.current) return;
-      if (full) orbBeat('doneAt');
+
+
       orbRef.current.effort = 'easy';
       // History goes back to the cloud, so store it without the creator's name.
       historyRef.current.push({ role: 'assistant', content: cleanForSpeech(full) });
@@ -816,12 +852,18 @@ export function UltronPage() {
         // FOLLOW_UP_MS of Ultron finishing a reply are heard directly.
         const awake = Date.now() < awakeRef.current;
         if (!awake && !WAKE.test(said)) return ignore('no “Ultron” wake word — turn it off in Settings to talk freely');
-        if (!awake) orbBeat('wakeAt');
+                  if (!awake) {
+            orbRef.current.effort = 'easy';
+            orbRef.current.tools = 0;
+          }
+
         said = said.replace(new RegExp(`^.*?${WAKE.source}[,.!?]?\\s*`, 'i'), '') || 'Yes?';
       }
       await respond(said);
     },
-    [interrupt, orbBeat, respond, resume],
+        [interrupt, respond, 
+    // orbBeat is no longer wired into the voice page's shared-orb state writes
+    resume],
   );
   heardRef.current = (said) => void handleHeard(said);
   bargeRef.current = () => {
@@ -838,7 +880,8 @@ export function UltronPage() {
       const { text } = await transcribeAudio(blob, 'utterance.webm');
       await handleHeard(text || '');
     } catch (e) {
-      orbBeat('errorAt');
+      orbRef.current.effort = 'easy';
+      orbRef.current.tools = 0;
       say({ role: 'system', text: `Didn't catch that: ${(e as Error).message}` });
       resume();
     }
@@ -864,7 +907,8 @@ export function UltronPage() {
       vadRef.current.floor = 0.01;
       if (phaseRef.current === 'idle') resume();
     } catch (e) {
-      orbBeat('errorAt');
+      orbRef.current.effort = 'easy';
+      orbRef.current.tools = 0;
       say({ role: 'system', text: `Microphone unavailable: ${(e as Error).message}` });
     } finally {
       micStartingRef.current = false;
@@ -926,6 +970,33 @@ export function UltronPage() {
     navigate({ pathname: '/ultron', search: search ? `?${search}` : '' }, { replace: true });
     setShowSettings(true);
     setFocusQuick(true);
+  }, [location.search, navigate]);
+
+  // A Quick action asks its question here, once, without pressing the mic.
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const ask = params.get('ask');
+    if (ask === null) {
+      handledAskRef.current = null;
+      return;
+    }
+    if (handledAskRef.current === ask) return; // React Strict Mode runs effects twice
+    handledAskRef.current = ask;
+    params.delete('ask');
+    const search = params.toString();
+    navigate({ pathname: '/ultron', search: search ? `?${search}` : '' }, { replace: true });
+    if (ask.trim()) void respond(ask);
+  }, [location.search, navigate, respond]);
+
+  // "Type a message" from Quick settings lands here with the text box focused.
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    if (params.get('text') !== '1') return;
+    params.delete('text');
+    const search = params.toString();
+    navigate({ pathname: '/ultron', search: search ? `?${search}` : '' }, { replace: true });
+    setShowSettings(false);
+    window.requestAnimationFrame(() => document.getElementById('jv-input')?.focus());
   }, [location.search, navigate]);
 
   const stopMic = useCallback(() => {
@@ -997,6 +1068,8 @@ export function UltronPage() {
         e.preventDefault();
         onCore();
       } else if (e.key === 'Escape') {
+        // The floating orb Quick settings panel handles its own Escape.
+        if (document.querySelector('.orb-quick')) return;
         if (showSettings) setShowSettings(false);
         else if (actions) setActions(null);
         else {
@@ -1026,20 +1099,9 @@ export function UltronPage() {
     logRef.current?.scrollTo({ top: logRef.current.scrollHeight });
   }, [log]);
 
-  // ------------------------------------------------------- VAD + spectrum loop
+  // ------------------------------------------------------- VAD + spectrum loop + shared orb state
   useEffect(() => {
-    const canvas = canvasRef.current!;
-    // The v3 neural orb needs WebGL2; without it (or if chosen in Settings) the classic web is drawn.
-    const orb = settingsRef.current.orb === 'neural' ? NeuralOrb.create(canvas) : null;
-    const g = orb ? null : canvas.getContext('2d');
     const buf = new Float32Array(1024);
-    const mesh = orb ? null : makeMesh();
-    const orbParams = new OrbParams();
-    const orbDemo = new URLSearchParams(window.location.search).has('orbdemo'); // tour of every state
-    let orbState: OrbState = 'idle';
-    let orbSince = 0;
-    let lastT = 0;
-    let lastPhase = '';
     let raf = 0;
 
     const rms = (a: AnalyserNode | null) => {
@@ -1084,62 +1146,24 @@ export function UltronPage() {
       const target = p === 'speaking' ? speakingLevel : p === 'listening' ? micLevel * 6 : 0;
       levelRef.current += (Math.min(target, 1) - levelRef.current) * 0.25;
       const lvl = levelRef.current;
-      const vibeOn = vibeRef.current && !onBatteryRef.current;
-      const beat = vibeOn ? Math.pow(Math.max(0, Math.sin((t / 1000) * (110 / 60) * Math.PI * 2)), 3) : 0;
 
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const size = canvas.clientWidth;
-      if (canvas.width !== Math.round(size * dpr)) {
-        canvas.width = canvas.height = Math.round(size * dpr);
-      }
-
-      if (orb && !orb.contextLost) {
-        const o = orbRef.current;
-        const tour = orbDemo ? demoFrame(t / 1000) : null;
-        const state = tour?.state ?? resolveOrbState({ phase: p, effort: o.effort, tools: o.tools, wakeAt: o.wakeAt, doneAt: o.doneAt, errorAt: o.errorAt, now: t });
-        if (state !== orbState) {
-          orbState = state;
-          orbSince = t;
-        }
-        const dt = lastT ? (t - lastT) / 1000 : 0;
-        lastT = t;
-        orb.render({
-          t: t / 1000,
-          dt,
-          params: orbParams.step(state, dt),
-          stateAge: (t - orbSince) / 1000,
-          amp: tour ? tour.amp : Math.min(1, (p === 'speaking' ? lvl : 0) + beat * 0.6),
-          listen: tour ? tour.listen : p === 'listening' ? lvl : 0,
-          sinceWake: tour ? tour.sinceWake : (t - o.wakeAt) / 1000,
-          sinceDone: tour ? tour.sinceDone : (t - o.doneAt) / 1000,
-          accent: ACCENTS[settingsRef.current.accent].c,
-        });
-        return;
-      }
-      if (!g || !mesh) return;
-      g.setTransform(dpr, 0, 0, dpr, 0, 0);
-      g.clearRect(0, 0, size, size);
-      const c = size / 2;
-      const col = ACCENTS[settingsRef.current.accent].c;
-
-      // Ultron's mind: synapses fire on each change of state, with the voice, and nonstop while thinking
-      if (p !== lastPhase) {
-        fire(mesh, p === 'thinking' ? 14 : p === 'idle' ? 2 : 8, 6);
-        lastPhase = p;
-      }
-      const rate = p === 'thinking' ? 0.45 : p === 'idle' ? 0.012 : 0.03 + lvl * 0.9 + beat * 0.5;
-      if (Math.random() < rate) fire(mesh, 1 + Math.floor((lvl + beat * 0.5) * 3), 4);
-      drawSphere(g, mesh, c, size * 0.26, t, Math.min(1, lvl + beat * 0.6), col);
+      // Publish the shared orb state each frame. Demo comes from the store so
+      // the Quick settings and Settings checkboxes both control it.
+      setOrbState({
+        phase: p,
+        level: lvl,
+        effort: orbRef.current.effort,
+      });
+      // Keep effort reset so the orb does not stay stuck in a hard state.
+      orbRef.current.effort = 'easy';
+      orbRef.current.tools = 0;
     };
     raf = requestAnimationFrame(frame);
-    return () => {
-      cancelAnimationFrame(raf);
-      orb?.dispose();
-    };
-  }, [finishUtterance, startRecorder, stopRecorder, settings.orb]);
+    return () => cancelAnimationFrame(raf);
+  }, [finishUtterance, startRecorder, stopRecorder]);
 
   // ------------------------------------------------------------------- view
-  const accent = ACCENTS[settings.accent].c;
+  const accent = orbSettings.white ? '#e7ecf3' : ACCENTS[settings.accent].c;
   const listening = !!streamRef.current && phase !== 'idle';
   const statusText = meetingMode
     ? 'Meeting mode · text only'
@@ -1154,13 +1178,24 @@ export function UltronPage() {
         thinking: 'Processing',
         speaking: 'Speaking',
       }[phase];
+  const orbPx = orbSettings.size === 'small'
+    ? 96
+    : Math.round(Math.min(window.innerHeight, window.innerWidth) * orbSettings.size);
+  const nearTop = orbOpen && (orbSettings.position === 'top-right' || orbSettings.position === 'top-left');
+  const headerStyle: React.CSSProperties | undefined = nearTop
+    ? {
+        paddingRight: orbSettings.position === 'top-right' ? orbPx + 26 : undefined,
+        paddingLeft: orbSettings.position === 'top-left' ? orbPx + 26 : undefined,
+      }
+    : undefined;
 
   return (
     <div className={`jv jv-${phase}${vibe ? ' jv-vibe' : ''}`} style={{ '--acc': accent } as React.CSSProperties}>
       <style>{CSS}</style>
       <div className="jv-grid" aria-hidden />
+      <Orb />
 
-      <header className="jv-top">
+      <header className="jv-top" style={headerStyle}>
         <div>
           <div className="jv-brand">U·L·T·R·O·N</div>
           <div className="jv-sub">Neural interface · online</div>
@@ -1219,8 +1254,7 @@ export function UltronPage() {
               <circle cx="200" cy="200" r="112" strokeWidth="1" opacity=".5" />
               <g className="jv-spin"><circle cx="200" cy="200" r="132" strokeWidth="4" strokeDasharray="90 740" /></g>
             </svg>
-            {/* remounted when the orb style changes: a canvas keeps its first context type */}
-            <canvas key={settings.orb} ref={canvasRef} className="jv-canvas" />
+            <OrbVisual accentColor={accent} mode={settings.orb} white={orbSettings.white} />
           </button>
           <div className="jv-status" role="status">
             <span className="jv-dot" />
@@ -1361,6 +1395,94 @@ export function UltronPage() {
             </fieldset>
 
             <fieldset>
+              <legend>Floating orb</legend>
+              <label className="jv-check">
+                <input
+                  type="checkbox"
+                  checked={orbOpen}
+                  onChange={(e) => setOrbOpen(e.target.checked)}
+                />
+                Show orb on every page
+              </label>
+              <label>
+                Orb accent
+                <select
+                  value={settings.accent}
+                  disabled={orbSettings.white}
+                  title="Turn off White orb to change the accent"
+                  onChange={(e) => update({ accent: e.target.value as Accent })}
+                >
+                  <option value="ultron">Ultron red</option>
+                  <option value="neon">Neon blue</option>
+                  <option value="arc">Arc cyan</option>
+                  <option value="crimson">Crimson</option>
+                  <option value="gold">Gold</option>
+                  <option value="emerald">Emerald</option>
+                  <option value="violet">Violet</option>
+                </select>
+              </label>
+              <label>
+                Orb style
+                <select
+                  value={settings.orb}
+                  onChange={(e) => update({ orb: e.target.value as Settings['orb'] })}
+                >
+                  <option value="neural">Neural orb</option>
+                  <option value="classic">Classic orb</option>
+                </select>
+              </label>
+              <label className="jv-check">
+                <input
+                  type="checkbox"
+                  checked={orbSettings.white}
+                  onChange={(e) => setWhiteOrb(e.target.checked)}
+                />
+                White orb
+              </label>
+              <label className="jv-check">
+                <input
+                  type="checkbox"
+                  checked={orbDemo}
+                  onChange={(e) => setOrbState({ demo: e.target.checked })}
+                />
+                Demo (tour every state)
+              </label>
+              <label>
+                Orb position
+                <select
+                  value={orbSettings.position}
+                  onChange={(e) => setOrbSettings({ position: e.target.value as typeof orbSettings.position })}
+                >
+                  {orbSettings.position === 'free' && <option value="free">Custom (drag)</option>}
+                  <option value="top-right">Top right</option>
+                  <option value="top-left">Top left</option>
+                  <option value="bottom-right">Bottom right</option>
+                  <option value="bottom-left">Bottom left</option>
+                  <option value="center">Center</option>
+                </select>
+              </label>
+              <label>
+                Orb size
+                <select
+                  value={String(orbSettings.size)}
+                  onChange={(e) =>
+                    setOrbSettings({
+                      size: e.target.value === 'small' ? 'small' : Number(e.target.value),
+                    })
+                  }
+                >
+                  <option value="small">Small 96px</option>
+                  <option value="0.05">5%</option>
+                  <option value="0.08">8%</option>
+                  <option value="0.12">12%</option>
+                  <option value="0.16">16%</option>
+                  <option value="0.24">24%</option>
+                  <option value="0.32">32%</option>
+                </select>
+              </label>
+            </fieldset>
+
+            <fieldset>
               <legend>Theme</legend>
               <div className="jv-swatches">
                 {(Object.keys(ACCENTS) as Accent[]).map((k) => (
@@ -1375,14 +1497,6 @@ export function UltronPage() {
                 ))}
               </div>
             </fieldset>
-
-            <label>
-              Core
-              <select value={settings.orb} onChange={(e) => update({ orb: e.target.value as Settings['orb'] })}>
-                <option value="neural">Neural orb (red dust cloud)</option>
-                <option value="classic">Classic web (no WebGL)</option>
-              </select>
-            </label>
 
             <label>
               Brain
@@ -1508,7 +1622,7 @@ const CSS = `
 .jv-grid{position:absolute;inset:0;pointer-events:none;
   background-image:linear-gradient(color-mix(in srgb,var(--acc) 6%,transparent) 1px,transparent 1px),linear-gradient(90deg,color-mix(in srgb,var(--acc) 6%,transparent) 1px,transparent 1px);
   background-size:56px 56px;mask-image:radial-gradient(ellipse at center,#000 25%,transparent 75%)}
-.jv-top{position:relative;display:flex;justify-content:space-between;align-items:center;padding:18px 24px}
+.jv-top{position:relative;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px 12px;padding:18px 24px}
 .jv-brand{font:600 20px/1 "Cascadia Mono",Consolas,ui-monospace,monospace;letter-spacing:.42em;color:var(--acc);text-shadow:0 0 14px color-mix(in srgb,var(--acc) 60%,transparent)}
 .jv-sub{margin-top:6px;font:12px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.2em;text-transform:uppercase;color:var(--muted)}
 .jv-top-right{display:flex;align-items:center;gap:10px}

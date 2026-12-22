@@ -571,6 +571,7 @@ def test_tray_state_file_has_the_windows_menu_items(tmp_path, monkeypatch):
     assert data["power_choice"] == "balanced"
     assert data["transparent_orb"] is False
     assert data["meeting_mode"] is False
+    assert data["orb"] == desktop.DEFAULT_ORB_SETTINGS
 
 
 def test_transparent_orb_and_meeting_mode_toggles(monkeypatch):
@@ -699,12 +700,48 @@ def test_hover_quick_actions_can_be_changed(tmp_path, monkeypatch):
 
     monkeypatch.setattr(quick_actions, "SETTINGS_FILE", tmp_path / "quick.json")
     all_labels = [label for label, _prompt in quick_actions.QUICK_ACTIONS]
+    assert "Where am I?" not in all_labels
+    assert "System check" in all_labels
     assert quick_actions.load_enabled() == all_labels
     quick_actions.save_enabled(["What time is it?"])
     hover = quick_actions.hover_actions()
     assert hover[0] == ("What time is it?", "What time is it?")
     assert hover[-1] == ("Quick settings", quick_actions.SETTINGS_PROMPT)
     assert quick_actions.load_enabled() == ["What time is it?"]
+
+    # An older saved list with the removed action gets the replacement enabled.
+    (tmp_path / "quick.json").write_text(json.dumps({"enabled": ["Where am I?"]}))
+    assert quick_actions.load_enabled() == ["System check"]
+
+
+def test_quick_controls_share_switches_and_power_mode(tmp_path, monkeypatch):
+    from ultron import power_mode, quick_actions, quick_controls
+
+    monkeypatch.setattr(quick_controls, "SETTINGS", tmp_path / "desktop.json")
+    monkeypatch.setattr(power_mode, "SETTINGS", tmp_path / "desktop.json")
+    monkeypatch.setattr(quick_actions, "SETTINGS_FILE", tmp_path / "quick.json")
+    monkeypatch.setattr(power_mode, "on_battery", lambda: False)
+
+    initial = quick_controls.state()
+    assert initial["meeting_mode"] is False
+    assert initial["white_orb"] is False
+    assert initial["listening"] is True
+    assert initial["power_mode"] == "auto"
+    labels = [a["label"] for a in initial["actions"]]
+    assert "System check" in labels
+    assert "Quick settings" in labels
+    assert {m["value"] for m in initial["power_modes"]} == set(power_mode.CHOICES)
+
+    state = quick_controls.set_control("meeting_mode", True)
+    assert state["meeting_mode"] is True
+    assert power_mode.meeting_mode() is True
+    assert quick_controls.set_control("transparent_orb", True)["white_orb"] is True
+    assert quick_controls.set_control("listening", False)["listening"] is False
+    assert quick_controls.set_control("power_mode", "saver")["power_mode"] == "saver"
+    assert power_mode.current_choice() == "saver"
+    assert quick_controls.set_control("power_mode", "bogus")["power_mode"] == "auto"
+    with pytest.raises(ValueError):
+        quick_controls.set_control("nope", True)
 
 
 def test_open_settings_opens_or_focuses_hud(monkeypatch):
@@ -764,6 +801,279 @@ def test_power_modes_change_background_work_and_colours(tmp_path, monkeypatch):
     assert white["speaking"] == (148, 148, 148)
     assert max(white["idle"]) < 160
     assert white["idle"] != orb_render.colors_for_mode("balanced")["idle"]
+
+
+def test_orb_look_settings_layout_and_frames():
+    from ultron import orb_render
+
+    assert orb_render.normalize_orb_settings(None) == orb_render.DEFAULT_ORB_SETTINGS
+    s = orb_render.normalize_orb_settings(
+        {
+            "accent": "neon",
+            "mode": "classic",
+            "demo": 1,
+            "position": "center",
+            "size": 0.12,
+        }
+    )
+    assert s == {
+        "accent": "neon",
+        "mode": "classic",
+        "demo": True,
+        "position": "center",
+        "size": 0.12,
+    }
+    bad = orb_render.normalize_orb_settings(
+        {"accent": "nope", "mode": "nope", "position": "nope", "size": 9}
+    )
+    assert bad["accent"] == "power"
+    assert bad["mode"] == "neural"
+    assert bad["position"] == "top-right"
+    assert bad["size"] == 0.32
+    assert orb_render.orb_pixel_size("small", 1440, 900) == 96
+    assert orb_render.orb_pixel_size(0.12, 1440, 900) == 108
+    assert orb_render.orb_position("top-left", 1440, 900, 96) == (24, 24)
+    assert orb_render.orb_position("center", 1440, 900, 96) == (672, 402)
+    assert orb_render.orb_scene_key("balanced", False, "neon", "classic", 96) == (
+        "neon:classic:96"
+    )
+    assert orb_render.orb_scene_key("balanced", True, "neon", "classic", 96) == (
+        "white:classic:96"
+    )
+    accent_colors = orb_render.colors_for_mode("balanced", accent="neon")
+    assert accent_colors["idle"] == orb_render.ACCENTS["neon"][1]
+    assert orb_render.colors_for_mode("balanced")["idle"] == (40, 150, 255)
+    assert orb_render.demo_state(0) == "idle"
+    assert orb_render.demo_state(3.0) == "starting"
+    classic = orb_render.classic_frames((255, 42, 31), 48, n=2)
+    assert len(classic) == 2
+    assert classic[0].size == (48, 48)
+    assert classic[0].mode == "RGBA"
+
+
+def test_set_orb_settings_saves_and_updates_tray(monkeypatch):
+    from ultron import ultron_desktop as desktop
+
+    app = desktop.UltronApp.__new__(desktop.UltronApp)
+    app.s = {"orb": dict(desktop.DEFAULT_ORB_SETTINGS)}
+    saved, updates = [], []
+    monkeypatch.setattr(desktop, "save_settings", lambda s: saved.append(dict(s)))
+    app._tray_state = lambda: updates.append(dict(app.s["orb"]))
+    app.set_orb_settings(
+        {
+            "accent": "neon",
+            "mode": "classic",
+            "demo": True,
+            "position": "center",
+            "size": 0.12,
+        }
+    )
+    assert app.s["orb"] == {
+        "accent": "neon",
+        "mode": "classic",
+        "demo": True,
+        "position": "center",
+        "size": 0.12,
+    }
+    assert saved and updates == [app.s["orb"]]
+    app.set_orb_settings({"accent": "neon"})
+    assert len(saved) == 1
+
+
+def test_tray_orb_settings_command_changes_each_control(monkeypatch):
+    from ultron import ultron_desktop as desktop
+
+    app = desktop.UltronApp.__new__(desktop.UltronApp)
+    app.s = {
+        "orb": dict(desktop.DEFAULT_ORB_SETTINGS),
+        "widget": True,
+        "widget_pos": [0, 0],
+    }
+    saved, updates = [], []
+    monkeypatch.setattr(desktop, "save_settings", lambda s: saved.append(dict(s)))
+    app._tray_state = lambda: updates.append(dict(app.s["orb"]))
+
+    for partial, key, expected in (
+        ({"accent": "gold"}, "accent", "gold"),
+        ({"mode": "classic"}, "mode", "classic"),
+        ({"demo": True}, "demo", True),
+        ({"position": "center"}, "position", "center"),
+        ({"size": 0.12}, "size", 0.12),
+    ):
+        before = len(saved)
+        app._tray_handle({"cmd": "orb_settings", "orb": partial})
+        assert app.s["orb"][key] == expected
+        assert len(saved) == before + 1
+        assert updates[-1] == app.s["orb"]
+
+    app._tray_handle({"cmd": "orb_settings", "orb": {"accent": "nope"}})
+    assert app.s["orb"]["accent"] == "power"
+
+
+def test_tray_show_orb_and_move_commands(monkeypatch):
+    from ultron import ultron_desktop as desktop
+
+    app = desktop.UltronApp.__new__(desktop.UltronApp)
+    app.s = {
+        "orb": dict(desktop.DEFAULT_ORB_SETTINGS),
+        "widget": True,
+        "widget_pos": [0, 0],
+    }
+    saved, states = [], []
+    monkeypatch.setattr(desktop, "save_settings", lambda s: saved.append(dict(s)))
+    app._tray_state = lambda: states.append((app.s.get("widget"), app.s.get("orb")))
+
+    app._tray_handle({"cmd": "show_orb", "show": False})
+    assert app.s["widget"] is False
+    app._tray_handle({"cmd": "show_orb", "show": True})
+    assert app.s["widget"] is True
+    app._tray_handle({"cmd": "move", "pos": [320, 180]})
+    assert app.s["widget_pos"] == [320, 180]
+    assert app.s["orb"]["position"] == "free"
+    assert len(saved) == 3
+    assert states[-1][1]["position"] == "free"
+
+
+def test_tray_poll_reads_and_applies_file(tmp_path, monkeypatch):
+    from ultron import ultron_desktop as desktop
+
+    cmd_file = tmp_path / "tray_cmd.json"
+    cmd_file.write_text(json.dumps({"cmd": "orb_settings", "orb": {"accent": "arc"}}))
+    monkeypatch.setattr(desktop, "TRAY_CMD", cmd_file)
+    app = desktop.UltronApp.__new__(desktop.UltronApp)
+    app.done = False
+    app.s = {"orb": dict(desktop.DEFAULT_ORB_SETTINGS), "widget": True}
+    monkeypatch.setattr(desktop, "save_settings", lambda s: None)
+    app._tray_state = lambda: None
+
+    def stop(_seconds):
+        app.done = True
+
+    monkeypatch.setattr(desktop.time, "sleep", stop)
+    app._tray_poll()
+    assert not cmd_file.exists()
+    assert app.s["orb"]["accent"] == "arc"
+
+
+def test_windows_orb_quick_settings_controls_forward_each_setting():
+    from types import SimpleNamespace
+
+    from ultron import ultron_desktop as desktop
+
+    class Var:
+        def __init__(self, value):
+            self.value = value
+
+        def get(self):
+            return self.value
+
+        def set(self, value):
+            self.value = value
+
+    changed = []
+    widget = desktop.Widget.__new__(desktop.Widget)
+    widget.app = SimpleNamespace(set_orb_settings=changed.append)
+    widget._orb_setting(accent="violet")
+    widget._orb_setting(mode="classic")
+    widget._orb_setting(demo=True)
+    widget._orb_setting(position="top-left")
+    widget._orb_setting(size=0.12)
+    assert changed == [
+        {"accent": "violet"},
+        {"mode": "classic"},
+        {"demo": True},
+        {"position": "top-left"},
+        {"size": 0.12},
+    ]
+
+    widget.orb_accent_var = Var("Power mode")
+    widget.orb_mode_var = Var("Neural orb")
+    widget.orb_position_var = Var("Top right")
+    widget.orb_size_var = Var("Small 96px")
+    widget.orb_demo_var = Var(False)
+    widget._sync_orb_vars(
+        {
+            "accent": "gold",
+            "mode": "classic",
+            "demo": True,
+            "position": "center",
+            "size": 0.12,
+        }
+    )
+    assert widget.orb_accent_var.get() == "Gold"
+    assert widget.orb_mode_var.get() == "Classic orb"
+    assert widget.orb_demo_var.get() is True
+    assert widget.orb_position_var.get() == "Center"
+    assert widget.orb_size_var.get() == "12%"
+
+
+def test_mac_orb_quick_settings_controls_send_each_setting(tmp_path, monkeypatch):
+    pytest.importorskip("AppKit")
+    from AppKit import NSApplication
+
+    from ultron import ultron_orb
+
+    NSApplication.sharedApplication()
+    state_file = tmp_path / "tray_state.json"
+    state_file.write_text(
+        json.dumps(
+            {"orb": dict(ultron_orb.normalize_orb_settings(None)), "widget": True}
+        )
+    )
+    cmd_file = tmp_path / "tray_cmd.json"
+    monkeypatch.setattr(ultron_orb, "CMD", cmd_file)
+    monkeypatch.setattr(ultron_orb, "STATE", state_file)
+    monkeypatch.setattr(ultron_orb, "hover_actions", lambda: [])
+
+    panel = ultron_orb.HoverPanel()
+    assert {"accent", "mode", "demo", "position", "size", "show"} <= set(
+        panel._controls
+    )
+
+    def pick(key, title, expected):
+        pop = panel._controls[key]
+        pop.selectItemWithTitle_(title)
+        pop.target().fire_(pop)
+        data = json.loads(cmd_file.read_text())
+        assert data["cmd"] == "orb_settings"
+        assert data["orb"] == expected
+        return data
+
+    pick("accent", "Neon blue", {"accent": "neon"})
+    pick("mode", "Classic orb", {"mode": "classic"})
+    pick("position", "Center", {"position": "center"})
+    pick("size", "12%", {"size": 0.12})
+
+    demo = panel._controls["demo"]
+    demo.setState_(1)
+    demo.target().fire_(demo)
+    data = json.loads(cmd_file.read_text())
+    assert data["cmd"] == "orb_settings"
+    assert data["orb"] == {"demo": True}
+
+    show = panel._controls["show"]
+    show.setState_(0)
+    show.target().fire_(show)
+    data = json.loads(cmd_file.read_text())
+    assert data["cmd"] == "show_orb"
+    assert data["show"] is False
+
+    panel._sync(
+        {
+            "accent": "gold",
+            "mode": "classic",
+            "demo": True,
+            "position": "center",
+            "size": 0.12,
+        },
+        visible=False,
+    )
+    assert str(panel._controls["accent"].titleOfSelectedItem()) == "Gold"
+    assert str(panel._controls["mode"].titleOfSelectedItem()) == "Classic orb"
+    assert int(panel._controls["demo"].state()) == 1
+    assert str(panel._controls["position"].titleOfSelectedItem()) == "Center"
+    assert str(panel._controls["size"].titleOfSelectedItem()) == "12%"
+    assert int(panel._controls["show"].state()) == 0
 
 
 def test_set_power_mode_saves_and_updates_tray(monkeypatch):

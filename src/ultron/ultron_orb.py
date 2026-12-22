@@ -36,7 +36,9 @@ from AppKit import (
     NSMenuItem,
     NSMomentaryChangeButton,
     NSPanel,
+    NSPopUpButton,
     NSScreen,
+    NSSwitchButton,
     NSTextAlignmentLeft,
     NSTextField,
     NSView,
@@ -48,13 +50,25 @@ from PIL import Image
 
 from ultron.core.paths import get_config_dir
 from ultron.orb_render import (
+    ACCENT_LABELS,
     EDGE_SIZE,
     EDGE_SLIVER,
     ORB_ACTIVE,
     ORB_FADE_S,
+    ORB_MODE_LABELS,
+    ORB_POSITION_LABELS,
+    ORB_SIZE_CHOICES,
+    classic_frames,
     colors_for_mode,
+    demo_state,
     edge_frames,
+    normalize_orb_settings,
     orb_frames,
+    orb_pixel_size,
+    orb_position,
+    orb_scene_key,
+    size_label,
+    size_value,
 )
 from ultron.power_mode import (
     CHOICES,
@@ -90,26 +104,31 @@ _PIL_EDGE: dict[tuple[str, str], list[Image.Image]] = {}
 _RENDERED_MODES: set[str] = set()
 
 
-def _render_key(mode: str, white: bool = False) -> str:
-    return "white" if white else mode
-
-
-def _start_render(mode: str, white: bool = False) -> None:
-    """Render one colour set off the AppKit thread, only when first needed."""
-    key = _render_key(mode, white)
+def _start_render(
+    mode: str,
+    white: bool = False,
+    accent: str = "power",
+    orb_mode: str = "neural",
+    size: int = SIZE,
+) -> str:
+    """Render one orb look off the AppKit thread, only when first needed."""
+    key = orb_scene_key(mode, white, accent, orb_mode, size)
     with _RENDER_LOCK:
         if key in _RENDERED_MODES:
-            return
+            return key
         _RENDERED_MODES.add(key)
 
     def work() -> None:
-        colors = colors_for_mode(mode, white=white)
+        colors = colors_for_mode(mode, white=white, accent=accent)
+        make_frames = classic_frames if orb_mode == "classic" else orb_frames
         for state in _STATES:
             rgb = colors.get(state, colors["idle"])
             orb_state_frames = None
             edge_state_frames = None
             try:
-                orb_state_frames = orb_frames(rgb, SIZE, active=state in ORB_ACTIVE)
+                orb_state_frames = make_frames(
+                    rgb, size, active=state in ORB_ACTIVE
+                )
             except Exception:
                 log.warning("Orb frames failed for %s/%s", key, state, exc_info=True)
             try:
@@ -125,6 +144,7 @@ def _start_render(mode: str, white: bool = False) -> None:
                     _PIL_EDGE[(key, state)] = edge_state_frames
 
     threading.Thread(target=work, daemon=True, name=f"ultron-orb-render-{key}").start()
+    return key
 
 
 def _cached(cache: dict[tuple[str, str], list[Image.Image]], key: tuple[str, str]):
@@ -174,6 +194,18 @@ class _MenuTarget(NSObject):
         self._handler(sender.title())
 
 
+class _ControlTarget(NSObject):
+    """Target for popup buttons and checkboxes: gets the sender itself."""
+
+    def initWithHandler_(self, handler):
+        self = objc.super(_ControlTarget, self).init()
+        self._handler = handler
+        return self
+
+    def fire_(self, sender):
+        self._handler(sender)
+
+
 class _EdgeView(NSImageView):
     """Handles click and right-click on the edge handle."""
 
@@ -204,8 +236,10 @@ class _OrbView(NSImageView):
         self._start = NSEvent.mouseLocation()
         self._origin = self.window().frame().origin
         self._moved = False
+        self._dragging = True
 
     def mouseDragged_(self, event):
+        self._dragging = True
         now = NSEvent.mouseLocation()
         dx = now.x - self._start.x
         dy = now.y - self._start.y
@@ -216,6 +250,8 @@ class _OrbView(NSImageView):
             )
 
     def mouseUp_(self, event):
+        self._dragging = False
+        self._last_drop = time.monotonic()
         if not getattr(self, "_moved", False):
             _send("open")
             return
@@ -289,24 +325,71 @@ def _pick(title: str):
 
 
 class HoverPanel:
-    """Small quick-action card shown while the pointer rests on the orb."""
+    """Quick actions + Quick settings card shown while the pointer rests on the orb."""
+
+    WIDTH = 252
+    ROW_H = 28
+    TITLE_H = 22
+    PAD = 8
 
     def __init__(self) -> None:
         self.visible = False
         self._actions: list[tuple[str, str]] = []
-        self._build(hover_actions())
-
-    def _build(self, actions) -> None:
-        self._actions = list(actions)
-        self.width = 214
-        self.row_h = 30
-        self.title_h = 24
-        self.pad = 8
-        self._size = (
-            self.width,
-            self.pad * 2 + self.title_h + len(self._actions) * self.row_h,
+        self._targets: list[object] = []
+        self._controls: dict[str, object] = {}
+        self._size = (self.WIDTH, 200)
+        state = _state()
+        self._build(
+            hover_actions(),
+            normalize_orb_settings(state.get("orb")),
+            bool(state.get("widget", True)),
         )
-        width, height = self._size
+
+    def _label(self, x, y, width, height, text, bold=False, muted=False):
+        label = NSTextField.alloc().initWithFrame_(
+            NSMakeRect(x, y, width, height)
+        )
+        label.setStringValue_(text)
+        label.setBezeled_(False)
+        label.setDrawsBackground_(False)
+        label.setEditable_(False)
+        label.setSelectable_(False)
+        label.setFont_(
+            NSFont.boldSystemFontOfSize_(11)
+            if bold
+            else NSFont.systemFontOfSize_(12)
+        )
+        label.setTextColor_(
+            NSColor.colorWithCalibratedWhite_alpha_(1.0, 0.55 if muted else 0.85)
+        )
+        return label
+
+    def _popup(self, x, y, width, height, items, current, handler):
+        pop = NSPopUpButton.alloc().initWithFrame_pullsDown_(
+            NSMakeRect(x, y, width, height), False
+        )
+        pop.addItemsWithTitles_(items)
+        if current in items:
+            pop.selectItemWithTitle_(current)
+        target = _ControlTarget.alloc().initWithHandler_(handler)
+        pop.setTarget_(target)
+        pop.setAction_("fire:")
+        self._targets.append(target)
+        return pop
+
+    def _build(self, actions, orb, visible: bool = True) -> None:
+        self._actions = list(actions)
+        self._targets = []
+        self._controls = {}
+        width = self.WIDTH
+        height = (
+            self.PAD * 2
+            + self.TITLE_H
+            + len(self._actions) * self.ROW_H
+            + self.ROW_H
+            + 6 * self.ROW_H
+        )
+        self._size = (width, height)
         self.panel = NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
             NSMakeRect(0, 0, width, height),
             NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel,
@@ -336,24 +419,17 @@ class HoverPanel:
         )
         self.panel.setContentView_(view)
 
-        title = NSTextField.alloc().initWithFrame_(
-            NSMakeRect(12, height - self.pad - 18, width - 24, 18)
+        y = height - self.PAD - self.TITLE_H
+        view.addSubview_(
+            self._label(
+                12, y + 4, width - 24, 16, "Quick actions", bold=True, muted=True
+            )
         )
-        title.setStringValue_("Quick actions")
-        title.setBezeled_(False)
-        title.setDrawsBackground_(False)
-        title.setEditable_(False)
-        title.setSelectable_(False)
-        title.setFont_(NSFont.boldSystemFontOfSize_(11))
-        title.setTextColor_(NSColor.colorWithCalibratedWhite_alpha_(1.0, 0.55))
-        view.addSubview_(title)
-
         self.target = _MenuTarget.alloc().initWithHandler_(self._activate)
-        y = height - self.pad - self.title_h
         for label, _prompt in self._actions:
-            y -= self.row_h
+            y -= self.ROW_H
             btn = NSButton.alloc().initWithFrame_(
-                NSMakeRect(6, y, width - 12, self.row_h)
+                NSMakeRect(6, y, width - 12, self.ROW_H)
             )
             btn.setTitle_(label)
             btn.setBordered_(False)
@@ -363,6 +439,130 @@ class HoverPanel:
             btn.setTarget_(self.target)
             btn.setAction_("fire:")
             view.addSubview_(btn)
+
+        y -= self.ROW_H
+        view.addSubview_(
+            self._label(
+                12, y + 4, width - 24, 16, "Quick settings", bold=True, muted=True
+            )
+        )
+        accent_labels = list(ACCENT_LABELS.values())
+        accent_by_label = {v: k for k, v in ACCENT_LABELS.items()}
+        mode_labels = list(ORB_MODE_LABELS.values())
+        mode_by_label = {v: k for k, v in ORB_MODE_LABELS.items()}
+        pos_labels = list(ORB_POSITION_LABELS.values())
+        pos_by_label = {v: k for k, v in ORB_POSITION_LABELS.items()}
+        size_labels = [name for _value, name in ORB_SIZE_CHOICES]
+
+        def add_popup(key, title, items, current, handler):
+            nonlocal y
+            y -= self.ROW_H
+            view.addSubview_(self._label(12, y + 5, 66, 16, title))
+            pop = self._popup(84, y + 1, width - 96, 24, items, current, handler)
+            view.addSubview_(pop)
+            self._controls[key] = pop
+
+        add_popup(
+            "accent",
+            "Accent",
+            accent_labels,
+            ACCENT_LABELS[orb["accent"]],
+            lambda sender: self._send_choice("accent", sender, accent_by_label),
+        )
+        add_popup(
+            "mode",
+            "Orb",
+            mode_labels,
+            ORB_MODE_LABELS[orb["mode"]],
+            lambda sender: self._send_choice("mode", sender, mode_by_label),
+        )
+        y -= self.ROW_H
+        demo = NSButton.alloc().initWithFrame_(
+            NSMakeRect(12, y, width - 24, self.ROW_H)
+        )
+        demo.setButtonType_(NSSwitchButton)
+        demo.setTitle_("Demo (tour every state)")
+        demo.setFont_(NSFont.systemFontOfSize_(12))
+        demo.setState_(1 if orb["demo"] else 0)
+        demo_target = _ControlTarget.alloc().initWithHandler_(
+            lambda sender: _send("orb_settings", orb={"demo": bool(sender.state())})
+        )
+        demo.setTarget_(demo_target)
+        demo.setAction_("fire:")
+        self._targets.append(demo_target)
+        self._controls["demo"] = demo
+        view.addSubview_(demo)
+        y -= self.ROW_H
+        show_orb = NSButton.alloc().initWithFrame_(
+            NSMakeRect(12, y, width - 24, self.ROW_H)
+        )
+        show_orb.setButtonType_(NSSwitchButton)
+        show_orb.setTitle_("Show orb")
+        show_orb.setFont_(NSFont.systemFontOfSize_(12))
+        show_orb.setState_(1 if visible else 0)
+        show_target = _ControlTarget.alloc().initWithHandler_(
+            lambda sender: _send("show_orb", show=bool(sender.state()))
+        )
+        show_orb.setTarget_(show_target)
+        show_orb.setAction_("fire:")
+        self._targets.append(show_target)
+        self._controls["show"] = show_orb
+        view.addSubview_(show_orb)
+        add_popup(
+            "position",
+            "Position",
+            pos_labels,
+            ORB_POSITION_LABELS[orb["position"]],
+            lambda sender: self._send_choice("position", sender, pos_by_label),
+        )
+        add_popup(
+            "size",
+            "Size",
+            size_labels,
+            size_label(orb["size"]),
+            self._send_size,
+        )
+
+    def _send_choice(self, key: str, sender, by_label) -> None:
+        label = str(sender.titleOfSelectedItem())
+        if label in by_label:
+            _send("orb_settings", orb={key: by_label[label]})
+
+    def _send_size(self, sender) -> None:
+        label = str(sender.titleOfSelectedItem())
+        _send("orb_settings", orb={"size": size_value(label)})
+
+    def _sync(self, orb: dict, visible: bool = True) -> None:
+        pop = self._controls.get("accent")
+        if pop is not None:
+            label = ACCENT_LABELS[orb["accent"]]
+            if str(pop.titleOfSelectedItem()) != label:
+                pop.selectItemWithTitle_(label)
+        pop = self._controls.get("mode")
+        if pop is not None:
+            label = ORB_MODE_LABELS[orb["mode"]]
+            if str(pop.titleOfSelectedItem()) != label:
+                pop.selectItemWithTitle_(label)
+        pop = self._controls.get("position")
+        if pop is not None:
+            label = ORB_POSITION_LABELS[orb["position"]]
+            if str(pop.titleOfSelectedItem()) != label:
+                pop.selectItemWithTitle_(label)
+        pop = self._controls.get("size")
+        if pop is not None:
+            label = size_label(orb["size"])
+            if str(pop.titleOfSelectedItem()) != label:
+                pop.selectItemWithTitle_(label)
+        demo = self._controls.get("demo")
+        if demo is not None:
+            want = 1 if orb["demo"] else 0
+            if int(demo.state()) != want:
+                demo.setState_(want)
+        show = self._controls.get("show")
+        if show is not None:
+            want = 1 if visible else 0
+            if int(show.state()) != want:
+                show.setState_(want)
 
     def _activate(self, title: str) -> None:
         self.hide()
@@ -376,11 +576,15 @@ class HoverPanel:
         else:
             _send("toggle_widget")
 
-    def show_at(self, orb_frame) -> None:
+    def show_at(self, orb_frame, orb=None) -> None:
+        state = _state()
+        orb = orb or normalize_orb_settings(state.get("orb"))
+        visible = bool(state.get("widget", True))
         actions = hover_actions()
         if actions != self._actions:
             self.hide()
-            self._build(actions)
+            self._build(actions, orb, visible)
+        self._sync(orb, visible)
         screen = NSScreen.mainScreen().visibleFrame()
         width, height = self._size
         x = orb_frame.origin.x - width - 10
@@ -415,13 +619,20 @@ class Orb:
         name = state.get("state") or "starting"
         mode = normalize_mode(state.get("power_mode", DEFAULT_MODE))
         white = bool(state.get("transparent_orb"))
+        orb = normalize_orb_settings(state.get("orb"))
         self.frames: dict[tuple[str, str], list[NSImage]] = {}
-        _start_render(mode, white)
-        w = h = SIZE
         screen = NSScreen.mainScreen().frame()
-        x, y = state.get("pos") or (screen.size.width - w - 24, 90)
-        self._height = h
-        rect = NSMakeRect(x, screen.size.height - y - h, w, h)
+        sw, sh = screen.size.width, screen.size.height
+        size_px = orb_pixel_size(orb["size"], sw, sh)
+        x, y = self._initial_pos(orb, state, sw, sh, size_px)
+        self._size = size_px
+        self._pos_top = (x, y)
+        self._scene_key = orb_scene_key(
+            mode, white, orb["accent"], orb["mode"], size_px
+        )
+        _start_render(mode, white, orb["accent"], orb["mode"], size_px)
+        self._height = size_px
+        rect = NSMakeRect(x, sh - y - size_px, size_px, size_px)
         self.panel = NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
             rect,
             NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel,
@@ -434,12 +645,12 @@ class Orb:
         self.panel.setLevel_(NSFloatingWindowLevel)
         self.panel.setCollectionBehavior_(1 | 16)  # all spaces, stationary
         self.panel.setAlphaValue_(1.0)
-        view = _OrbView.alloc().initWithFrame_(NSMakeRect(0, 0, w, h))
+        view = _OrbView.alloc().initWithFrame_(NSMakeRect(0, 0, size_px, size_px))
         view.setImageScaling_(NSImageScaleProportionallyUpOrDown)
-        view._height = h
+        view._height = size_px
         self.panel.setContentView_(view)
         self.view = view
-        fade = _FadeView.alloc().initWithFrame_(NSMakeRect(0, 0, w, h))
+        fade = _FadeView.alloc().initWithFrame_(NSMakeRect(0, 0, size_px, size_px))
         fade.setImageScaling_(NSImageScaleProportionallyUpOrDown)
         fade.setHidden_(True)
         fade.setAlphaValue_(0.0)
@@ -447,6 +658,7 @@ class Orb:
         self.fade_view = fade
         self._mode = mode
         self._white = white
+        self._orb = orb
         self._fade_started = 0.0
         self.state = name
         self._state: dict = state
@@ -462,6 +674,39 @@ class Orb:
         self._frame_s = 0.0
         self._schedule(float(profile(mode)["orb_frame_s"]))
 
+    def _screen_metrics(self) -> tuple[float, float]:
+        frame = NSScreen.mainScreen().frame()
+        return frame.size.width, frame.size.height
+
+    def _initial_pos(self, orb, state, sw, sh, size_px):
+        if orb["position"] != "free":
+            return orb_position(
+                orb["position"], sw, sh, size_px, bottom_margin=90
+            )
+        pos = state.get("pos")
+        if isinstance(pos, (list, tuple)) and len(pos) == 2:
+            return float(pos[0]), float(pos[1])
+        return orb_position("top-right", sw, sh, size_px, bottom_margin=90)
+
+    def _place(self, x: float, y: float, size_px: int) -> None:
+        sw, sh = self._screen_metrics()
+        x = min(max(0.0, float(x)), max(0.0, sw - size_px))
+        y = min(max(0.0, float(y)), max(0.0, sh - size_px))
+        if (
+            size_px == self._size
+            and abs(x - self._pos_top[0]) < 1
+            and abs(y - self._pos_top[1]) < 1
+        ):
+            return
+        self._size = size_px
+        self._pos_top = (x, y)
+        self._height = size_px
+        self.panel.setFrame_display_(
+            NSMakeRect(x, sh - y - size_px, size_px, size_px), True
+        )
+        self.view.setFrame_(NSMakeRect(0, 0, size_px, size_px))
+        self.fade_view.setFrame_(NSMakeRect(0, 0, size_px, size_px))
+
     def _schedule(self, seconds: float) -> None:
         if self._timer is not None:
             self._timer.invalidate()
@@ -472,16 +717,13 @@ class Orb:
             )
         )
 
-    def _frames(
-        self, name: str, mode: str, white: bool = False
-    ) -> list[NSImage] | None:
-        key = (_render_key(mode, white), name if name in _STATES else "idle")
+    def _frames(self, name: str, scene_key: str) -> list[NSImage] | None:
+        key = (scene_key, name if name in _STATES else "idle")
         frames = self.frames.get(key)
         if frames is not None:
             return frames
         pil = _cached(_PIL_ORB, key)
         if pil is None:
-            _start_render(mode, white)
             return None
         frames = [_nsimage(frame) for frame in pil]
         self.frames[key] = frames
@@ -497,29 +739,63 @@ class Orb:
         white = bool(state.get("transparent_orb"))
         name = state.get("state") or "starting"
         mode = normalize_mode(state.get("power_mode", DEFAULT_MODE))
+        orb = normalize_orb_settings(state.get("orb"))
         frame_s = float(profile(mode)["orb_frame_s"])
         if abs(frame_s - self._frame_s) > 1e-6:
             self._schedule(frame_s)
+        sw, sh = self._screen_metrics()
+        size_px = orb_pixel_size(orb["size"], sw, sh)
         visible = state.get("widget", True)
         if not visible:
             if self.visible:
                 self.visible = False
                 self.panel.orderOut_(None)
             self.hover.hide()
-            self.edge.show(name, mode, white)
+            shown = demo_state(time.monotonic()) if orb["demo"] else name
+            self.edge.show(
+                shown, mode, white, orb["accent"], orb["mode"], size_px
+            )
             return
         self.edge.hide()
-        frames = self._frames(name, mode, white)
+        dragging = bool(getattr(self.view, "_dragging", False))
+        dropped = time.monotonic() - getattr(self.view, "_last_drop", 0.0) < 1.0
+        if not dragging:
+            if orb["position"] != "free" and not dropped:
+                px, py = orb_position(
+                    orb["position"], sw, sh, size_px, bottom_margin=90
+                )
+            elif dropped:
+                panel_frame = self.panel.frame()
+                px = float(panel_frame.origin.x)
+                py = float(sh - panel_frame.origin.y - panel_frame.size.height)
+            else:
+                pos = state.get("pos")
+                if isinstance(pos, (list, tuple)) and len(pos) == 2:
+                    px, py = float(pos[0]), float(pos[1])
+                else:
+                    px, py = self._pos_top
+            self._place(px, py, size_px)
+        elif size_px != self._size:
+            self._place(self._pos_top[0], self._pos_top[1], size_px)
+        key = orb_scene_key(
+            mode, white, orb["accent"], orb["mode"], self._size
+        )
+        _start_render(mode, white, orb["accent"], orb["mode"], self._size)
+        shown_name = demo_state(time.monotonic()) if orb["demo"] else name
+        frames = self._frames(shown_name, key)
         if not frames:
             return
-        if mode != self._mode or white != self._white:
-            old_frames = self._frames(name, self._mode, self._white)
+        if key != self._scene_key:
+            old_frames = self._frames(shown_name, self._scene_key)
             if old_frames:
-                old_i = self.tick if name in ORB_ACTIVE else self.tick // 2
+                old_i = (
+                    self.tick if shown_name in ORB_ACTIVE else self.tick // 2
+                )
                 self.fade_view.setImage_(old_frames[old_i % len(old_frames)])
                 self.fade_view.setAlphaValue_(1.0)
                 self.fade_view.setHidden_(False)
                 self._fade_started = time.monotonic()
+            self._scene_key = key
             self._mode = mode
             self._white = white
         if self._fade_started:
@@ -534,9 +810,9 @@ class Orb:
             self.visible = True
             self.panel.orderFrontRegardless()
         self.state = name
-        i = self.tick if name in ORB_ACTIVE else self.tick // 2
+        i = self.tick if shown_name in ORB_ACTIVE else self.tick // 2
         self.view.setImage_(frames[i % len(frames)])
-        self._update_hover()
+        self._update_hover(orb)
 
     def _on_orb_press(self) -> None:
         """Hide the card and wait for the pointer to leave before showing it again."""
@@ -545,7 +821,7 @@ class Orb:
         self._hover_blocked = True
         self.hover.hide()
 
-    def _update_hover(self) -> None:
+    def _update_hover(self, orb) -> None:
         mouse = NSEvent.mouseLocation()
         frame = self.panel.frame()
         over_orb = _in_rect(mouse, frame)
@@ -563,15 +839,14 @@ class Orb:
             return
         self._leave_since = 0.0
         if self.hover.visible:
-            if over_orb:
-                self.hover.show_at(frame)
+            self.hover.show_at(frame, orb)
             return
         if over_orb and self._hover_blocked:
             return
         if not self._hover_since:
             self._hover_since = now
         elif now - self._hover_since >= HOVER_DELAY:
-            self.hover.show_at(frame)
+            self.hover.show_at(frame, orb)
 
 
 class EdgeTab:
@@ -603,24 +878,31 @@ class EdgeTab:
         self.open = 0.0
         self.visible = False
 
-    def _frames(
-        self, name: str, mode: str, white: bool = False
-    ) -> list[NSImage] | None:
-        key = (_render_key(mode, white), name if name in _STATES else "idle")
+    def _frames(self, name: str, scene_key: str) -> list[NSImage] | None:
+        key = (scene_key, name if name in _STATES else "idle")
         frames = self.frames.get(key)
         if frames is not None:
             return frames
         pil = _cached(_PIL_EDGE, key)
         if pil is None:
-            _start_render(mode, white)
             return None
         frames = [_nsimage(frame) for frame in pil]
         self.frames[key] = frames
         return frames
 
-    def show(self, name: str, mode: str, white: bool = False) -> None:
+    def show(
+        self,
+        name: str,
+        mode: str,
+        white: bool = False,
+        accent: str = "power",
+        orb_mode: str = "neural",
+        size_px: int = SIZE,
+    ) -> None:
         self.tick += 1
-        frames = self._frames(name, mode, white)
+        key = orb_scene_key(mode, white, accent, orb_mode, size_px)
+        _start_render(mode, white, accent, orb_mode, size_px)
+        frames = self._frames(name, key)
         if not frames:
             return
         active = name in ORB_ACTIVE

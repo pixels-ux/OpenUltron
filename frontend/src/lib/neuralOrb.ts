@@ -44,6 +44,10 @@ export type OrbFrame = {
   sinceDone: number;
   /** accent colour '#rrggbb'; the orb is drawn red and hue-shifted to it */
   accent: string;
+  /** white orb: neutral silver-white glow instead of the accent hue */
+  white?: boolean;
+  /** floating orb: no rim ring and no dark haze background */
+  bare?: boolean;
 };
 
 // ------------------------------------------------------------------ shaders
@@ -232,7 +236,7 @@ const COMPOSITE_FS = `#version 300 es
 precision highp float;
 uniform sampler2D uA, uM, uW;
 uniform vec2 uRes, uC;
-uniform float uR, uSC, uHeat, uCore, uBreathe, uAmp, uGlitch, uTime, uWakeU, uDoneU;
+uniform float uR, uSC, uHeat, uCore, uBreathe, uAmp, uGlitch, uTime, uWakeU, uDoneU, uBare, uWhite;
 uniform vec2 uHue;     // cos / sin of the hue turn toward the accent colour
 out vec4 o;
 
@@ -268,13 +272,13 @@ vec3 colorAt(vec2 p) {
   float v = 1.0 - exp(-I * 0.55 * (1.0 + 1.3 * uHeat));
   vec3 rgb = ramp(v);
   float rimI = A.b * 1.4 + M.b * 3.0;
-  rgb += (1.0 - exp(-rimI * 0.35)) * vec3(205.0, 18.0, 42.0);
+  rgb += (1.0 - exp(-rimI * 0.35)) * vec3(205.0, 18.0, 42.0) * (1.0 - uBare);
   float eI = A.a * 2.2 + M.a * 1.8;
   rgb += (1.0 - exp(-eI * 0.45)) * vec3(255.0, 165.0, 55.0);
   rgb += (1.0 - exp(-eI * 0.10)) * vec3(120.0, 110.0, 80.0);
   float dist = sqrt(dot(d, d));
   rgb += (shockAt(dist, uWakeU, 1.0) + shockAt(dist, uDoneU, 1.3)) * vec3(255.0, 110.0, 90.0);
-  float haze = exp(-rr2 / 2.4);
+  float haze = exp(-rr2 / 2.4) * (1.0 - uBare);
   rgb += vec3(28.0 * haze * (1.0 + 0.6 * uAmp + 0.8 * uHeat), 2.0 * haze + 6.0 * uHeat * haze, 4.0 * haze);
   return rgb;
 }
@@ -296,14 +300,24 @@ void main() {
     rgb = colorAt(p);
   }
   vec3 c = clamp(rgb / 255.0, 0.0, 1.0);
-  if (uHue.y != 0.0) {  // turn the hue toward the accent (YIQ rotation), keeping brightness
-    mat3 toYiq = mat3(0.299, 0.596, 0.211, 0.587, -0.274, -0.523, 0.114, -0.322, 0.312);
-    mat3 toRgb = mat3(1.0, 1.0, 1.0, 0.956, -0.272, -1.106, 0.621, -0.647, 1.703);
-    vec3 yiq = toYiq * c;
-    yiq.yz = vec2(yiq.y * uHue.x - yiq.z * uHue.y, yiq.y * uHue.y + yiq.z * uHue.x);
-    c = clamp(toRgb * yiq, 0.0, 1.0);
+  float a;
+  if (uWhite > 0.5) {
+    // white orb: keep the same shape and brightness, but use a neutral silver-white ramp
+    a = max(c.r, max(c.g, c.b));
+    float lum = dot(c, vec3(0.299, 0.587, 0.114));
+    lum = clamp(pow(lum, 0.72) * 1.18, 0.0, 1.0);
+    c = vec3(lum) * vec3(0.985, 0.995, 1.0);
+    a = max(a, lum);
+  } else {
+    if (uHue.y != 0.0) {  // turn the hue toward the accent (YIQ rotation), keeping brightness
+      mat3 toYiq = mat3(0.299, 0.596, 0.211, 0.587, -0.274, -0.523, 0.114, -0.322, 0.312);
+      mat3 toRgb = mat3(1.0, 1.0, 1.0, 0.956, -0.272, -1.106, 0.621, -0.647, 1.703);
+      vec3 yiq = toYiq * c;
+      yiq.yz = vec2(yiq.y * uHue.x - yiq.z * uHue.y, yiq.y * uHue.y + yiq.z * uHue.x);
+      c = clamp(toRgb * yiq, 0.0, 1.0);
+    }
+    a = max(c.r, max(c.g, c.b));
   }
-  float a = max(c.r, max(c.g, c.b));
   o = vec4(c, a);     // premultiplied: glow lies over the HUD
 }`;
 
@@ -713,6 +727,8 @@ export class NeuralOrb {
     this.set(cp, {
       uRes: [S, S], uC: [C, C], uR: R, uSC: SC, uHeat: heat, uBreathe: breathe, uAmp: amp,
       uCore: p('core') + 1.4 * amp + 2.5 * flash, uGlitch: p('glitch'), uTime: t,
+      uBare: f.bare ? 1.0 : 0.0,
+      uWhite: f.white ? 1.0 : 0.0,
       uWakeU: f.sinceWake >= 0 && f.sinceWake <= 0.9 ? f.sinceWake / 0.9 : -1,
       uDoneU: sd >= 0 && sd <= 0.9 ? sd / 0.9 : -1,
       uHue: isRed ? [1, 0] : [Math.cos(turn), Math.sin(turn)],
