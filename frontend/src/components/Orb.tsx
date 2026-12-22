@@ -191,6 +191,7 @@ export function OrbVisual({ accentColor, mode, bare = false, white = false }: { 
   );
 }
 
+// Orb is hidden on the /ultron page. That keeps speech mode immersive there.
 export function Orb() {
   const navigate = useNavigate();
   const orbOpen = useAppStore((s) => s.orbOpen);
@@ -222,6 +223,9 @@ export function Orb() {
   const [notice, setNotice] = useState('');
   const noticeTimer = useRef<number | null>(null);
   const panelVisible = orbHover || orbQuickSettingsOpen;
+
+  const isUltronPage = window.location.pathname === '/ultron' || window.location.pathname.startsWith('/ultron/');
+  const showOrbHere = orbOpen && !isUltronPage;
 
   const clearHideTimer = useCallback(() => {
     if (hideTimer.current !== null) {
@@ -557,7 +561,309 @@ export function Orb() {
     ...(panelMaxHeight ? { maxHeight: panelMaxHeight } : {}),
   };
 
-  if (!orbOpen) {
+  if (showOrbHere) {
+    return (
+      <>
+        <style>{ORB_CSS}</style>
+        <div
+          className="orb-stage"
+          style={{
+            position: 'fixed',
+            zIndex: 50,
+            pointerEvents: 'auto',
+            left: orbPos.x,
+            top: orbPos.y,
+            width: sizePx,
+            height: sizePx,
+          }}
+        >
+          <div
+            className="orb-wrap"
+            onMouseEnter={keepOpen}
+            onMouseLeave={scheduleHide}
+            onPointerDown={onOrbPointerDown}
+            onPointerMove={onOrbPointerMove}
+            onPointerUp={onOrbPointerUp}
+            onPointerCancel={onOrbPointerUp}
+            onClick={() => {
+              if (suppressClickRef.current) {
+                suppressClickRef.current = false;
+                return;
+              }
+              closePanel();
+              navigate('/ultron');
+            }}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              toggleUltronMute();
+            }}
+            onMouseDown={(e) => e.stopPropagation()}
+            style={{
+              position: 'relative',
+              width: '100%',
+              height: '100%',
+              cursor: dragPos ? 'grabbing' : 'grab',
+              opacity: panelVisible ? 1 : 0.85,
+              transition: dragPos ? 'none' : 'opacity 0.2s ease',
+              touchAction: 'none',
+              userSelect: 'none',
+            }}
+            role="button"
+            aria-label="Ultron orb, open Ultron voice mode"
+            title="Click to open Ultron · right-click to mute or unmute · drag to move"
+            tabIndex={0}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                closePanel();
+                navigate('/ultron');
+              }
+            }}
+          >
+            <OrbVisual accentColor={accentColor} mode={mode} bare white={settings.white} />
+          </div>
+        </div>
+        {panelVisible && (
+          <div
+            className="orb-quick"
+            style={panelStyle}
+            onMouseEnter={keepOpen}
+            onMouseLeave={scheduleHide}
+          >
+            <div
+              className="orb-quick-inner"
+              onClick={(e) => e.stopPropagation()}
+              role="dialog"
+              aria-label="Quick settings"
+              style={{ '--orb-accent': accentColor } as CSSProperties}
+            >
+              <div className="orb-quick-head">
+                <span className="orb-quick-title">
+                  <span className="orb-quick-dot" aria-hidden="true" />
+                  Quick settings
+                </span>
+                <div className="orb-quick-head-actions">
+                  <button
+                    className="orb-quick-action"
+                    onClick={() => {
+                      closePanel();
+                      setOrbOpen(false);
+                    }}
+                    aria-label="Hide orb"
+                    title="Hide orb"
+                  >
+                    Hide orb
+                  </button>
+                  <button
+                    className="orb-quick-close"
+                    onClick={closePanel}
+                    aria-label="Close Quick settings"
+                  >
+                    ×
+                  </button>
+                </div>
+              </div>
+
+              {notice && <div className="orb-quick-note" role="status">{notice}</div>}
+
+              <form className={`orb-quick-write${typingMode ? ' typing' : ''}`} onSubmit={submitWriting}>
+                <div className="orb-quick-write-row">
+                  <input
+                    value={writeText}
+                    onChange={(e) => setWriteText(e.target.value)}
+                    onFocus={enterTypingMode}
+                    onClick={enterTypingMode}
+                    onPointerDown={enterTypingMode}
+                    placeholder={typingMode ? 'Typing mode · write to Ultron…' : 'Write to Ultron…'}
+                    aria-label="Write to Ultron"
+                    autoComplete="off"
+                  />
+                  <button type="submit" disabled={!writeText.trim() || writeBusy}>
+                    {writeBusy ? '…' : 'Send'}
+                  </button>
+                </div>
+                {typingMode && (
+                  <div className="orb-quick-write-hint">
+                    {writeBusy ? 'Thinking…' : 'Typing mode · Enter to send · Esc to close'}
+                  </div>
+                )}
+                {writeReply && <div className="orb-quick-reply" aria-live="polite">{writeReply}</div>}
+              </form>
+
+              {enabledActions.length > 0 && (
+                <div className="orb-quick-section">
+                  <div className="orb-quick-section-title">Quick actions</div>
+                  <div className="orb-quick-actions">
+                    {enabledActions.map((action) => (
+                      <button
+                        key={action.label}
+                        type="button"
+                        className="orb-quick-action"
+                        onClick={() => runAction(action)}
+                      >
+                        {action.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="orb-quick-section">
+                <div className="orb-quick-section-title">Controls</div>
+                <div className="orb-quick-row">
+                  <span className="orb-quick-label">Meeting</span>
+                  <label className="orb-quick-check">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(controls?.meeting_mode)}
+                      disabled={!controls}
+                      onChange={(e) => updateControl('meeting_mode', e.target.checked)}
+                    />
+                    <span>Meeting mode (text only)</span>
+                  </label>
+                </div>
+                <div className="orb-quick-row">
+                  <span className="orb-quick-label">White orb</span>
+                  <label className="orb-quick-check">
+                    <input
+                      type="checkbox"
+                      checked={controls?.white_orb ?? settings.white}
+                      onChange={(e) => {
+                        useAppStore.getState().setOrbSettings({ white: e.target.checked });
+                        updateControl('transparent_orb', e.target.checked);
+                      }}
+                    />
+                    <span>White orb</span>
+                  </label>
+                </div>
+                <div className="orb-quick-row">
+                  <span className="orb-quick-label">Listening</span>
+                  <label className="orb-quick-check">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(controls?.listening)}
+                      disabled={!controls}
+                      onChange={(e) => updateControl('listening', e.target.checked)}
+                    />
+                    <span>Listen for “Ultron”</span>
+                  </label>
+                </div>
+                <div className="orb-quick-row">
+                  <span className="orb-quick-label">Power</span>
+                  <select
+                    value={controls?.power_mode ?? 'auto'}
+                    disabled={!controls}
+                    onChange={(e) => updateControl('power_mode', e.target.value)}
+                  >
+                    {(controls?.power_modes ?? [
+                      { value: 'auto', label: 'Automatic (adapter / battery)' },
+                      { value: 'performance', label: 'Performance' },
+                      { value: 'balanced', label: 'Balanced' },
+                      { value: 'saver', label: 'Battery saver' },
+                    ]).map((p) => (
+                      <option key={p.value} value={p.value}>{p.label}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="orb-quick-row">
+                  <span className="orb-quick-label">Input</span>
+                  <button type="button" className="orb-quick-btn" onClick={openTextInput}>
+                    Type a message
+                  </button>
+                </div>
+              </div>
+
+              <div className="orb-quick-section">
+                <div className="orb-quick-section-title">Orb look</div>
+                <div className="orb-quick-row">
+                  <span className="orb-quick-label">Accent</span>
+                  <select
+                    value={theme.accent}
+                    disabled={controls?.white_orb ?? settings.white}
+                    title="Turn off White orb to change the accent"
+                    onChange={(e) => writeOrbTheme({ accent: e.target.value as Accent })}
+                  >
+                    {Object.entries(ACCENTS).map(([key, { label }]) => (
+                      <option key={key} value={key}>{label}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="orb-quick-row">
+                  <span className="orb-quick-label">Orb</span>
+                  <select
+                    value={mode}
+                    onChange={(e) => writeOrbTheme({ orb: e.target.value as OrbMode })}
+                  >
+                    <option value="neural">Neural orb</option>
+                    <option value="classic">Classic orb</option>
+                  </select>
+                </div>
+                <div className="orb-quick-row">
+                  <span className="orb-quick-label">Demo</span>
+                  <label className="orb-quick-check">
+                    <input
+                      type="checkbox"
+                      checked={orbState.demo}
+                      onChange={(e) => useAppStore.getState().setOrbState({ demo: e.target.checked })}
+                    />
+                    <span>Tour every state</span>
+                  </label>
+                </div>
+                <div className="orb-quick-row">
+                  <span className="orb-quick-label">Visible</span>
+                  <label className="orb-quick-check">
+                    <input
+                      type="checkbox"
+                      checked={orbOpen}
+                      onChange={(e) => {
+                        if (!e.target.checked) closePanel();
+                        setOrbOpen(e.target.checked);
+                      }}
+                    />
+                    <span>Show orb</span>
+                  </label>
+                </div>
+                <div className="orb-quick-row">
+                  <span className="orb-quick-label">Position</span>
+                  <select
+                    value={settings.position}
+                    onChange={(e) => useAppStore.getState().setOrbSettings({ position: e.target.value as OrbPosition })}
+                  >
+                    {settings.position === 'free' && <option value="free">Custom (drag)</option>}
+                    <option value="top-right">Top right</option>
+                    <option value="top-left">Top left</option>
+                    <option value="bottom-right">Bottom right</option>
+                    <option value="bottom-left">Bottom left</option>
+                    <option value="center">Center</option>
+                  </select>
+                </div>
+                <div className="orb-quick-row">
+                  <span className="orb-quick-label">Size</span>
+                  <div className="orb-quick-range">
+                    <input
+                      type="range"
+                      min="0.05"
+                      max="0.32"
+                      step="0.01"
+                      value={typeof settings.size === 'number' ? settings.size : 0.12}
+                      onChange={(e) => useAppStore.getState().setOrbSettings({ size: Number(e.target.value) })}
+                    />
+                    <span className="orb-quick-size">{typeof settings.size === 'number' ? `${Math.round(settings.size * 100)}%` : 'Small 96px'}</span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="orb-quick-foot">
+                <button className="orb-quick-done" onClick={closePanel}>Done</button>
+              </div>
+            </div>
+          </div>
+        )}
+      </>
+    );
+  }
+
+  if (isUltronPage) {
     return (
       <>
         <style>{ORB_CSS}</style>
@@ -578,300 +884,17 @@ export function Orb() {
   return (
     <>
       <style>{ORB_CSS}</style>
-      <div
-        className="orb-stage"
-        style={{
-          position: 'fixed',
-          zIndex: 50,
-          pointerEvents: 'auto',
-          left: orbPos.x,
-          top: orbPos.y,
-          width: sizePx,
-          height: sizePx,
-        }}
+      <button
+        className="orb-restore"
+        onClick={() => setOrbOpen(true)}
+        style={{ '--orb-accent': accentColor } as CSSProperties}
+        aria-label="Show Ultron orb"
+        title="Show Ultron orb"
       >
-        <div
-          className="orb-wrap"
-          onMouseEnter={keepOpen}
-          onMouseLeave={scheduleHide}
-          onPointerDown={onOrbPointerDown}
-          onPointerMove={onOrbPointerMove}
-          onPointerUp={onOrbPointerUp}
-          onPointerCancel={onOrbPointerUp}
-          onClick={() => {
-            if (suppressClickRef.current) {
-              suppressClickRef.current = false;
-              return;
-            }
-            closePanel();
-            navigate('/ultron');
-          }}
-          onContextMenu={(e) => {
-            e.preventDefault();
-            toggleUltronMute();
-          }}
-          onMouseDown={(e) => e.stopPropagation()}
-          style={{
-            position: 'relative',
-            width: '100%',
-            height: '100%',
-            cursor: dragPos ? 'grabbing' : 'grab',
-            opacity: panelVisible ? 1 : 0.85,
-            transition: dragPos ? 'none' : 'opacity 0.2s ease',
-            touchAction: 'none',
-            userSelect: 'none',
-          }}
-          role="button"
-          aria-label="Ultron orb, open Ultron voice mode"
-          title="Click to open Ultron · right-click to mute or unmute · drag to move"
-          tabIndex={0}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault();
-              closePanel();
-              navigate('/ultron');
-            }
-          }}
-        >
-          <OrbVisual accentColor={accentColor} mode={mode} bare white={settings.white} />
-        </div>
-      </div>
-      {panelVisible && (
-        <div
-          className="orb-quick"
-          style={panelStyle}
-          onMouseEnter={keepOpen}
-          onMouseLeave={scheduleHide}
-        >
-          <div
-            className="orb-quick-inner"
-            onClick={(e) => e.stopPropagation()}
-            role="dialog"
-            aria-label="Quick settings"
-            style={{ '--orb-accent': accentColor } as CSSProperties}
-          >
-            <div className="orb-quick-head">
-              <span className="orb-quick-title">
-                <span className="orb-quick-dot" aria-hidden="true" />
-                Quick settings
-              </span>
-              <div className="orb-quick-head-actions">
-                <button
-                  className="orb-quick-action"
-                  onClick={() => {
-                    closePanel();
-                    setOrbOpen(false);
-                  }}
-                  aria-label="Hide orb"
-                  title="Hide orb"
-                >
-                  Hide orb
-                </button>
-                <button
-                  className="orb-quick-close"
-                  onClick={closePanel}
-                  aria-label="Close Quick settings"
-                >
-                  ×
-                </button>
-              </div>
-            </div>
-
-            {notice && <div className="orb-quick-note" role="status">{notice}</div>}
-
-            <form className={`orb-quick-write${typingMode ? ' typing' : ''}`} onSubmit={submitWriting}>
-              <div className="orb-quick-write-row">
-                <input
-                  value={writeText}
-                  onChange={(e) => setWriteText(e.target.value)}
-                  onFocus={enterTypingMode}
-                  onClick={enterTypingMode}
-                  onPointerDown={enterTypingMode}
-                  placeholder={typingMode ? 'Typing mode · write to Ultron…' : 'Write to Ultron…'}
-                  aria-label="Write to Ultron"
-                  autoComplete="off"
-                />
-                <button type="submit" disabled={!writeText.trim() || writeBusy}>
-                  {writeBusy ? '…' : 'Send'}
-                </button>
-              </div>
-              {typingMode && (
-                <div className="orb-quick-write-hint">
-                  {writeBusy ? 'Thinking…' : 'Typing mode · Enter to send · Esc to close'}
-                </div>
-              )}
-              {writeReply && <div className="orb-quick-reply" aria-live="polite">{writeReply}</div>}
-            </form>
-
-            {enabledActions.length > 0 && (
-              <div className="orb-quick-section">
-                <div className="orb-quick-section-title">Quick actions</div>
-                <div className="orb-quick-actions">
-                  {enabledActions.map((action) => (
-                    <button
-                      key={action.label}
-                      type="button"
-                      className="orb-quick-action"
-                      onClick={() => runAction(action)}
-                    >
-                      {action.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <div className="orb-quick-section">
-              <div className="orb-quick-section-title">Controls</div>
-              <div className="orb-quick-row">
-                <span className="orb-quick-label">Meeting</span>
-                <label className="orb-quick-check">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(controls?.meeting_mode)}
-                    disabled={!controls}
-                    onChange={(e) => updateControl('meeting_mode', e.target.checked)}
-                  />
-                  <span>Meeting mode (text only)</span>
-                </label>
-              </div>
-              <div className="orb-quick-row">
-                <span className="orb-quick-label">White orb</span>
-                <label className="orb-quick-check">
-                  <input
-                    type="checkbox"
-                    checked={controls?.white_orb ?? settings.white}
-                    onChange={(e) => {
-                      useAppStore.getState().setOrbSettings({ white: e.target.checked });
-                      updateControl('transparent_orb', e.target.checked);
-                    }}
-                  />
-                  <span>White orb</span>
-                </label>
-              </div>
-              <div className="orb-quick-row">
-                <span className="orb-quick-label">Listening</span>
-                <label className="orb-quick-check">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(controls?.listening)}
-                    disabled={!controls}
-                    onChange={(e) => updateControl('listening', e.target.checked)}
-                  />
-                  <span>Listen for “Ultron”</span>
-                </label>
-              </div>
-              <div className="orb-quick-row">
-                <span className="orb-quick-label">Power</span>
-                <select
-                  value={controls?.power_mode ?? 'auto'}
-                  disabled={!controls}
-                  onChange={(e) => updateControl('power_mode', e.target.value)}
-                >
-                  {(controls?.power_modes ?? [
-                    { value: 'auto', label: 'Automatic (adapter / battery)' },
-                    { value: 'performance', label: 'Performance' },
-                    { value: 'balanced', label: 'Balanced' },
-                    { value: 'saver', label: 'Battery saver' },
-                  ]).map((p) => (
-                    <option key={p.value} value={p.value}>{p.label}</option>
-                  ))}
-                </select>
-              </div>
-              <div className="orb-quick-row">
-                <span className="orb-quick-label">Input</span>
-                <button type="button" className="orb-quick-btn" onClick={openTextInput}>
-                  Type a message
-                </button>
-              </div>
-            </div>
-
-            <div className="orb-quick-section">
-              <div className="orb-quick-section-title">Orb look</div>
-              <div className="orb-quick-row">
-                <span className="orb-quick-label">Accent</span>
-                <select
-                  value={theme.accent}
-                  disabled={controls?.white_orb ?? settings.white}
-                  title="Turn off White orb to change the accent"
-                  onChange={(e) => writeOrbTheme({ accent: e.target.value as Accent })}
-                >
-                  {Object.entries(ACCENTS).map(([key, { label }]) => (
-                    <option key={key} value={key}>{label}</option>
-                  ))}
-                </select>
-              </div>
-              <div className="orb-quick-row">
-                <span className="orb-quick-label">Orb</span>
-                <select
-                  value={mode}
-                  onChange={(e) => writeOrbTheme({ orb: e.target.value as OrbMode })}
-                >
-                  <option value="neural">Neural orb</option>
-                  <option value="classic">Classic orb</option>
-                </select>
-              </div>
-              <div className="orb-quick-row">
-                <span className="orb-quick-label">Demo</span>
-                <label className="orb-quick-check">
-                  <input
-                    type="checkbox"
-                    checked={orbState.demo}
-                    onChange={(e) => useAppStore.getState().setOrbState({ demo: e.target.checked })}
-                  />
-                  <span>Tour every state</span>
-                </label>
-              </div>
-              <div className="orb-quick-row">
-                <span className="orb-quick-label">Visible</span>
-                <label className="orb-quick-check">
-                  <input
-                    type="checkbox"
-                    checked={orbOpen}
-                    onChange={(e) => {
-                      if (!e.target.checked) closePanel();
-                      setOrbOpen(e.target.checked);
-                    }}
-                  />
-                  <span>Show orb</span>
-                </label>
-              </div>
-              <div className="orb-quick-row">
-                <span className="orb-quick-label">Position</span>
-                <select
-                  value={settings.position}
-                  onChange={(e) => useAppStore.getState().setOrbSettings({ position: e.target.value as OrbPosition })}
-                >
-                  {settings.position === 'free' && <option value="free">Custom (drag)</option>}
-                  <option value="top-right">Top right</option>
-                  <option value="top-left">Top left</option>
-                  <option value="bottom-right">Bottom right</option>
-                  <option value="bottom-left">Bottom left</option>
-                  <option value="center">Center</option>
-                </select>
-              </div>
-              <div className="orb-quick-row">
-                <span className="orb-quick-label">Size</span>
-                <div className="orb-quick-range">
-                  <input
-                    type="range"
-                    min="0.05"
-                    max="0.32"
-                    step="0.01"
-                    value={typeof settings.size === 'number' ? settings.size : 0.12}
-                    onChange={(e) => useAppStore.getState().setOrbSettings({ size: Number(e.target.value) })}
-                  />
-                  <span className="orb-quick-size">{typeof settings.size === 'number' ? `${Math.round(settings.size * 100)}%` : 'Small 96px'}</span>
-                </div>
-              </div>
-            </div>
-
-            <div className="orb-quick-foot">
-              <button className="orb-quick-done" onClick={closePanel}>Done</button>
-            </div>
-          </div>
-        </div>
-      )}
+        <span className="orb-restore-dot" aria-hidden="true" />
+        Show orb
+      </button>
     </>
   );
 }
+
