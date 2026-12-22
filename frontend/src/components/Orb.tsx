@@ -215,6 +215,8 @@ export function Orb() {
   const suppressClickRef = useRef(false);
   const [dragPos, setDragPos] = useState<{ x: number; y: number } | null>(null);
   const [controls, setControls] = useState<QuickControls | null>(null);
+  // First right-click unmutes, the next right-click mutes, and so on.
+  const mutedRef = useRef(true);
   const [typingMode, setTypingMode] = useState(false);
   const [writeText, setWriteText] = useState('');
   const [writeReply, setWriteReply] = useState('');
@@ -352,18 +354,23 @@ export function Orb() {
       });
   };
 
-  // Right click: unmute Ultron. Turn Meeting mode off and turn listening on.
-  const unmuteUltron = () => {
+  // Right click toggles Ultron's voice: unmute first, then mute on the next click.
+  const toggleUltronMute = () => {
     keepOpen();
-    setNotice('Ultron unmuted');
+    const nextMuted = !mutedRef.current;
+    mutedRef.current = nextMuted;
+    setNotice(nextMuted ? 'Ultron muted' : 'Ultron unmuted');
     if (noticeTimer.current !== null) window.clearTimeout(noticeTimer.current);
     noticeTimer.current = window.setTimeout(() => {
       noticeTimer.current = null;
       setNotice('');
     }, 2200);
+    setControls((c) =>
+      c ? { ...c, meeting_mode: nextMuted, listening: !nextMuted } : c,
+    );
     void (async () => {
-      await updateControl('meeting_mode', false);
-      await updateControl('listening', true);
+      await updateControl('meeting_mode', nextMuted);
+      await updateControl('listening', !nextMuted);
     })();
   };
 
@@ -604,7 +611,7 @@ export function Orb() {
           }}
           onContextMenu={(e) => {
             e.preventDefault();
-            unmuteUltron();
+            toggleUltronMute();
           }}
           onMouseDown={(e) => e.stopPropagation()}
           style={{
@@ -619,7 +626,7 @@ export function Orb() {
           }}
           role="button"
           aria-label="Ultron orb, open Ultron voice mode"
-          title="Click to open Ultron · right-click to unmute · drag to move"
+          title="Click to open Ultron · right-click to mute or unmute · drag to move"
           tabIndex={0}
           onKeyDown={(e) => {
             if (e.key === 'Enter' || e.key === ' ') {
