@@ -215,8 +215,6 @@ export function Orb() {
   const suppressClickRef = useRef(false);
   const [dragPos, setDragPos] = useState<{ x: number; y: number } | null>(null);
   const [controls, setControls] = useState<QuickControls | null>(null);
-  // First right-click unmutes, the next right-click mutes, and so on.
-  const mutedRef = useRef(true);
   const [typingMode, setTypingMode] = useState(false);
   const [writeText, setWriteText] = useState('');
   const [writeReply, setWriteReply] = useState('');
@@ -354,11 +352,10 @@ export function Orb() {
       });
   };
 
-  // Right click toggles Ultron's voice: unmute first, then mute on the next click.
+  // Right-click toggles Ultron's voice on the real backend mute state, starting with unmute.
   const toggleUltronMute = () => {
     keepOpen();
-    const nextMuted = !mutedRef.current;
-    mutedRef.current = nextMuted;
+    const nextMuted = !controls ? false : !controls.meeting_mode;
     setNotice(nextMuted ? 'Ultron muted' : 'Ultron unmuted');
     if (noticeTimer.current !== null) window.clearTimeout(noticeTimer.current);
     noticeTimer.current = window.setTimeout(() => {
