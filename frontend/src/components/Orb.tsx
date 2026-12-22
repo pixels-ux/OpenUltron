@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
+import type { CSSProperties, FormEvent, PointerEvent as ReactPointerEvent } from 'react';
 import { useNavigate } from 'react-router';
 import { useAppStore } from '../lib/store';
 import { authHeaders } from '../lib/api';
@@ -61,6 +61,19 @@ const ORB_CSS = `
 .orb-quick-range{display:flex;align-items:center;gap:10px;min-width:0}
 .orb-quick-range input[type=range]{flex:1;min-width:0;accent-color:var(--orb-accent,#ff2a1f);cursor:pointer}
 .orb-quick-size{flex:0 0 74px;text-align:right;font-size:12px;font-weight:600;color:#d7d8e0;font-variant-numeric:tabular-nums;white-space:nowrap}
+.orb-quick-write{display:flex;flex-direction:column;gap:6px}
+.orb-quick-write-row{display:flex;gap:6px}
+.orb-quick-write input{flex:1;min-width:0;height:36px;padding:0 11px;border-radius:10px;border:1px solid rgba(255,255,255,.12);background:rgba(255,255,255,.055);color:#f4f4f8;font:inherit;font-size:12.5px;outline:none;transition:border-color .15s,box-shadow .15s,background .15s}
+.orb-quick-write input::placeholder{color:#8f92a1}
+.orb-quick-write input:focus{border-color:var(--orb-accent,#ff2a1f);box-shadow:0 0 0 3px color-mix(in srgb,var(--orb-accent,#ff2a1f) 22%,transparent);background:rgba(255,255,255,.08)}
+.orb-quick-write.typing input{border-color:color-mix(in srgb,var(--orb-accent,#ff2a1f) 60%,transparent)}
+.orb-quick-write button{height:36px;padding:0 12px;border-radius:10px;border:1px solid color-mix(in srgb,var(--orb-accent,#ff2a1f) 55%,transparent);background:color-mix(in srgb,var(--orb-accent,#ff2a1f) 18%,transparent);color:#fff;font:inherit;font-size:12px;font-weight:600;cursor:pointer;transition:background .15s,border-color .15s}
+.orb-quick-write button:hover:not(:disabled){background:color-mix(in srgb,var(--orb-accent,#ff2a1f) 32%,transparent)}
+.orb-quick-write button:disabled{opacity:.45;cursor:default}
+.orb-quick-write-hint{font-size:11px;color:#8f92a1;letter-spacing:.02em}
+.orb-quick-write.typing .orb-quick-write-hint{color:var(--orb-accent,#ff2a1f)}
+.orb-quick-reply{padding:8px 10px;border-radius:10px;border:1px solid rgba(255,255,255,.08);background:rgba(255,255,255,.04);color:#e9eaf2;font-size:12.5px;line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere;max-height:160px;overflow-y:auto}
+.orb-quick-note{padding:7px 10px;border-radius:9px;border:1px solid color-mix(in srgb,var(--orb-accent,#ff2a1f) 45%,transparent);background:color-mix(in srgb,var(--orb-accent,#ff2a1f) 14%,transparent);color:#fff;font-size:12px;font-weight:600}
 .orb-quick-foot{display:flex;justify-content:flex-end;margin-top:2px;padding-top:10px;border-top:1px solid rgba(255,255,255,.07)}
 .orb-quick-done{height:30px;padding:0 14px;border-radius:9px;border:1px solid color-mix(in srgb,var(--orb-accent,#ff2a1f) 55%,transparent);background:color-mix(in srgb,var(--orb-accent,#ff2a1f) 18%,transparent);color:#fff;font:inherit;font-size:12px;font-weight:600;cursor:pointer;transition:background .15s,border-color .15s}
 .orb-quick-done:hover{background:color-mix(in srgb,var(--orb-accent,#ff2a1f) 32%,transparent)}
@@ -201,6 +214,12 @@ export function Orb() {
   const suppressClickRef = useRef(false);
   const [dragPos, setDragPos] = useState<{ x: number; y: number } | null>(null);
   const [controls, setControls] = useState<QuickControls | null>(null);
+  const [typingMode, setTypingMode] = useState(false);
+  const [writeText, setWriteText] = useState('');
+  const [writeReply, setWriteReply] = useState('');
+  const [writeBusy, setWriteBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+  const noticeTimer = useRef<number | null>(null);
   const panelVisible = orbHover || orbQuickSettingsOpen;
 
   const clearHideTimer = useCallback(() => {
@@ -225,15 +244,8 @@ export function Orb() {
     clearHideTimer();
     setOrbQuickSettingsOpen(false);
     setOrbHover(false);
-  };
-  const openPanel = () => {
-    clearHideTimer();
-    setOrbHover(true);
-    setOrbQuickSettingsOpen(true);
-  };
-  const togglePanel = () => {
-    if (orbQuickSettingsOpen) closePanel();
-    else openPanel();
+    setTypingMode(false);
+    setWriteReply('');
   };
 
   useEffect(() => {
@@ -255,6 +267,7 @@ export function Orb() {
   useEffect(() => {
     return () => {
       if (hideTimer.current !== null) window.clearTimeout(hideTimer.current);
+      if (noticeTimer.current !== null) window.clearTimeout(noticeTimer.current);
     };
   }, []);
 
@@ -265,6 +278,7 @@ export function Orb() {
         clearHideTimer();
         setOrbQuickSettingsOpen(false);
         setOrbHover(false);
+        setTypingMode(false);
       }
     };
     window.addEventListener('keydown', onKey);
@@ -279,6 +293,7 @@ export function Orb() {
       clearHideTimer();
       setOrbQuickSettingsOpen(false);
       setOrbHover(false);
+      setTypingMode(false);
     };
     window.addEventListener('pointerdown', onDown);
     return () => window.removeEventListener('pointerdown', onDown);
@@ -320,7 +335,7 @@ export function Orb() {
       if (key === 'transparent_orb') return { ...c, white_orb: Boolean(value) };
       return { ...c, [key]: Boolean(value) };
     });
-    fetch('/v1/ultron/quick_controls', {
+    return fetch('/v1/ultron/quick_controls', {
       method: 'POST',
       headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ key, value }),
@@ -328,8 +343,61 @@ export function Orb() {
       .then((r) => (r.ok ? r.json() : null))
       .then((data: QuickControls | null) => {
         if (data) setControls(data);
+        return data;
       })
-      .catch(loadControls);
+      .catch(() => {
+        loadControls();
+        return null;
+      });
+  };
+
+  // Right click: unmute Ultron. Turn Meeting mode off and turn listening on.
+  const unmuteUltron = () => {
+    keepOpen();
+    setNotice('Ultron unmuted');
+    if (noticeTimer.current !== null) window.clearTimeout(noticeTimer.current);
+    noticeTimer.current = window.setTimeout(() => {
+      noticeTimer.current = null;
+      setNotice('');
+    }, 2200);
+    void (async () => {
+      await updateControl('meeting_mode', false);
+      await updateControl('listening', true);
+    })();
+  };
+
+  // Pressing or focusing the writing box turns on typing mode and keeps the panel open.
+  const enterTypingMode = () => {
+    clearHideTimer();
+    setTypingMode(true);
+    setOrbHover(true);
+    setOrbQuickSettingsOpen(true);
+  };
+
+  const submitWriting = async (e: FormEvent) => {
+    e.preventDefault();
+    const text = writeText.trim();
+    if (!text || writeBusy) return;
+    setWriteText('');
+    setWriteReply('');
+    setWriteBusy(true);
+    try {
+      const r = await fetch('/v1/ultron/reply', {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          conversation_id: 'textbox',
+          messages: [{ role: 'user', content: text }],
+        }),
+      });
+      const data = r.ok ? await r.json() : null;
+      const answer = String(data?.text ?? '').trim();
+      setWriteReply(answer || (r.ok ? 'No reply.' : 'Could not reach Ultron.'));
+    } catch {
+      setWriteReply('Could not reach Ultron.');
+    } finally {
+      setWriteBusy(false);
+    }
   };
 
   const runAction = (action: QuickAction) => {
@@ -437,10 +505,8 @@ export function Orb() {
       /* capture already released */
     }
     if (d.moved) {
+      // The click that may follow a drag is ignored; the next pointerdown clears this.
       useAppStore.getState().setOrbSettings({ position: 'free', free: d.pos });
-      window.setTimeout(() => {
-        suppressClickRef.current = false;
-      }, 0);
     }
     setDragPos(null);
   };
@@ -527,7 +593,12 @@ export function Orb() {
               suppressClickRef.current = false;
               return;
             }
-            togglePanel();
+            closePanel();
+            navigate('/ultron');
+          }}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            unmuteUltron();
           }}
           onMouseDown={(e) => e.stopPropagation()}
           style={{
@@ -541,12 +612,14 @@ export function Orb() {
             userSelect: 'none',
           }}
           role="button"
-          aria-label="Ultron orb, open Quick settings"
+          aria-label="Ultron orb, open Ultron voice mode"
+          title="Click to open Ultron · right-click to unmute · drag to move"
           tabIndex={0}
           onKeyDown={(e) => {
             if (e.key === 'Enter' || e.key === ' ') {
               e.preventDefault();
-              togglePanel();
+              closePanel();
+              navigate('/ultron');
             }
           }}
         >
@@ -580,6 +653,32 @@ export function Orb() {
                 ×
               </button>
             </div>
+
+            {notice && <div className="orb-quick-note" role="status">{notice}</div>}
+
+            <form className={`orb-quick-write${typingMode ? ' typing' : ''}`} onSubmit={submitWriting}>
+              <div className="orb-quick-write-row">
+                <input
+                  value={writeText}
+                  onChange={(e) => setWriteText(e.target.value)}
+                  onFocus={enterTypingMode}
+                  onClick={enterTypingMode}
+                  onPointerDown={enterTypingMode}
+                  placeholder={typingMode ? 'Typing mode · write to Ultron…' : 'Write to Ultron…'}
+                  aria-label="Write to Ultron"
+                  autoComplete="off"
+                />
+                <button type="submit" disabled={!writeText.trim() || writeBusy}>
+                  {writeBusy ? '…' : 'Send'}
+                </button>
+              </div>
+              {typingMode && (
+                <div className="orb-quick-write-hint">
+                  {writeBusy ? 'Thinking…' : 'Typing mode · Enter to send · Esc to close'}
+                </div>
+              )}
+              {writeReply && <div className="orb-quick-reply" aria-live="polite">{writeReply}</div>}
+            </form>
 
             {enabledActions.length > 0 && (
               <div className="orb-quick-section">
