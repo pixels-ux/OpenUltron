@@ -9,7 +9,6 @@ import {
   PanelLeftClose,
   PanelLeft,
   Cpu,
-  Rocket,
   Bot,
   Sun,
   Moon,
@@ -61,7 +60,6 @@ export function Sidebar() {
     { path: '/agents', icon: Bot, label: 'Agents' },
     { path: '/logs', icon: ScrollText, label: 'Logs' },
     { path: '/settings', icon: Settings, label: 'Settings' },
-    { path: '/get-started', icon: Rocket, label: 'Get Started' },
   ];
 
   return (
