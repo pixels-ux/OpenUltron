@@ -549,23 +549,35 @@ export function SettingsPage() {
               label="Show floating orb"
               description="Show the draggable orb on every page. On by default."
             >
-              <button
-                type="button"
-                role="switch"
-                aria-checked={orbOpen}
-                aria-label="Show floating orb"
-                onClick={() => { setOrbOpen(!orbOpen); showSaved(); }}
-                className="relative inline-flex h-6 w-11 items-center rounded-full transition-colors cursor-pointer"
-                style={{ background: orbOpen ? 'var(--color-accent)' : 'var(--color-bg-tertiary)' }}
-              >
-                <span
-                  className="inline-block h-5 w-5 rounded-full bg-white transition-transform"
-                  style={{ transform: orbOpen ? 'translateX(22px)' : 'translateX(2px)' }}
-                />
-              </button>
+              <div className="flex items-center gap-3">
+                {orbOpen && (
+                  <button
+                    type="button"
+                    onClick={() => { setOrbOpen(false); showSaved(); }}
+                    className="text-sm underline cursor-pointer"
+                    style={{ color: 'var(--color-text-secondary)' }}
+                  >
+                    Hide orb
+                  </button>
+                )}
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={orbOpen}
+                  aria-label="Show floating orb"
+                  onClick={() => { setOrbOpen(!orbOpen); showSaved(); }}
+                  className="relative inline-flex h-6 w-11 items-center rounded-full transition-colors cursor-pointer"
+                  style={{ background: orbOpen ? 'var(--color-accent)' : 'var(--color-bg-tertiary)' }}
+                >
+                  <span
+                    className="inline-block h-5 w-5 rounded-full bg-white transition-transform"
+                    style={{ transform: orbOpen ? 'translateX(22px)' : 'translateX(2px)' }}
+                  />
+                </button>
+              </div>
             </SettingRow>
             <p className="text-xs mt-3" style={{ color: 'var(--color-text-tertiary)' }}>
-              Hover the orb for Quick settings and the writing box. Right-click to unmute. Left-click opens Voice Mode.
+              The orb stays on after reload. Hide it any time; use the Show orb tab to bring it back. Hover for Quick settings, right-click to unmute, left-click for Voice Mode.
             </p>
           </Section>
 

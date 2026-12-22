@@ -227,8 +227,10 @@ export function UltronPage() {
     fetch('/v1/models', { headers: authHeaders() })
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
-        const ids: string[] = (d?.data ?? []).map((m: { id: string }) => m.id);
-        setLocalModels(ids.filter(isLocalOllamaModel));
+        const rows: Array<{ id: string; owned_by?: string }> = d?.data ?? [];
+        // The server marks Ollama models as "openjarvis". Other owners are
+        // cloud or shared-engine models and do not belong in this picker.
+        setLocalModels(rows.filter((m) => m.owned_by === 'openjarvis').map((m) => m.id));
       })
       .catch(() => undefined);
   }, []);
@@ -343,6 +345,10 @@ export function UltronPage() {
   useEffect(() => {
     if (showSettings) loadQuickSettings();
   }, [loadQuickSettings, showSettings]);
+
+  useEffect(() => {
+    loadLocalModels();
+  }, [loadLocalModels]);
 
   useEffect(() => {
     if (!showSettings) return;
@@ -767,7 +773,7 @@ export function UltronPage() {
 
       const body = { model: s.model, messages, temperature: 0.6, max_tokens: s.replyStyle === 'short' ? 300 : 900 };
       const routes: Array<[string, object, HeadersInit]> =
-        isLocalOllamaModel(s.model)
+        localModels.includes(s.model) || isLocalOllamaModel(s.model)
           ? [['/v1/chat/completions', body, authHeaders()]]
           : [
               // reasoning_effort none: Nemotron otherwise "thinks" silently first
@@ -892,7 +898,7 @@ export function UltronPage() {
       abortRef.current = null;
       resume();
     },
-    [go, orbBeat, playBrowser, playKokoro, resume, say],
+    [go, localModels, orbBeat, playBrowser, playKokoro, resume, say],
   );
 
   /** Speak a server event (fired reminder, morning brief) without asking the model. */
@@ -1501,6 +1507,21 @@ export function UltronPage() {
                 />
                 Show orb on every page
               </label>
+              <p className="jv-hint">
+                The orb stays on after reload. Hide it when you need space; use the Show orb tab to bring it back.
+              </p>
+              {orbOpen && (
+                <button
+                  type="button"
+                  className="jv-reset"
+                  onClick={() => {
+                    setShowSettings(false);
+                    setOrbOpen(false);
+                  }}
+                >
+                  Hide orb
+                </button>
+              )}
               <label>
                 Orb accent
                 <select

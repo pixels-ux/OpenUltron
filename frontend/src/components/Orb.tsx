@@ -37,6 +37,7 @@ const ORB_CSS = `
 .orb-quick-inner{position:relative;overflow-x:hidden;overflow-y:auto;max-height:min(calc(100vh - 20px),620px);width:300px;max-width:calc(100vw - 24px);padding:16px;border-radius:18px;background:linear-gradient(160deg,rgba(30,32,42,.97),rgba(12,13,18,.97));border:1px solid rgba(255,255,255,.10);box-shadow:0 24px 64px rgba(0,0,0,.65),inset 0 0 0 1px rgba(255,255,255,.04);backdrop-filter:blur(18px) saturate(140%);color:#f2f2f6;font:13px/1.45 "Segoe UI",system-ui,sans-serif;display:flex;flex-direction:column;gap:11px;scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.16) transparent}
 .orb-quick-inner::before{content:"";position:absolute;inset:0 0 auto 0;height:2px;background:linear-gradient(90deg,transparent,var(--orb-accent,#ff2a1f),transparent);opacity:.9}
 .orb-quick-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:2px}
+.orb-quick-head-actions{display:flex;align-items:center;gap:4px}
 .orb-quick-title{display:flex;align-items:center;gap:8px;font-size:11.5px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:#d7d8e0}
 .orb-quick-dot{width:7px;height:7px;border-radius:50%;background:var(--orb-accent,#ff2a1f);box-shadow:0 0 10px var(--orb-accent,#ff2a1f)}
 .orb-quick-close{display:grid;place-items:center;width:26px;height:26px;padding:0;border-radius:8px;border:1px solid transparent;background:transparent;color:#9a9ca8;font-size:18px;line-height:1;cursor:pointer;transition:background .15s,color .15s,border-color .15s}
@@ -650,13 +651,26 @@ export function Orb() {
                 <span className="orb-quick-dot" aria-hidden="true" />
                 Quick settings
               </span>
-              <button
-                className="orb-quick-close"
-                onClick={closePanel}
-                aria-label="Close Quick settings"
-              >
-                ×
-              </button>
+              <div className="orb-quick-head-actions">
+                <button
+                  className="orb-quick-action"
+                  onClick={() => {
+                    closePanel();
+                    setOrbOpen(false);
+                  }}
+                  aria-label="Hide orb"
+                  title="Hide orb"
+                >
+                  Hide orb
+                </button>
+                <button
+                  className="orb-quick-close"
+                  onClick={closePanel}
+                  aria-label="Close Quick settings"
+                >
+                  ×
+                </button>
+              </div>
             </div>
 
             {notice && <div className="orb-quick-note" role="status">{notice}</div>}

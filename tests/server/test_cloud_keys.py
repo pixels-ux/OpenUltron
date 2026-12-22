@@ -50,6 +50,12 @@ def test_rejects_unknown_provider(tmp_path, monkeypatch):
         cloud_keys.add("NOT_A_PROVIDER", "value")
 
 
+def test_rejects_multiline_key(tmp_path, monkeypatch):
+    monkeypatch.setattr(cloud_keys, "KEYS_FILE", tmp_path / "cloud-keys.env")
+    with pytest.raises(ValueError):
+        cloud_keys.add("OPENAI_API_KEY", "sk-one\nOPENAI_API_KEY=sk-two")
+
+
 def test_cloud_key_endpoints_add_list_remove(tmp_path, monkeypatch):
     from unittest.mock import MagicMock
 

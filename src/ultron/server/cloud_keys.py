@@ -131,6 +131,8 @@ def add(provider: str, value: str) -> dict[str, Any]:
     key = str(value or "").strip()
     if not key:
         raise ValueError("API key is empty")
+    if "\n" in key or "\r" in key:
+        raise ValueError("API key must be one line")
     with _LOCK:
         keys = _provider_keys().get(provider, [])
         if key not in keys:
