@@ -288,6 +288,8 @@ const themeOptions: { value: ThemeMode; label: string; icon: typeof Sun }[] = [
 
 export function SettingsPage() {
   const settings = useAppStore((s) => s.settings);
+  const orbOpen = useAppStore((s) => s.orbOpen);
+  const setOrbOpen = useAppStore((s) => s.setOrbOpen);
   const timeZones = useMemo(listTimeZones, []);
   const updateSettings = useAppStore((s) => s.updateSettings);
   const conversations = useAppStore((s) => s.conversations);
@@ -539,6 +541,32 @@ export function SettingsPage() {
                 ))}
               </select>
             </SettingRow>
+          </Section>
+
+          {/* Floating orb */}
+          <Section title="Floating orb">
+            <SettingRow
+              label="Show floating orb"
+              description="Show the draggable orb on every page. On by default."
+            >
+              <button
+                type="button"
+                role="switch"
+                aria-checked={orbOpen}
+                aria-label="Show floating orb"
+                onClick={() => { setOrbOpen(!orbOpen); showSaved(); }}
+                className="relative inline-flex h-6 w-11 items-center rounded-full transition-colors cursor-pointer"
+                style={{ background: orbOpen ? 'var(--color-accent)' : 'var(--color-bg-tertiary)' }}
+              >
+                <span
+                  className="inline-block h-5 w-5 rounded-full bg-white transition-transform"
+                  style={{ transform: orbOpen ? 'translateX(22px)' : 'translateX(2px)' }}
+                />
+              </button>
+            </SettingRow>
+            <p className="text-xs mt-3" style={{ color: 'var(--color-text-tertiary)' }}>
+              Hover the orb for Quick settings and the writing box. Right-click to unmute. Left-click opens Voice Mode.
+            </p>
           </Section>
 
           {/* Connection */}

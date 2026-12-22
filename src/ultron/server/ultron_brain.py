@@ -507,6 +507,9 @@ def _local(messages: list[dict[str, Any]], max_tokens: int = 700) -> dict[str, A
                 "model": LOCAL_MODEL,
                 "messages": fitted,
                 "max_tokens": max_tokens,
+                # Thinking models otherwise spend the whole token budget on reasoning
+                # and return empty content to the orb and HUD.
+                "reasoning_effort": "none",
             },
             timeout=120,
         )

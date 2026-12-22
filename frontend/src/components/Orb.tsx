@@ -392,7 +392,12 @@ export function Orb() {
       });
       const data = r.ok ? await r.json() : null;
       const answer = String(data?.text ?? '').trim();
-      setWriteReply(answer || (r.ok ? 'No reply.' : 'Could not reach Ultron.'));
+      setWriteReply(
+        answer ||
+          (r.ok
+            ? 'Ultron did not answer. Check the model connection.'
+            : 'Could not reach Ultron.'),
+      );
     } catch {
       setWriteReply('Could not reach Ultron.');
     } finally {

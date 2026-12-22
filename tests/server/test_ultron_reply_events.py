@@ -269,6 +269,7 @@ def test_cloud_failure_uses_local_model_with_fitted_context(monkeypatch):
 
     parts = list(ultron_brain._chat_stream(messages))
     assert "".join(parts) == "fallback answer"
+    assert sent[0]["reasoning_effort"] == "none"
     fitted = sent[0]["messages"]
     assert fitted[0]["content"] == "guard"
     assert fitted[-1] == {"role": "user", "content": "still here?"}
