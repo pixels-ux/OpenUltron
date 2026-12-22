@@ -2,7 +2,15 @@ import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import type React from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { History, Mic, MicOff, Send, Settings2, Square, X } from 'lucide-react';
-import { authHeaders, synthesizeSpeech, transcribeAudio } from '../lib/api';
+import {
+  addCloudKey,
+  authHeaders,
+  getCloudKeys,
+  removeCloudKey,
+  synthesizeSpeech,
+  transcribeAudio,
+  type CloudKeyProvider,
+} from '../lib/api';
 import { splitStatusFrames, type Effort, type OrbEvent, type OrbState } from '../lib/orbStates';
 import { useAppStore } from '../lib/store';
 import { ACCENTS, type Accent } from '../lib/orbSettings';
@@ -38,7 +46,7 @@ type Settings = {
   browserVoice: string; // '' = best British voice available
   kokoroVoice: string;
   rate: number;
-  model: 'ultron-free' | 'qwen3.5:2b';
+  model: string;
   replyStyle: 'short' | 'detailed';
   callMe: string;
   creator: string; // used only on this PC, never sent to the cloud model
@@ -69,6 +77,13 @@ const DEFAULTS: Settings = {
 };
 
 const LOCAL_MODEL = 'qwen3.5:2b';
+
+/** Ollama model names are local; provider IDs (with '/' or a cloud prefix) go to cloud. */
+function isLocalOllamaModel(name: string): boolean {
+  if (!name || name === 'ultron-free') return false;
+  if (name === 'gpt-oss' || name.startsWith('gpt-oss:') || name.startsWith('gpt-oss-')) return true;
+  return !/^(gpt-|o1-|o3-|o4-|chatgpt-|claude-|gemini-|MiniMax-|atlascloud\/)/i.test(name) && !name.includes('/');
+}
 const ONSET_MS = 120;
 const MAX_UTTERANCE_MS = 20000;
 const IDLE_RECORDER_RESET_MS = 12000;
@@ -195,11 +210,87 @@ export function UltronPage() {
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const [showSettings, setShowSettings] = useState(false);
+  const [localModels, setLocalModels] = useState<string[]>([]);
+  const [installName, setInstallName] = useState('');
+  const [modelStatus, setModelStatus] = useState('');
+  const [installingModel, setInstallingModel] = useState(false);
+  const [cloudKeyProviders, setCloudKeyProviders] = useState<CloudKeyProvider[]>([]);
+  const [keyDrafts, setKeyDrafts] = useState<Record<string, string>>({});
+  const [keyStatus, setKeyStatus] = useState('');
+  const [keyBusy, setKeyBusy] = useState('');
   const [quickActions, setQuickActions] = useState<Array<{ label: string; prompt: string }>>([]);
   const [enabledQuick, setEnabledQuick] = useState<string[]>([]);
   const [focusQuick, setFocusQuick] = useState(false);
   const quickSettingsRef = useRef<HTMLFieldSetElement>(null);
   const handledAskRef = useRef<string | null>(null);
+  const loadLocalModels = useCallback(() => {
+    fetch('/v1/models', { headers: authHeaders() })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        const ids: string[] = (d?.data ?? []).map((m: { id: string }) => m.id);
+        setLocalModels(ids.filter(isLocalOllamaModel));
+      })
+      .catch(() => undefined);
+  }, []);
+  const loadCloudKeys = useCallback(() => {
+    getCloudKeys()
+      .then((d) => setCloudKeyProviders(d.providers))
+      .catch(() => setKeyStatus('Could not load API keys. Restart Ultron, then try again.'));
+  }, []);
+  const installOllamaModel = async () => {
+    const name = installName.trim();
+    if (!name || installingModel) return;
+    setInstallingModel(true);
+    setModelStatus(`Installing ${name}… This can take a few minutes.`);
+    try {
+      const resp = await fetch('/v1/models/pull', {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ model: name }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data?.detail || 'Ollama could not install this model.');
+      update({ model: name });
+      setInstallName('');
+      setModelStatus(`${name} is installed and selected.`);
+      loadLocalModels();
+    } catch (err) {
+      setModelStatus(err instanceof Error ? err.message : 'Model install failed.');
+    } finally {
+      setInstallingModel(false);
+    }
+  };
+  const addProviderKey = async (provider: string) => {
+    const value = (keyDrafts[provider] || '').trim();
+    if (!value || keyBusy) return;
+    setKeyBusy(provider);
+    setKeyStatus('Saving key…');
+    try {
+      const next = await addCloudKey(provider, value);
+      setCloudKeyProviders(next.providers);
+      setKeyDrafts((d) => ({ ...d, [provider]: '' }));
+      const label = next.providers.find((p) => p.id === provider)?.label || provider;
+      setKeyStatus(`${label} now has ${next.providers.find((p) => p.id === provider)?.count ?? 1} key(s).`);
+    } catch (err) {
+      setKeyStatus(err instanceof Error ? err.message : 'Could not save this key.');
+    } finally {
+      setKeyBusy('');
+    }
+  };
+  const removeProviderKey = async (provider: string, index: number) => {
+    if (keyBusy) return;
+    setKeyBusy(provider);
+    setKeyStatus('Removing key…');
+    try {
+      const next = await removeCloudKey(provider, index);
+      setCloudKeyProviders(next.providers);
+      setKeyStatus('Key removed.');
+    } catch (err) {
+      setKeyStatus(err instanceof Error ? err.message : 'Could not remove this key.');
+    } finally {
+      setKeyBusy('');
+    }
+  };
   const loadQuickSettings = useCallback(() => {
     fetch('/v1/ultron/quick_settings', { headers: authHeaders() })
       .then((r) => (r.ok ? r.json() : null))
@@ -252,6 +343,12 @@ export function UltronPage() {
   useEffect(() => {
     if (showSettings) loadQuickSettings();
   }, [loadQuickSettings, showSettings]);
+
+  useEffect(() => {
+    if (!showSettings) return;
+    loadLocalModels();
+    loadCloudKeys();
+  }, [loadCloudKeys, loadLocalModels, showSettings]);
 
   useEffect(() => {
     if (!showSettings || !focusQuick) return;
@@ -670,7 +767,7 @@ export function UltronPage() {
 
       const body = { model: s.model, messages, temperature: 0.6, max_tokens: s.replyStyle === 'short' ? 300 : 900 };
       const routes: Array<[string, object, HeadersInit]> =
-        s.model === LOCAL_MODEL
+        isLocalOllamaModel(s.model)
           ? [['/v1/chat/completions', body, authHeaders()]]
           : [
               // reasoning_effort none: Nemotron otherwise "thinks" silently first
@@ -1498,13 +1595,80 @@ export function UltronPage() {
               </div>
             </fieldset>
 
-            <label>
-              Brain
-              <select value={settings.model} onChange={(e) => update({ model: e.target.value as Settings['model'] })}>
-                <option value="ultron-free">Cloud first (fast, free, auto-fallback)</option>
-                <option value="qwen3.5:2b">Local only (private, slower)</option>
-              </select>
-            </label>
+            <fieldset>
+              <legend>Brain model</legend>
+              <label>
+                Model
+                <select value={settings.model} onChange={(e) => update({ model: e.target.value })}>
+                  <option value="ultron-free">Cloud first (fast, free, auto-fallback)</option>
+                  {localModels.map((m) => (
+                    <option key={m} value={m}>{m} (local)</option>
+                  ))}
+                  {settings.model !== 'ultron-free' && !localModels.includes(settings.model) && (
+                    <option value={settings.model}>{settings.model} (local)</option>
+                  )}
+                </select>
+              </label>
+              <div className="jv-model-install">
+                <input
+                  value={installName}
+                  onChange={(e) => setInstallName(e.target.value)}
+                  placeholder="Ollama model, e.g. llama3.2:3b"
+                  aria-label="Ollama model to install"
+                />
+                <button type="button" onClick={installOllamaModel} disabled={installingModel || !installName.trim()}>
+                  {installingModel ? 'Installing…' : 'Install'}
+                </button>
+                <button type="button" className="jv-reset" onClick={loadLocalModels}>Refresh</button>
+              </div>
+              {modelStatus && <p className="jv-hint" role="status">{modelStatus}</p>}
+            </fieldset>
+
+            <fieldset>
+              <legend>API keys</legend>
+              <p className="jv-hint">
+                Add more than one key for each provider. Ultron tries the first key, then the next key if one fails.
+              </p>
+              {cloudKeyProviders.map((provider) => (
+                <div className="jv-key-provider" key={provider.id}>
+                  <div className="jv-key-head">
+                    <strong>{provider.label}</strong>
+                    <span>{provider.count} key{provider.count === 1 ? '' : 's'}</span>
+                  </div>
+                  {provider.keys.map((entry) => (
+                    <div className="jv-key-row" key={`${provider.id}-${entry.index}`}>
+                      <span>•••• {entry.last4}</span>
+                      <button
+                        type="button"
+                        className="jv-reset"
+                        onClick={() => removeProviderKey(provider.id, entry.index)}
+                        disabled={keyBusy === provider.id}
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  ))}
+                  <div className="jv-key-add">
+                    <input
+                      type="password"
+                      value={keyDrafts[provider.id] || ''}
+                      onChange={(e) => setKeyDrafts((d) => ({ ...d, [provider.id]: e.target.value }))}
+                      placeholder={`Add ${provider.label} key`}
+                      aria-label={`Add ${provider.label} API key`}
+                    />
+                    <button
+                      type="button"
+                      className="jv-reset"
+                      onClick={() => addProviderKey(provider.id)}
+                      disabled={keyBusy === provider.id || !(keyDrafts[provider.id] || '').trim()}
+                    >
+                      Add
+                    </button>
+                  </div>
+                </div>
+              ))}
+              {keyStatus && <p className="jv-hint" role="status">{keyStatus}</p>}
+            </fieldset>
 
             <label>
               Speech recognition
@@ -1717,6 +1881,18 @@ const CSS = `
 .jv-swatches button.on{border-color:#fff}
 .jv-reset{height:44px;border:1px solid var(--line);border-radius:10px;background:transparent;color:var(--muted);cursor:pointer}
 .jv-reset:hover{color:var(--text);border-color:var(--acc)}
+.jv-model-install{display:flex;gap:8px;align-items:center}
+.jv-model-install input{flex:1;min-width:0;height:44px;padding:0 10px;border:1px solid var(--line);border-radius:10px;background:#170c0d;color:var(--text);font-family:inherit;font-size:15px}
+.jv-model-install button{padding:0 14px;white-space:nowrap}
+.jv-key-provider{display:flex;flex-direction:column;gap:7px;padding:10px 0;border-top:1px solid var(--line)}
+.jv-key-provider:first-of-type{border-top:0}
+.jv-key-head,.jv-key-row,.jv-key-add{display:flex;gap:8px;align-items:center}
+.jv-key-head{justify-content:space-between}
+.jv-key-head strong{color:var(--text);font-weight:600}
+.jv-key-row{justify-content:space-between;font-family:"Cascadia Mono",Consolas,monospace;font-size:12px;color:var(--muted)}
+.jv-key-row .jv-reset,.jv-key-add .jv-reset{min-height:32px;padding:0 10px;font-size:12px}
+.jv-key-add input{flex:1;min-width:0;height:36px;padding:0 9px;border:1px solid var(--line);border-radius:8px;background:#170c0d;color:var(--text);font-family:inherit;font-size:13px}
+.jv-key-add button{min-height:36px!important}
 .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 @keyframes jv-rot{to{transform:rotate(360deg)}}
 @keyframes jv-vibe{0%,100%{transform:rotate(-2deg) scale(1)}25%{transform:rotate(2deg) scale(1.035)}50%{transform:rotate(-1deg) scale(1.01)}75%{transform:rotate(1.5deg) scale(1.04)}}

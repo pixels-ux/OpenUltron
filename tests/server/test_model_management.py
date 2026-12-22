@@ -61,11 +61,21 @@ class TestModelPull:
         assert resp.status_code == 400
         assert "model" in resp.json()["detail"].lower()
 
-    def test_pull_rejects_non_ollama_engine(self):
+    def test_pull_works_with_non_ollama_engine(self):
+        """A local model can be installed while a cloud/NIM engine is active."""
         engine = _make_engine(engine_id="vllm")
         client = TestClient(_app(engine, engine_name="vllm"))
-        resp = client.post("/v1/models/pull", json={"model": "foo"})
-        assert resp.status_code == 501
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.raise_for_status = MagicMock()
+
+        with patch("httpx.AsyncClient") as MockClient:
+            instance = MockClient.return_value.__aenter__.return_value
+            instance.post = AsyncMock(return_value=mock_resp)
+            resp = client.post("/v1/models/pull", json={"model": "foo"})
+
+        assert resp.status_code == 200
+        assert resp.json()["status"] == "ok"
 
     def test_pull_success(self):
         engine = _make_ollama_engine()

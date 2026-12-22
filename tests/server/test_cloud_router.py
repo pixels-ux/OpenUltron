@@ -79,6 +79,22 @@ async def test_stream_cloud_normalizes_openrouter_model_before_forwarding(
     assert captured["model"] == expected_forwarded_model
 
 
+def test_key_candidates_reads_suffixed_keys(tmp_path, monkeypatch):
+    env_file = tmp_path / "cloud-keys.env"
+    env_file.write_text(
+        "OPENAI_API_KEY=sk-first\nOPENAI_API_KEY_2=sk-second\nOPENAI_API_KEY_3=sk-third\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(cloud_router, "_CLOUD_ENV_FILE", env_file)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    assert cloud_router._key_candidates("OPENAI_API_KEY") == [
+        "sk-first",
+        "sk-second",
+        "sk-third",
+    ]
+
+
 def test_load_keys_strips_enclosing_quotes(tmp_path, monkeypatch):
     env_file = tmp_path / "cloud-keys.env"
     env_file.write_text(

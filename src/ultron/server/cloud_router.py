@@ -73,6 +73,28 @@ def _load_keys() -> dict[str, str]:
     return keys
 
 
+def _key_candidates(api_key_name: str) -> list[str]:
+    """Return all saved keys for a provider, base key first.
+
+    Extra keys are stored as ``NAME_2``, ``NAME_3`` in cloud-keys.env. The
+    provider stream tries each key in order until one starts to answer.
+    """
+    keys = _load_keys()
+    ordered: list[str] = []
+    base = keys.get(api_key_name, "")
+    if base:
+        ordered.append(base)
+    index = 2
+    while True:
+        value = keys.get(f"{api_key_name}_{index}", "")
+        if not value:
+            break
+        if value not in ordered:
+            ordered.append(value)
+        index += 1
+    return ordered
+
+
 def get_provider(model: str) -> str | None:
     """Return the provider for a model name, or None if it's a local model."""
     # Bare GPT-OSS names and Ollama tags are local, despite the "gpt-" prefix.
@@ -172,9 +194,8 @@ async def _stream_openai(
     base_url: str = "https://api.openai.com/v1",
     api_key_name: str = "OPENAI_API_KEY",
 ) -> AsyncIterator[str]:
-    keys = _load_keys()
-    api_key = keys.get(api_key_name, "")
-    if not api_key:
+    api_keys = _key_candidates(api_key_name)
+    if not api_keys:
         raise ValueError(f"{api_key_name} not set — add it in the Cloud Models tab")
 
     payload = {
@@ -185,30 +206,42 @@ async def _stream_openai(
         "stream": True,
     }
 
+    last_error: Exception | None = None
     async with httpx.AsyncClient(timeout=180) as client:
-        async with client.stream(
-            "POST",
-            f"{base_url}/chat/completions",
-            json=payload,
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-            },
-        ) as resp:
-            resp.raise_for_status()
-            async for line in resp.aiter_lines():
-                if not line.startswith("data: "):
-                    continue
-                data = line[6:].strip()
-                if data == "[DONE]":
-                    break
-                try:
-                    chunk = json.loads(data)
-                    delta = chunk["choices"][0]["delta"].get("content") or ""
-                    if delta:
-                        yield delta
-                except Exception:
-                    pass
+        for api_key in api_keys:
+            yielded = False
+            try:
+                async with client.stream(
+                    "POST",
+                    f"{base_url}/chat/completions",
+                    json=payload,
+                    headers={
+                        "Authorization": f"Bearer {api_key}",
+                        "Content-Type": "application/json",
+                    },
+                ) as resp:
+                    resp.raise_for_status()
+                    async for line in resp.aiter_lines():
+                        if not line.startswith("data: "):
+                            continue
+                        data = line[6:].strip()
+                        if data == "[DONE]":
+                            break
+                        try:
+                            chunk = json.loads(data)
+                            delta = chunk["choices"][0]["delta"].get("content") or ""
+                            if delta:
+                                yielded = True
+                                yield delta
+                        except Exception:
+                            pass
+                return
+            except Exception as exc:
+                last_error = exc
+                if yielded:
+                    raise
+    if last_error is not None:
+        raise last_error
 
 
 async def _stream_anthropic(
@@ -217,9 +250,8 @@ async def _stream_anthropic(
     temperature: float,
     max_tokens: int,
 ) -> AsyncIterator[str]:
-    keys = _load_keys()
-    api_key = keys.get("ANTHROPIC_API_KEY", "")
-    if not api_key:
+    api_keys = _key_candidates("ANTHROPIC_API_KEY")
+    if not api_keys:
         raise ValueError("ANTHROPIC_API_KEY not set — add it in the Cloud Models tab")
 
     system_text, chat_msgs = _to_anthropic_msgs(messages)
@@ -233,30 +265,42 @@ async def _stream_anthropic(
     if system_text:
         payload["system"] = system_text
 
+    last_error: Exception | None = None
     async with httpx.AsyncClient(timeout=180) as client:
-        async with client.stream(
-            "POST",
-            "https://api.anthropic.com/v1/messages",
-            json=payload,
-            headers={
-                "x-api-key": api_key,
-                "anthropic-version": "2023-06-01",
-                "Content-Type": "application/json",
-            },
-        ) as resp:
-            resp.raise_for_status()
-            async for line in resp.aiter_lines():
-                if not line.startswith("data: "):
-                    continue
-                data = line[6:].strip()
-                try:
-                    event = json.loads(data)
-                    if event.get("type") == "content_block_delta":
-                        text = event.get("delta", {}).get("text", "")
-                        if text:
-                            yield text
-                except Exception:
-                    pass
+        for api_key in api_keys:
+            yielded = False
+            try:
+                async with client.stream(
+                    "POST",
+                    "https://api.anthropic.com/v1/messages",
+                    json=payload,
+                    headers={
+                        "x-api-key": api_key,
+                        "anthropic-version": "2023-06-01",
+                        "Content-Type": "application/json",
+                    },
+                ) as resp:
+                    resp.raise_for_status()
+                    async for line in resp.aiter_lines():
+                        if not line.startswith("data: "):
+                            continue
+                        data = line[6:].strip()
+                        try:
+                            event = json.loads(data)
+                            if event.get("type") == "content_block_delta":
+                                text = event.get("delta", {}).get("text", "")
+                                if text:
+                                    yielded = True
+                                    yield text
+                        except Exception:
+                            pass
+                return
+            except Exception as exc:
+                last_error = exc
+                if yielded:
+                    raise
+    if last_error is not None:
+        raise last_error
 
 
 async def _stream_google(
@@ -265,9 +309,12 @@ async def _stream_google(
     temperature: float,
     max_tokens: int,
 ) -> AsyncIterator[str]:
-    keys = _load_keys()
-    api_key = keys.get("GEMINI_API_KEY") or keys.get("GOOGLE_API_KEY", "")
-    if not api_key:
+    api_keys: list[str] = []
+    for name in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        for value in _key_candidates(name):
+            if value not in api_keys:
+                api_keys.append(value)
+    if not api_keys:
         raise ValueError("GEMINI_API_KEY not set — add it in the Cloud Models tab")
 
     contents = _to_google_contents(messages)
@@ -279,31 +326,42 @@ async def _stream_google(
         },
     }
 
-    url = (
-        f"https://generativelanguage.googleapis.com/v1beta/models/"
-        f"{model}:streamGenerateContent?alt=sse&key={api_key}"
-    )
-
+    last_error: Exception | None = None
     async with httpx.AsyncClient(timeout=180) as client:
-        async with client.stream("POST", url, json=payload) as resp:
-            resp.raise_for_status()
-            async for line in resp.aiter_lines():
-                if not line.startswith("data: "):
-                    continue
-                data = line[6:].strip()
-                try:
-                    chunk = json.loads(data)
-                    parts = (
-                        chunk.get("candidates", [{}])[0]
-                        .get("content", {})
-                        .get("parts", [])
-                    )
-                    for part in parts:
-                        text = part.get("text", "")
-                        if text:
-                            yield text
-                except Exception:
-                    pass
+        for api_key in api_keys:
+            url = (
+                f"https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{model}:streamGenerateContent?alt=sse&key={api_key}"
+            )
+            yielded = False
+            try:
+                async with client.stream("POST", url, json=payload) as resp:
+                    resp.raise_for_status()
+                    async for line in resp.aiter_lines():
+                        if not line.startswith("data: "):
+                            continue
+                        data = line[6:].strip()
+                        try:
+                            chunk = json.loads(data)
+                            parts = (
+                                chunk.get("candidates", [{}])[0]
+                                .get("content", {})
+                                .get("parts", [])
+                            )
+                            for part in parts:
+                                text = part.get("text", "")
+                                if text:
+                                    yielded = True
+                                    yield text
+                        except Exception:
+                            pass
+                return
+            except Exception as exc:
+                last_error = exc
+                if yielded:
+                    raise
+    if last_error is not None:
+        raise last_error
 
 
 # ---------------------------------------------------------------------------

@@ -120,6 +120,62 @@ export const apiFetch = (
   return fetch(`${getBase()}${path}`, { ...init, headers });
 };
 
+// ---------------------------------------------------------------------------
+// Multiple cloud API keys (browser and desktop)
+// ---------------------------------------------------------------------------
+
+export interface CloudKeyEntry {
+  index: number;
+  last4: string;
+}
+
+export interface CloudKeyProvider {
+  id: string;
+  label: string;
+  count: number;
+  keys: CloudKeyEntry[];
+}
+
+export interface CloudKeyState {
+  providers: CloudKeyProvider[];
+}
+
+async function readCloudKeys(resp: Response): Promise<CloudKeyState> {
+  const body = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    throw new Error(body?.detail || 'Could not update cloud API keys');
+  }
+  return body as CloudKeyState;
+}
+
+export async function getCloudKeys(): Promise<CloudKeyState> {
+  return readCloudKeys(await apiFetch('/v1/cloud/keys'));
+}
+
+export async function addCloudKey(
+  provider: string,
+  key: string,
+): Promise<CloudKeyState> {
+  return readCloudKeys(
+    await apiFetch('/v1/cloud/keys', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider, key }),
+    }),
+  );
+}
+
+export async function removeCloudKey(
+  provider: string,
+  index: number,
+): Promise<CloudKeyState> {
+  return readCloudKeys(
+    await apiFetch(`/v1/cloud/keys/${encodeURIComponent(provider)}/${index}`, {
+      method: 'DELETE',
+    }),
+  );
+}
+
 async function tauriInvoke<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
   const { invoke } = await import('@tauri-apps/api/core');
   const apiUrl = getBase();

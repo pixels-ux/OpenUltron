@@ -1225,17 +1225,16 @@ async def pull_model(request: Request):
         raise HTTPException(status_code=400, detail="'model' field is required")
 
     engine = request.app.state.engine
-    engine_name = getattr(request.app.state, "engine_name", "")
-    # Only Ollama supports pulling
-    if engine_name != "ollama" and getattr(engine, "engine_id", "") != "ollama":
-        raise HTTPException(
-            status_code=501,
-            detail="Model pulling is only supported with the Ollama engine",
-        )
 
     import httpx as _httpx
 
-    host = getattr(engine, "_host", "http://localhost:11434")
+    from ultron.server.cloud_router import _ollama_host
+
+    # Pulling is an Ollama action, independent of the active engine. A user can
+    # install a local model while a cloud or NIM engine is selected.
+    host = getattr(engine, "_host", "")
+    if not isinstance(host, str) or not host:
+        host = _ollama_host()
     try:
         async with _httpx.AsyncClient(base_url=host, timeout=600.0) as client:
             resp = await client.post(
@@ -1282,6 +1281,42 @@ async def delete_model(model_name: str, request: Request):
         )
 
     return {"status": "deleted", "model": model_name}
+
+
+@router.get("/v1/cloud/keys")
+async def get_cloud_keys():
+    """List saved cloud keys as masked values, with several keys per provider."""
+    from ultron.server import cloud_keys
+
+    return cloud_keys.state()
+
+
+@router.post("/v1/cloud/keys")
+async def add_cloud_key(request: Request):
+    """Append a cloud provider key. Works in the browser and desktop app."""
+    from ultron.server import cloud_keys
+
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON body")
+    provider = str(body.get("provider", "")).strip() if isinstance(body, dict) else ""
+    value = str(body.get("key", "")) if isinstance(body, dict) else ""
+    try:
+        return cloud_keys.add(provider, value)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.delete("/v1/cloud/keys/{provider}/{index}")
+async def delete_cloud_key(provider: str, index: int):
+    """Remove one saved cloud key by its zero-based index."""
+    from ultron.server import cloud_keys
+
+    try:
+        return cloud_keys.remove(provider, index)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @router.post("/v1/cloud/reload")
