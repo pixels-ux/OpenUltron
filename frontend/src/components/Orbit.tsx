@@ -1,10 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import type { CSSProperties, FormEvent, PointerEvent as ReactPointerEvent } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import type { CSSProperties, FormEvent } from 'react';
 import { useAppStore } from '../lib/store';
 import { authHeaders } from '../lib/api';
-import { NeuralOrb } from '../lib/neuralOrb';
-import { drawSphere, fire, makeMesh } from '../lib/neuralSphere';
-import { OrbParams, demoFrame, resolveOrbState, type OrbState } from '../lib/orbStates';
+import { OrbVisual } from './Orb';
 import {
   ACCENTS,
   readOrbTheme,
@@ -13,11 +11,6 @@ import {
   type OrbMode,
 } from '../lib/orbSettings';
 
-interface QuickAction {
-  label: string;
-  prompt: string;
-}
-
 interface QuickControls {
   meeting_mode: boolean;
   white_orb: boolean;
@@ -25,7 +18,7 @@ interface QuickControls {
   private_voice: boolean;
   power_mode: string;
   power_modes: Array<{ value: string; label: string }>;
-  actions: QuickAction[];
+  actions: Array<{ label: string; prompt: string }>;
   enabled: string[];
 }
 
@@ -86,230 +79,46 @@ const ORB_CSS = `
 .orbit-restore.accent{border-color:var(--orb-accent,#ff2a1f)}
 `;
 
-/** Reusable bare orb canvas (WebGL neural orb or classic 2D) sized to its container. */
-function OrbVisual({ accentColor, mode, white = false, accentVar }: { accentColor: string; mode: OrbMode; white?: boolean; accentVar?: string }) {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const orbState = useAppStore((s) => s.orbState);
-  const stateRef = useRef(orbState);
-  stateRef.current = orbState;
-
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const orb = NeuralOrb.create(canvas);
-    const g = canvas.getContext('2d');
-    const mesh = makeMesh();
-    const orbParams = new OrbParams();
-    let lastT = 0;
-    let lastState: OrbState = 'idle';
-    let lastSince = 0;
-    let lastPhase = '';
-    let raf = 0;
-
-    const frame = (t: number) => {
-      raf = requestAnimationFrame(frame);
-      const os = stateRef.current;
-      const p = os.phase;
-      const demo = os.demo;
-      const tour = demo ? demoFrame(t / 1000) : null;
-      const state = tour
-        ? tour.state
-        : resolveOrbState({
-            phase: p,
-            effort: os.effort,
-            tools: 0,
-            wakeAt: 0,
-            doneAt: 0,
-            errorAt: 0,
-            now: t,
-          });
-      if (state !== lastState) {
-        lastState = state;
-        lastSince = t;
-      }
-      const dt = lastT ? (t - lastT) / 1000 : 0;
-      lastT = t;
-
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const size = canvas.clientWidth;
-      if (!size) return;
-      if (canvas.width !== Math.round(size * dpr)) {
-        canvas.width = canvas.height = Math.round(size * dpr);
-      }
-
-      const level = tour ? tour.amp : os.level;
-      if (orb && !orb.contextLost) {
-        orb.render({
-          t: t / 1000,
-          dt,
-          params: orbParams.step(state, dt),
-          stateAge: (t - lastSince) / 1000,
-          amp: level,
-          listen: 0,
-          sinceWake: tour ? tour.sinceWake : Number.POSITIVE_INFINITY,
-          sinceDone: tour ? tour.sinceDone : Number.POSITIVE_INFINITY,
-          accent: accentColor,
-          white,
-          bare: true,
-        });
-        return;
-      }
-
-      if (!g || !mesh) return;
-      g.setTransform(dpr, 0, 0, dpr, 0, 0);
-      g.clearRect(0, 0, size, size);
-      const c = size / 2;
-      if (p !== lastPhase) {
-        fire(mesh, p === 'thinking' ? 14 : p === 'idle' ? 2 : 8, 6);
-        lastPhase = p;
-      }
-      const rate = p === 'thinking' ? 0.45 : p === 'idle' ? 0.012 : 0.03 + level * 0.9;
-      if (Math.random() < rate) fire(mesh, 1 + Math.floor(level * 3), 4);
-      drawSphere(g, mesh, c, size * 0.26, t, Math.min(1, level), accentColor);
-    };
-
-    raf = requestAnimationFrame(frame);
-    return () => {
-      cancelAnimationFrame(raf);
-      orb?.dispose();
-    };
-  }, [mode, accentColor, white]);
-
-  return (
-    <canvas
-      key={mode}
-      ref={canvasRef}
-      className="jv-canvas"
-      style={{ position: 'absolute', inset: 0, width: '100%', height: '100%' }}
-    />
-  );
-}
-
-// A small floating orb that lives outside the /ultron page.
 export function Orbit() {
-  const navigate = useNavi();
-  const orbOpen = useAppStore((s) => s.orbOpen);
-  const setOrbOpen = useAppStore((s) => s.setOrbOpen);
-  const settings = useAppStore((s) => s.orbSettings);
-  const [theme, setTheme] = useState(readOrbTheme);
-  const orbState = useAppStore((s) => s.orbState);
-  const orbHover = useAppStore((s) => s.orbHover);
-  const orbQuickSettingsOpen = useAppStore((s) => s.orbQuickSettingsOpen);
-  const setOrbQuickSettingsOpen = useAppStore((s) => s.setOrbQuickSettingsOpen);
-  const setOrbHover = useAppStore((s) => s.setOrbHover);
-  const hideTimer = useRef<number | null>(null);
-  const suppressClickRef = useRef(false);
+  const navigate = (path: string) => window.location.assign(path);
+  const store = useAppStore;
+  const settings = store((s) => s.orbSettings);
+  const state = store.getState();
+  const orbOpen = store((s) => s.orbOpen);
+  const setOrbOpen = store((s) => s.setOrbOpen);
+  const orbState = store((s) => s.orbState);
+  const [theme] = useState(readOrbTheme);
   const [controls, setControls] = useState<QuickControls | null>(null);
-  const [typingMode, setTypingMode] = useState(false);
+  const [notice, setNotice] = useState('');
   const [writeText, setWriteText] = useState('');
   const [writeReply, setWriteReply] = useState('');
   const [writeBusy, setWriteBusy] = useState(false);
-  const [notice, setNotice] = useState('');
+  const [hover, setHover] = useState(false);
+  const [typingMode, setTypingMode] = useState(false);
   const noticeTimer = useRef<number | null>(null);
-  const panelVisible = orbHover || orbQuickSettingsOpen;
+  const hideTimer = useRef<number | null>(null);
 
   const isUltronPage = window.location.pathname === '/ultron' || window.location.pathname.startsWith('/ultron/');
-  const showOrbitHere = orbOpen && !isUltronPage;
-
-  const clearHideTimer = useCallback(() => {
-    if (hideTimer.current !== null) {
-      window.clearTimeout(hideTimer.current);
-      hideTimer.current = null;
-    }
-  }, []);
-
-  const keepOpen = () => {
-    clearHideTimer();
-    setOrbHover(true);
-  };
-
-  const scheduleHide = () => {
-    if (orbQuickSettingsOpen) return;
-    clearHideTimer();
-    hideTimer.current = window.setTimeout(() => {
-      hideTimer.current = null;
-      setOrbHover(false);
-    }, 320);
-  };
-
-  const closePanel = () => {
-    clearHideTimer();
-    setOrbQuickSettingsOpen(false);
-    setOrbHover(false);
-    setTypingMode(false);
-    setWriteReply('');
-  };
+  const accentColor = settings.white ? '#e7ecf3' : ACCENTS[theme.accent].c;
+  const mode = theme.orb ?? 'neural';
 
   useEffect(() => {
-    const sync = () => setTheme(readOrbTheme());
-    window.addEventListener('ultron-settings', sync);
-    window.addEventListener('storage', sync);
-    return () => {
-      window.removeEventListener('ultron-settings', sync);
-      window.removeEventListener('storage', sync);
+    const load = () => {
+      fetch('/v1/ultron/quick_controls', { headers: authHeaders() })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data: QuickControls | null) => {
+          if (!data) return;
+          setControls(data);
+          const white = Boolean(data.white_orb);
+          const s = store.getState();
+          if (s.orbSettings.white !== white) s.setOrbSettings({ white });
+        })
+        .catch(() => undefined);
     };
+    load();
+    const id = setInterval(load, 5000);
+    return () => clearInterval(id);
   }, []);
-
-  useEffect(() => {
-    return () => {
-      if (hideTimer.current !== null) window.clearTimeout(hideTimer.current);
-      if (noticeTimer.current !== null) window.clearTimeout(noticeTimer.current);
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!panelVisible) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        clearHideTimer();
-        setOrbQuickSettingsOpen(false);
-        setOrbHover(false);
-        setTypingMode(false);
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [panelVisible, clearHideTimer, setOrbHover, setOrbQuickSettingsOpen]);
-
-  useEffect(() => {
-    if (!orbQuickSettingsOpen) return;
-    const onDown = (e: PointerEvent) => {
-      const target = e.target as Element | null;
-      if (target?.closest('.orbit-quick') || target?.closest('.orbit-orbit')) return;
-      clearHideTimer();
-      setOrbQuickSettingsOpen(false);
-      setOrbHover(false);
-      setTypingMode(false);
-    };
-    window.addEventListener('pointerdown', onDown);
-    return () => window.removeEventListener('pointerdown', onDown);
-  }, [orbQuickSettingsOpen, clearHideTimer, setOrbHover, setOrbQuickSettingsOpen]);
-
-  const loadControls = useCallback(() => {
-    fetch('/v1/ultron/quick_controls', { headers: authHeaders() })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data: QuickControls | null) => {
-        if (!data) return;
-        setControls(data);
-        const white = Boolean(data.white_orb);
-        const store = useAppStore.getState();
-        if (store.orbSettings.white !== white) {
-          store.setOrbSettings({ white });
-        }
-      })
-      .catch(() => undefined);
-  }, []);
-
-  useEffect(() => {
-    loadControls();
-  }, [loadControls]);
-
-  useEffect(() => {
-    if (!panelVisible) return;
-    loadControls();
-    const id = window.setInterval(loadControls, 5000);
-    return () => window.clearInterval(id);
-  }, [panelVisible, loadControls]);
 
   const updateControl = (
     key: 'meeting_mode' | 'transparent_orb' | 'listening' | 'power_mode',
@@ -331,19 +140,38 @@ export function Orbit() {
         if (data) setControls(data);
         return data;
       })
-      .catch(() => {
-        loadControls();
-        return null;
-      });
+      .catch(() => undefined);
   };
 
-  // Right-click toggles Ultron's voice on the real backend mute state, starting with unmute.
+  const keepOpen = () => {
+    if (hideTimer.current !== null) {
+      clearTimeout(hideTimer.current);
+      hideTimer.current = null;
+    }
+    setHover(true);
+  };
+  const scheduleHide = () => {
+    if (typingMode) return;
+    if (hideTimer.current !== null) clearTimeout(hideTimer.current);
+    hideTimer.current = window.setTimeout(() => {
+      hideTimer.current = null;
+      setHover(false);
+    }, 280);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (hideTimer.current !== null) clearTimeout(hideTimer.current);
+      if (noticeTimer.current !== null) clearTimeout(noticeTimer.current);
+    };
+  }, []);
+
   const toggleUltronMute = () => {
     keepOpen();
     const nextMuted = !controls ? false : !controls.meeting_mode;
     setNotice(nextMuted ? 'Ultron muted' : 'Ultron unmuted');
-    if (noticeTimer.current !== null) window.clearTimeout(noticeTimer.current);
-    noticeTimer.current = window.setTimeout(() => {
+    if (noticeTimer.current !== null) clearTimeout(noticeTimer.current);
+    noticeTimer.current = setTimeout(() => {
       noticeTimer.current = null;
       setNotice('');
     }, 2200);
@@ -354,13 +182,6 @@ export function Orbit() {
       await updateControl('meeting_mode', nextMuted);
       await updateControl('listening', !nextMuted);
     })();
-  };
-
-  const enterTypingMode = () => {
-    clearHideTimer();
-    setTypingMode(true);
-    setOrbHover(true);
-    setOrbQuickSettingsOpen(true);
   };
 
   const submitWriting = async (e: FormEvent) => {
@@ -394,8 +215,7 @@ export function Orbit() {
     }
   };
 
-  const runAction = (action: QuickAction) => {
-    closePanel();
+  const runAction = (action: { label: string; prompt: string }) => {
     if (!action.prompt) {
       setOrbOpen(false);
     } else if (action.prompt === '__settings__') {
@@ -405,15 +225,42 @@ export function Orbit() {
     }
   };
 
-  const accentColor = settings.white ? '#e7ecf3' : ACCENTS[theme.accent].c;
-  const mode = theme.orb ?? 'neural';
   const enabledActions = (controls?.actions ?? []).filter(
     (a) => a.prompt === '__settings__' || controls?.enabled.includes(a.label),
   );
 
-  const accentVar = `--orb-accent:${accentColor}`;
+  // On /ultron, show Orbit's own restore button instead of the Orb orb.
+  if (isUltronPage) {
+    return (
+      <>
+        <style>{ORB_CSS}</style>
+        {orbOpen ? (
+          <button
+            className="orbit-restore accent"
+            onClick={() => setOrbOpen(false)}
+            aria-label="Hide Orbit orb"
+            title="Hide Orbit orb"
+          >
+            <span className="orbit-restore-dot" aria-hidden="true" />
+            Hide Orbit orb
+          </button>
+        ) : (
+          <button
+            className="orbit-restore accent"
+            onClick={() => setOrbOpen(true)}
+            aria-label="Show Orbit orb"
+            title="Show Orbit orb"
+          >
+            <span className="orbit-restore-dot" aria-hidden="true" />
+            Show Orbit orb
+          </button>
+        )}
+      </>
+    );
+  }
 
-  if (showOrbitHere) {
+  // Show the Orbit orb on every non-/ultron page when Orb is open.
+  if (orbOpen) {
     return (
       <>
         <style>{ORB_CSS}</style>
@@ -425,16 +272,13 @@ export function Orbit() {
             e.preventDefault();
             toggleUltronMute();
           }}
-          onClick={() => {
-            closePanel();
-            navigate('/ultron');
-          }}
+          onClick={() => navigate('/ultron')}
           onMouseDown={(e) => e.stopPropagation()}
           style={{
             position: 'fixed',
-            zIndex: 50,
+            zIndex: 54,
             pointerEvents: 'auto',
-            opacity: panelVisible ? 1 : 0.85,
+            opacity: hover ? 1 : 0.85,
             transition: 'opacity 0.2s ease',
           }}
           role="button"
@@ -444,65 +288,61 @@ export function Orbit() {
           onKeyDown={(e) => {
             if (e.key === 'Enter' || e.key === ' ') {
               e.preventDefault();
-              closePanel();
               navigate('/ultron');
+            }
+            if (e.key === 'ContextMenu') {
+              e.preventDefault();
+              toggleUltronMute();
             }
           }}
         >
           <OrbVisual accentColor={accentColor} mode={mode} white={settings.white} />
         </div>
-        {panelVisible && (
+        {hover && (
           <div
             className="orbit-quick"
-            style={{ position: 'fixed', zIndex: 60, pointerEvents: 'auto', left: 112, top: '50%', transform: 'translateY(-50%)' }}
             onMouseEnter={keepOpen}
             onMouseLeave={scheduleHide}
+            style={{
+              position: 'fixed',
+              right: 118,
+              top: '50%',
+              transform: 'translateY(-50%)',
+              zIndex: 55,
+              pointerEvents: 'auto',
+              '--orb-accent': accentColor,
+            } as CSSProperties}
           >
             <div
-              className={`orbit-quick-inner accent`}
-              onClick={(e) => e.stopPropagation()}
+              className="orbit-quick-inner accent"
               role="dialog"
               aria-label="Quick settings"
-              style={{ ...({ '--orb-accent': accentColor } as CSSProperties), '--orb-accent': accentColor } as CSSProperties}
-              data-accent={accentColor}
+              onClick={(e) => e.stopPropagation()}
             >
               <div className="orbit-quick-head">
                 <span className="orbit-quick-title">
                   <span className="orbit-quick-dot" aria-hidden="true" />
                   Quick settings
                 </span>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                  <button
-                    className="orbit-quick-action"
-                    onClick={() => {
-                      closePanel();
-                      setOrbOpen(false);
-                    }}
-                    aria-label="Hide orb"
-                    title="Hide orb"
-                  >
-                    Hide orb
-                  </button>
-                  <button
-                    className="orbit-quick-close"
-                    onClick={closePanel}
-                    aria-label="Close Quick settings"
-                  >
-                    ×
-                  </button>
-                </div>
+                <button
+                  className="orbit-quick-close"
+                  onClick={() => {
+                    setHover(false);
+                    setTypingMode(false);
+                  }}
+                  aria-label="Close Quick settings"
+                >
+                  ×
+                </button>
               </div>
-
               {notice && <div className="orbit-quick-note" role="status">{notice}</div>}
-
               <form className={`orbit-quick-write${typingMode ? ' typing' : ''}`} onSubmit={submitWriting}>
                 <div className="orbit-quick-write-row">
                   <input
                     value={writeText}
                     onChange={(e) => setWriteText(e.target.value)}
-                    onFocus={enterTypingMode}
-                    onClick={enterTypingMode}
-                    onPointerDown={enterTypingMode}
+                    onFocus={() => { keepOpen(); setTypingMode(true); }}
+                    onClick={() => { keepOpen(); setTypingMode(true); }}
                     placeholder={typingMode ? 'Typing mode · write to Ultron…' : 'Write to Ultron…'}
                     aria-label="Write to Ultron"
                     autoComplete="off"
@@ -518,133 +358,14 @@ export function Orbit() {
                 )}
                 {writeReply && <div className="orbit-quick-reply" aria-live="polite">{writeReply}</div>}
               </form>
-
-              {enabledActions.length > 0 && (
-                <div className="orbit-quick-section">
-                  <div className="orbit-quick-section-title">Quick actions</div>
-                  <div className="orbit-quick-actions">
-                    {enabledActions.map((action) => (
-                      <button
-                        key={action.label}
-                        type="button"
-                        className="orbit-quick-action"
-                        onClick={() => runAction(action)}
-                      >
-                        {action.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
               <div className="orbit-quick-section">
                 <div className="orbit-quick-section-title">Controls</div>
-                <div className="orbit-quick-row">
-                  <span className="orbit-quick-label">Meeting</span>
-                  <label className="orbit-quick-check">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(controls?.meeting_mode)}
-                      disabled={!controls}
-                      onChange={(e) => updateControl('meeting_mode', e.target.checked)}
-                    />
-                    <span>Meeting mode (text only)</span>
-                  </label>
-                </div>
-                <div className="orbit-quick-row">
-                  <span className="orbit-quick-label">Listening</span>
-                  <label className="orbit-quick-check">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(controls?.listening)}
-                      disabled={!controls}
-                      onChange={(e) => updateControl('listening', e.target.checked)}
-                    />
-                    <span>Listen for “Ultron”</span>
-                  </label>
-                </div>
-                <div className="orbit-quick-row">
-                  <span className="orbit-quick-label">Power</span>
-                  <select
-                    value={controls?.power_mode ?? 'auto'}
-                    disabled={!controls}
-                    onChange={(e) => updateControl('power_mode', e.target.value)}
-                  >
-                    {(controls?.power_modes ?? [
-                      { value: 'auto', label: 'Automatic' },
-                      { value: 'performance', label: 'Performance' },
-                      { value: 'balanced', label: 'Balanced' },
-                      { value: 'saver', label: 'Battery saver' },
-                    ]).map((p) => (
-                      <option key={p.value} value={p.value}>{p.label}</option>
-                    ))}
-                  </select>
-                </div>
-                <div className="orbit-quick-row">
-                  <span className="orbit-quick-label">Input</span>
-                  <button type="button" className="orbit-quick-btn" onClick={() => {
-                    closePanel();
-                    navigate('/ultron?text=1');
-                  }}>
-                    Type a message
-                  </button>
-                </div>
-              </div>
-
-              <div className="orbit-quick-section">
-                <div className="orbit-quick-section-title">Orb look</div>
-                <div className="orbit-quick-row">
-                  <span className="orbit-quick-label">Accent</span>
-                  <select
-                    value={theme.accent}
-                    disabled={controls?.white_orb ?? settings.white}
-                    title="Turn off White orb to change the accent"
-                    onChange={(e) => writeOrbTheme({ accent: e.target.value as Accent })}
-                  >
-                    {Object.entries(ACCENTS).map(([key, { label }]) => (
-                      <option key={key} value={key}>{label}</option>
-                    ))}
-                  </select>
-                </div>
-                <div className="orbit-quick-row">
-                  <span className="orbit-quick-label">Orb</span>
-                  <select
-                    value={mode}
-                    onChange={(e) => writeOrbTheme({ orb: e.target.value as OrbMode })}
-                  >
-                    <option value="neural">Neural orb</option>
-                    <option value="classic">Classic orb</option>
-                  </select>
-                </div>
-                <div className="orbit-quick-row">
-                  <span className="orbit-quick-label">Live</span>
-                  <label className="orbit-quick-check">
-                    <input
-                      type="checkbox"
-                      checked={orbState.demo}
-                      onChange={(e) => useAppStore.getState().setOrbState({ demo: e.target.checked })}
-                    />
-                    <span>Tour every state</span>
-                  </label>
-                </div>
-                <div className="orbit-quick-row">
-                  <span className="orbit-quick-label">Visible</span>
-                  <label className="orbit-quick-check">
-                    <input
-                      type="checkbox"
-                      checked={orbOpen}
-                      onChange={(e) => {
-                        if (!e.target.checked) closePanel();
-                        setOrbOpen(e.target.checked);
-                      }}
-                    />
-                    <span>Show orb</span>
-                  </label>
-                </div>
-              </div>
-
-              <div className="orbit-quick-foot">
-                <button className="orbit-quick-done" onClick={closePanel}>Done</button>
+                <button type="button" className="orbit-quick-btn" onClick={toggleUltronMute}>
+                  {controls?.meeting_mode ? 'Unmute Ultron' : 'Mute Ultron'}
+                </button>
+                <button type="button" className="orbit-quick-btn" onClick={() => navigate('/ultron')}>
+                  Open Ultron
+                </button>
               </div>
             </div>
           </div>
@@ -653,31 +374,12 @@ export function Orbit() {
     );
   }
 
-  // On /ultron, show a restore button for the Orbit orb so the user keeps
-  // access even while Ultron's main orb is hidden there.
-  if (isUltronPage) {
-    return (
-      <>
-        <style>{ORB_CSS}</style>
-        <button
-          className={`orbit-restore accent`}
-          onClick={() => setOrbOpen(true)}
-          aria-label="Show Orbit orb"
-          title="Show Orbit orb"
-        >
-          <span className="orbit-restore-dot" aria-hidden="true" />
-          Show Orbit orb
-        </button>
-      </>
-    );
-  }
-
-  // Orb hidden: a restore button so the user can bring it back.
+  // Orb hidden elsewhere: a restore button so the user can bring it back.
   return (
     <>
       <style>{ORB_CSS}</style>
       <button
-        className={`orbit-restore accent`}
+        className="orbit-restore accent"
         onClick={() => setOrbOpen(true)}
         aria-label="Show Orbit orb"
         title="Show Orbit orb"
@@ -687,10 +389,4 @@ export function Orbit() {
       </button>
     </>
   );
-}
-
-function useNavi() {
-  return useCallback((to: string) => {
-    window.location.href = to;
-  }, []) as (to: string) => void;
 }

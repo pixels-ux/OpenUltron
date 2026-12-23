@@ -673,4 +673,13 @@ export const useAppStore = create<AppState>((set, get) => {
   };
 });
 
+// Stable browser-accessible ref for debugging and end-to-end checks.
+if (typeof window !== 'undefined') {
+  (window as unknown as {
+    __ULTRON_STORE__?: typeof useAppStore;
+    __ORB_STORE__?: typeof useAppStore;
+  }).__ULTRON_STORE__ = useAppStore;
+  (window as unknown as { __ORB_STORE__?: typeof useAppStore }).__ORB_STORE__ = useAppStore;
+}
+
 export { generateId };
