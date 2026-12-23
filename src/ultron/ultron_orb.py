@@ -20,6 +20,7 @@ from urllib.parse import urlencode
 
 import objc
 from AppKit import (
+    NSAnimationContext,
     NSAppearance,
     NSAppearanceNameVibrantDark,
     NSApplication,
@@ -41,6 +42,7 @@ from AppKit import (
     NSPopUpButton,
     NSScreen,
     NSSwitchButton,
+    NSTextAlignmentCenter,
     NSTextAlignmentLeft,
     NSTextField,
     NSTrackingArea,
@@ -58,6 +60,12 @@ from Foundation import (
     NSURLRequest,
 )
 from PIL import Image
+from Quartz import (
+    CABasicAnimation,
+    CAMediaTimingFunction,
+    CATransaction,
+    kCAMediaTimingFunctionEaseOut,
+)
 
 from ultron.core.paths import get_config_dir
 from ultron.orb_render import (
@@ -125,6 +133,25 @@ def _hover_rgb_for(orb: dict, state: dict) -> tuple[int, int, int]:
         white=bool(state.get("transparent_orb")),
         mode=str(state.get("power_mode") or DEFAULT_MODE),
     )
+
+
+def _animate_layer_color(layer, key: str, old, new, duration: float = 0.14) -> None:
+    """Animate one CALayer colour property smoothly, ignoring tiny setup errors."""
+    if layer is None or old is None or new is None:
+        return
+    try:
+        anim = CABasicAnimation.animationWithKeyPath_(key)
+        anim.setFromValue_(old)
+        anim.setToValue_(new)
+        anim.setDuration_(duration)
+        anim.setTimingFunction_(
+            CAMediaTimingFunction.functionWithName_(
+                kCAMediaTimingFunctionEaseOut
+            )
+        )
+        layer.addAnimation_forKey_(anim, key)
+    except Exception:
+        pass
 
 
 def _set_hover_accent(rgb) -> None:
@@ -412,9 +439,13 @@ class _OrbitPanel(NSPanel):
 
 
 class _OrbitWriteField(NSTextField):
-    """Writing box: a click focuses the panel so the user can type at once."""
+    """Writing box: only an explicit click lets it take keyboard focus."""
+
+    def acceptsFirstResponder(self):
+        return bool(getattr(self, "_allow_focus", False))
 
     def mouseDown_(self, event):
+        self._allow_focus = True
         try:
             NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
             self.window().makeKeyAndOrderFront_(None)
@@ -424,7 +455,7 @@ class _OrbitWriteField(NSTextField):
 
 
 class _HoverButton(NSButton):
-    """Panel button that lights up with the orb accent while hovered."""
+    """Panel button with an animated accent hover and optional selected look."""
 
     def initWithFrame_(self, frame):
         self = objc.super(_HoverButton, self).initWithFrame_(frame)
@@ -432,13 +463,15 @@ class _HoverButton(NSButton):
             return None
         self._hover_area = None
         self._hovered = False
+        self._selected = False
+        self._last_style = None
         try:
             self.setWantsLayer_(True)
             layer = self.layer()
-            layer.setCornerRadius_(7.0)
+            layer.setCornerRadius_(8.0)
         except Exception:
             pass
-        self._set_hover(False)
+        self._set_hover(False, animate=False)
         return self
 
     def updateTrackingAreas(self):
@@ -458,38 +491,62 @@ class _HoverButton(NSButton):
         except Exception:
             pass
 
-    def _set_hover(self, on: bool) -> None:
-        self._hovered = on
+    def set_selected_(self, on: bool, animate: bool = True) -> None:
+        self._selected = bool(on)
+        self._apply_style(animate)
+
+    def _set_hover(self, on: bool, animate: bool = True) -> None:
+        self._hovered = bool(on)
+        self._apply_style(animate)
+
+    def _apply_style(self, animate: bool) -> None:
+        r, g, b = (
+            _HOVER_RGB[0] / 255.0,
+            _HOVER_RGB[1] / 255.0,
+            _HOVER_RGB[2] / 255.0,
+        )
+        if self._selected:
+            bg_a = 0.30 if self._hovered else 0.20
+            border_a = 0.80 if self._hovered else 0.55
+            border_w = 1.0
+        elif self._hovered:
+            bg_a, border_a, border_w = 0.24, 0.72, 1.0
+        else:
+            bg_a, border_a, border_w = 0.045, 0.09, 1.0
+        style = (r, g, b, bg_a, border_a, border_w)
+        if style == self._last_style:
+            return
+        self._last_style = style
         try:
             layer = self.layer()
             if layer is None:
                 return
-            if on:
-                r, g, b = (
-                    _HOVER_RGB[0] / 255.0,
-                    _HOVER_RGB[1] / 255.0,
-                    _HOVER_RGB[2] / 255.0,
-                )
-                layer.setBackgroundColor_(
-                    NSColor.colorWithCalibratedRed_green_blue_alpha_(
-                        r, g, b, 0.26
-                    ).CGColor()
-                )
-                layer.setBorderColor_(
-                    NSColor.colorWithCalibratedRed_green_blue_alpha_(
-                        r, g, b, 0.72
-                    ).CGColor()
-                )
-                layer.setBorderWidth_(1.0)
-            else:
-                layer.setBackgroundColor_(NSColor.clearColor().CGColor())
-                layer.setBorderColor_(NSColor.clearColor().CGColor())
-                layer.setBorderWidth_(0.0)
+            bg = NSColor.colorWithCalibratedRed_green_blue_alpha_(
+                r, g, b, bg_a
+            ).CGColor()
+            border = NSColor.colorWithCalibratedRed_green_blue_alpha_(
+                r, g, b, border_a
+            ).CGColor()
+            old_bg = layer.backgroundColor()
+            old_border = layer.borderColor()
+            CATransaction.begin()
+            CATransaction.setDisableActions_(True)
+            layer.setBackgroundColor_(bg)
+            layer.setBorderColor_(border)
+            layer.setBorderWidth_(border_w)
+            CATransaction.commit()
+            if animate:
+                _animate_layer_color(layer, "backgroundColor", old_bg, bg)
+                _animate_layer_color(layer, "borderColor", old_border, border)
         except Exception:
             pass
 
-    def clear_hover(self) -> None:
-        self._set_hover(False)
+    def clear_hover(self, animate: bool = True) -> None:
+        self._set_hover(False, animate)
+
+    def refresh_accent(self) -> None:
+        if self._hovered or self._selected:
+            self._apply_style(True)
 
     def mouseEntered_(self, event):
         self._set_hover(True)
@@ -601,15 +658,17 @@ def _make_web_orb(url: str, frame):
 
 
 class HoverPanel:
-    """Orbit quick actions + Quick settings card on the desktop orb."""
+    """Organised Orbit panel: writing, tabs, and animated accent feedback."""
 
-    WIDTH = 300
-    ROW_H = 26
-    TITLE_H = 16
-    HEADER_H = 24
+    WIDTH = 360
+    HEIGHT = 356
+    PAD = 14
+    HEADER_H = 30
     WRITE_H = 30
-    REPLY_H = 36
-    PAD = 10
+    REPLY_H = 32
+    TAB_H = 28
+    CONTENT_H = 180
+    GAP = 8
 
     def __init__(self) -> None:
         self.visible = False
@@ -617,18 +676,39 @@ class HoverPanel:
         self._actions: list[tuple[str, str]] = []
         self._targets: list[object] = []
         self._controls: dict[str, object] = {}
+        self._hover_buttons: list[object] = []
+        self._tab_buttons: dict[str, object] = {}
+        self._section_views: dict[str, object] = {}
+        self._tab_order = (
+            ("controls", "Controls"),
+            ("actions", "Quick actions"),
+            ("look", "Orb look"),
+        )
+        self._active_tab = "controls"
         self._write_field = None
         self._reply_label = None
         self._reply_target = None
-        self._size = (self.WIDTH, 200)
-        state = _state()
+        self._dot_layer = None
+        self._dot_style = None
+        self._hide_timer = None
+        self._size = (self.WIDTH, self.HEIGHT)
         self._build(
             hover_actions(),
-            normalize_orb_settings(state.get("orb")),
-            bool(state.get("widget", True)),
+            normalize_orb_settings(_state().get("orb")),
+            bool(_state().get("widget", True)),
         )
 
-    def _label(self, x, y, width, height, text, bold=False, muted=False):
+    def _label(
+        self,
+        x,
+        y,
+        width,
+        height,
+        text,
+        bold=False,
+        muted=False,
+        size=12,
+    ):
         label = NSTextField.alloc().initWithFrame_(
             NSMakeRect(x, y, width, height)
         )
@@ -638,12 +718,12 @@ class HoverPanel:
         label.setEditable_(False)
         label.setSelectable_(False)
         label.setFont_(
-            NSFont.boldSystemFontOfSize_(11)
+            NSFont.boldSystemFontOfSize_(size)
             if bold
-            else NSFont.systemFontOfSize_(12)
+            else NSFont.systemFontOfSize_(size)
         )
         label.setTextColor_(
-            NSColor.colorWithCalibratedWhite_alpha_(1.0, 0.55 if muted else 0.85)
+            NSColor.colorWithCalibratedWhite_alpha_(1.0, 0.55 if muted else 0.88)
         )
         return label
 
@@ -651,22 +731,39 @@ class HoverPanel:
         pop = NSPopUpButton.alloc().initWithFrame_pullsDown_(
             NSMakeRect(x, y, width, height), False
         )
+        try:
+            pop.setFont_(NSFont.systemFontOfSize_(11.5))
+        except Exception:
+            pass
         pop.addItemsWithTitles_(items)
         if current in items:
             pop.selectItemWithTitle_(current)
-        target = _ControlTarget.alloc().initWithHandler_(handler)
+
+        def run(sender):
+            self._blur_write()
+            handler(sender)
+
+        target = _ControlTarget.alloc().initWithHandler_(run)
         pop.setTarget_(target)
         pop.setAction_("fire:")
         self._targets.append(target)
         return pop
 
-    def _button(self, x, y, width, height, title, handler):
+    def _button(self, x, y, width, height, title, handler, bold=False):
         btn = _HoverButton.alloc().initWithFrame_(NSMakeRect(x, y, width, height))
         btn.setTitle_(title)
         btn.setBordered_(False)
-        btn.setFont_(NSFont.systemFontOfSize_(11.5))
+        btn.setFont_(
+            NSFont.boldSystemFontOfSize_(11.5)
+            if bold
+            else NSFont.systemFontOfSize_(11.5)
+        )
         btn.setButtonType_(NSMomentaryChangeButton)
-        target = _ControlTarget.alloc().initWithHandler_(lambda _sender: handler())
+        def run(_sender):
+            self._blur_write()
+            handler()
+
+        target = _ControlTarget.alloc().initWithHandler_(run)
         btn.setTarget_(target)
         btn.setAction_("fire:")
         self._targets.append(target)
@@ -679,7 +776,12 @@ class HoverPanel:
         box.setTitle_(title)
         box.setFont_(NSFont.systemFontOfSize_(11))
         box.setState_(1 if checked else 0)
-        target = _ControlTarget.alloc().initWithHandler_(handler)
+
+        def run(sender):
+            self._blur_write()
+            handler(sender)
+
+        target = _ControlTarget.alloc().initWithHandler_(run)
         box.setTarget_(target)
         box.setAction_("fire:")
         self._targets.append(target)
@@ -691,28 +793,21 @@ class HoverPanel:
         self._targets = []
         self._controls = {}
         self._hover_buttons = []
-        width = self.WIDTH
-        action_rows = max(1, (len(self._actions) + 1) // 2)
-        height = (
-            self.PAD * 2
-            + self.HEADER_H
-            + 6
-            + self.WRITE_H
-            + 4
-            + self.REPLY_H
-            + 8
-            + self.TITLE_H
-            + 4
-            + action_rows * self.ROW_H
-            + 8
-            + self.TITLE_H
-            + 4
-            + 6 * self.ROW_H
-            + 8
-            + self.TITLE_H
-            + 4
-            + 6 * self.ROW_H
-        )
+        self._tab_buttons = {}
+        self._section_views = {}
+        self._dot_layer = None
+        self._dot_style = None
+        if self._hide_timer is not None:
+            try:
+                self._hide_timer.invalidate()
+            except Exception:
+                pass
+            self._hide_timer = None
+        if self._active_tab not in ("controls", "actions", "look"):
+            self._active_tab = "controls"
+        width, height = self.WIDTH, self.HEIGHT
+        pad = self.PAD
+        inner_w = width - pad * 2
         self._size = (width, height)
         self.panel = _OrbitPanel.alloc().initWithContentRect_styleMask_backing_defer_(
             NSMakeRect(0, 0, width, height),
@@ -734,13 +829,13 @@ class HoverPanel:
         layer = view.layer()
         layer.setBackgroundColor_(
             NSColor.colorWithCalibratedRed_green_blue_alpha_(
-                0.08, 0.08, 0.10, 0.93
+                0.07, 0.075, 0.10, 0.96
             ).CGColor()
         )
-        layer.setCornerRadius_(14.0)
+        layer.setCornerRadius_(16.0)
         layer.setBorderWidth_(1.0)
         layer.setBorderColor_(
-            NSColor.colorWithCalibratedWhite_alpha_(1.0, 0.12).CGColor()
+            NSColor.colorWithCalibratedWhite_alpha_(1.0, 0.14).CGColor()
         )
         self.panel.setContentView_(view)
 
@@ -748,7 +843,9 @@ class HoverPanel:
         meeting = bool(state.get("meeting_mode"))
         white = bool(state.get("transparent_orb"))
         listening = bool(state.get("listening", True))
-        choice = normalize_choice(state.get("power_choice") or state.get("power_mode"))
+        choice = normalize_choice(
+            state.get("power_choice") or state.get("power_mode")
+        )
         accent_labels = list(ACCENT_LABELS.values())
         accent_by_label = {v: k for k, v in ACCENT_LABELS.items()}
         mode_labels = list(ORB_MODE_LABELS.values())
@@ -757,28 +854,56 @@ class HoverPanel:
         pos_by_label = {v: k for k, v in ORB_POSITION_LABELS.items()}
         size_labels = [name for _value, name in ORB_SIZE_CHOICES]
 
-        y = height - self.PAD
+        y = height - pad
         # Header
         y -= self.HEADER_H
+        dot = NSView.alloc().initWithFrame_(NSMakeRect(pad, y + 11, 8, 8))
+        dot.setWantsLayer_(True)
+        dot_layer = dot.layer()
+        if dot_layer is not None:
+            dot_layer.setCornerRadius_(4.0)
+            dot_layer.setBackgroundColor_(
+                NSColor.colorWithCalibratedRed_green_blue_alpha_(
+                    _HOVER_RGB[0] / 255.0,
+                    _HOVER_RGB[1] / 255.0,
+                    _HOVER_RGB[2] / 255.0,
+                    1.0,
+                ).CGColor()
+            )
+            self._dot_layer = dot_layer
+        view.addSubview_(dot)
+        view.addSubview_(
+            self._label(pad + 15, y + 7, 44, 16, "Orbit", bold=True, size=13)
+        )
         view.addSubview_(
             self._label(
-                12, y + 4, width - 170, 16, "Quick settings", bold=True, muted=True
+                pad + 58, y + 8, 130, 15, "quick settings", muted=True, size=10.5
             )
         )
         view.addSubview_(
-            self._button(width - 144, y + 1, 78, 22, "Hide orb", self._hide_orb)
+            self._button(
+                width - pad - 48 - 6 - 66,
+                y + 4,
+                66,
+                22,
+                "Hide orb",
+                self._hide_orb,
+            )
         )
-        view.addSubview_(self._button(width - 58, y + 1, 50, 22, "Done", self._done))
-        y -= 6
+        view.addSubview_(
+            self._button(
+                width - pad - 48, y + 4, 48, 22, "Done", self._done, bold=True
+            )
+        )
 
-        # Writing box
-        y -= self.WRITE_H
-        send_w = 56
-        field_w = width - 12 - 12 - send_w - 6
+        # Writing box and one-line reply area
+        y -= self.GAP + self.WRITE_H
+        send_w = 58
+        field_w = inner_w - send_w - 6
         self._write_field = _OrbitWriteField.alloc().initWithFrame_(
-            NSMakeRect(12, y + 2, field_w, 26)
+            NSMakeRect(pad, y + 2, field_w, 26)
         )
-        self._write_field.setPlaceholderString_("Write to Ultron…")
+        self._write_field.setPlaceholderString_("Write to Ultron\u2026")
         self._write_field.setFont_(NSFont.systemFontOfSize_(12))
         self._write_field.setBezeled_(True)
         self._write_field.setEditable_(True)
@@ -789,7 +914,7 @@ class HoverPanel:
         self._targets.append(write_target)
         view.addSubview_(self._write_field)
         send = _HoverButton.alloc().initWithFrame_(
-            NSMakeRect(width - 12 - send_w, y + 2, send_w, 26)
+            NSMakeRect(width - pad - send_w, y + 2, send_w, 26)
         )
         send.setTitle_("Send")
         send.setBordered_(False)
@@ -799,194 +924,307 @@ class HoverPanel:
         send.setAction_("fire:")
         self._hover_buttons.append(send)
         view.addSubview_(send)
+        self._write_field._allow_focus = False
         self._controls["write"] = self._write_field
-        y -= 4
-
-        y -= self.REPLY_H
+        y -= 4 + self.REPLY_H
         self._reply_label = self._label(
-            12,
+            pad,
             y,
-            width - 24,
+            inner_w,
             self.REPLY_H,
             "Type a message and press Enter",
             muted=True,
+            size=11,
         )
         self._reply_label.cell().setWraps_(True)
         self._reply_label.setUsesSingleLineMode_(False)
-        self._reply_label.setFont_(NSFont.systemFontOfSize_(11))
         view.addSubview_(self._reply_label)
-        self._reply_target = _CallbackTarget.alloc().initWithHandler_(self._apply_reply)
-        self._targets.append(self._reply_target)
-        y -= 8
-
-        # Quick actions
-        y -= self.TITLE_H
-        view.addSubview_(
-            self._label(
-                12, y + 3, width - 24, 14, "Quick actions", bold=True, muted=True
-            )
+        self._reply_target = _CallbackTarget.alloc().initWithHandler_(
+            self._apply_reply
         )
-        y -= 4
-        self.target = _MenuTarget.alloc().initWithHandler_(self._activate)
-        self._targets.append(self.target)
-        btn_w = (width - 24 - 6) // 2
-        for i, (label, _prompt) in enumerate(self._actions):
-            col = i % 2
-            row_i = i // 2
+        self._targets.append(self._reply_target)
+
+        # Tab strip
+        y -= self.GAP + self.TAB_H
+        tab_gap = 6
+        tab_w = (inner_w - tab_gap * 2) // 3
+        for i, (key, label) in enumerate(self._tab_order):
             btn = _HoverButton.alloc().initWithFrame_(
-                NSMakeRect(
-                    12 + col * (btn_w + 6),
-                    y - (row_i + 1) * self.ROW_H + 2,
-                    btn_w,
-                    self.ROW_H - 4,
-                )
+                NSMakeRect(pad + i * (tab_w + tab_gap), y + 1, tab_w, 26)
             )
             btn.setTitle_(label)
             btn.setBordered_(False)
-            btn.setAlignment_(NSTextAlignmentLeft)
-            btn.setFont_(NSFont.systemFontOfSize_(11))
+            btn.setAlignment_(NSTextAlignmentCenter)
+            btn.setFont_(NSFont.boldSystemFontOfSize_(11))
             btn.setButtonType_(NSMomentaryChangeButton)
-            btn.setTarget_(self.target)
+            target = _ControlTarget.alloc().initWithHandler_(
+                lambda _sender, name=key: self._select_tab(name)
+            )
+            btn.setTarget_(target)
             btn.setAction_("fire:")
+            self._targets.append(target)
             self._hover_buttons.append(btn)
+            self._tab_buttons[key] = btn
             view.addSubview_(btn)
-        y -= action_rows * self.ROW_H + 8
 
-        # Controls
-        y -= self.TITLE_H
-        view.addSubview_(
-            self._label(12, y + 3, width - 24, 14, "Controls", bold=True, muted=True)
+        # Page holder and three section views
+        holder = NSView.alloc().initWithFrame_(
+            NSMakeRect(pad, pad, inner_w, self.CONTENT_H)
         )
-        y -= 4
+        holder.setWantsLayer_(True)
+        view.addSubview_(holder)
+        for key, _label_text in self._tab_order:
+            sec = NSView.alloc().initWithFrame_(
+                NSMakeRect(0, 0, inner_w, self.CONTENT_H)
+            )
+            sec.setWantsLayer_(True)
+            sec.setHidden_(True)
+            holder.addSubview_(sec)
+            self._section_views[key] = sec
 
-        def add_check(key, label_text, title, checked, handler):
-            nonlocal y
-            y -= self.ROW_H
-            view.addSubview_(self._label(12, y + 5, 78, 16, label_text))
-            box = self._checkbox(96, y + 1, width - 108, 24, title, checked, handler)
-            view.addSubview_(box)
-            self._controls[key] = box
-
-        add_check(
-            "meeting",
-            "Meeting",
-            "Meeting mode (text only)",
+        # Controls section
+        sec = self._section_views["controls"]
+        row_h = 28
+        row_gap = 10
+        top = self.CONTENT_H - 8
+        r1 = top - row_h
+        r2 = r1 - row_gap - row_h
+        r3 = r2 - row_gap - row_h
+        r4 = r3 - row_gap - row_h
+        half = (inner_w - 8) // 2
+        meeting_box = self._checkbox(
+            0,
+            r1 + 1,
+            half,
+            26,
+            "Meeting mode",
             meeting,
             lambda sender: _quick_set("meeting_mode", bool(sender.state())),
         )
-        add_check(
-            "white",
-            "White orb",
+        sec.addSubview_(meeting_box)
+        self._controls["meeting"] = meeting_box
+        white_box = self._checkbox(
+            half + 8,
+            r1 + 1,
+            half,
+            26,
             "White orb",
             white,
             lambda sender: _quick_set("transparent_orb", bool(sender.state())),
         )
-        add_check(
-            "listening",
-            "Listening",
+        sec.addSubview_(white_box)
+        self._controls["white"] = white_box
+        listen_box = self._checkbox(
+            0,
+            r2 + 1,
+            inner_w,
+            26,
             'Listen for "Ultron"',
             listening,
             lambda sender: _quick_set("listening", bool(sender.state())),
         )
-
-        y -= self.ROW_H
-        view.addSubview_(self._label(12, y + 5, 78, 16, "Power"))
+        sec.addSubview_(listen_box)
+        self._controls["listening"] = listen_box
+        sec.addSubview_(
+            self._label(2, r3 + 7, 54, 16, "Power", muted=True, size=11)
+        )
         pop = self._popup(
-            96,
-            y + 1,
-            width - 108,
-            24,
+            62,
+            r3 + 1,
+            inner_w - 62,
+            26,
             [LABELS[c] for c in CHOICES],
             LABELS[choice],
             self._power_changed,
         )
-        view.addSubview_(pop)
+        sec.addSubview_(pop)
         self._controls["power"] = pop
-
-        y -= self.ROW_H
-        view.addSubview_(self._label(12, y + 5, 78, 16, "Input"))
-        view.addSubview_(
+        sec.addSubview_(
             self._button(
-                96, y + 1, width - 108, 24, "Type a message", self._type_message
+                0, r4 + 1, 124, 26, "Type a message", self._type_message
             )
         )
-
-        y -= self.ROW_H
-        two_w = (width - 96 - 12 - 6) // 2
         mute = self._button(
-            96,
-            y + 1,
-            two_w,
-            24,
+            130,
+            r4 + 1,
+            94,
+            26,
             "Unmute Ultron" if meeting else "Mute Ultron",
             _toggle_mute,
         )
-        view.addSubview_(mute)
+        sec.addSubview_(mute)
         self._controls["mute"] = mute
-        view.addSubview_(
-            self._button(
-                96 + two_w + 6, y + 1, two_w, 24, "Open Ultron", self._open_ultron
+        open_btn = self._button(
+            230, r4 + 1, inner_w - 230, 26, "Open Ultron", self._open_ultron, bold=True
+        )
+        sec.addSubview_(open_btn)
+
+        # Quick actions section
+        sec = self._section_views["actions"]
+        btn_w = (inner_w - 8) // 2
+        for i, (label, _prompt) in enumerate(self._actions):
+            col = i % 2
+            row_i = i // 2
+            by = top - 26 - row_i * 34
+            btn = self._button(
+                col * (btn_w + 8),
+                by,
+                btn_w,
+                26,
+                label,
+                lambda title=label: self._activate(title),
             )
-        )
-        y -= 8
+            btn.setAlignment_(NSTextAlignmentLeft)
+            btn.setFont_(NSFont.systemFontOfSize_(11))
+            sec.addSubview_(btn)
 
-        # Orb look
-        y -= self.TITLE_H
-        view.addSubview_(
-            self._label(12, y + 3, width - 24, 14, "Orb look", bold=True, muted=True)
-        )
-        y -= 4
+        # Orb look section: a tidy two-column grid
+        sec = self._section_views["look"]
+        cell_w = (inner_w - 12) // 2
+        look_rows = (130, 78, 26)
 
-        def add_look_popup(key, title, items, current, handler):
-            nonlocal y
-            y -= self.ROW_H
-            view.addSubview_(self._label(12, y + 5, 78, 16, title))
-            pop = self._popup(96, y + 1, width - 108, 24, items, current, handler)
-            view.addSubview_(pop)
-            self._controls[key] = pop
+        def look_label(col, row_y, text):
+            sec.addSubview_(
+                self._label(
+                    col * (cell_w + 12),
+                    row_y + 28,
+                    cell_w,
+                    14,
+                    text,
+                    bold=True,
+                    muted=True,
+                    size=10.5,
+                )
+            )
 
-        add_look_popup(
-            "accent",
-            "Accent",
+        look_label(0, look_rows[0], "Accent")
+        pop = self._popup(
+            0,
+            look_rows[0],
+            cell_w,
+            26,
             accent_labels,
             ACCENT_LABELS[orb["accent"]],
             lambda sender: self._send_choice("accent", sender, accent_by_label),
         )
-        add_look_popup(
-            "mode",
-            "Orb",
+        sec.addSubview_(pop)
+        self._controls["accent"] = pop
+        look_label(1, look_rows[0], "Orb style")
+        pop = self._popup(
+            cell_w + 12,
+            look_rows[0],
+            cell_w,
+            26,
             mode_labels,
             ORB_MODE_LABELS[orb["mode"]],
             lambda sender: self._send_choice("mode", sender, mode_by_label),
         )
-        add_check(
-            "demo",
-            "Demo",
-            "Tour every state",
-            orb["demo"],
-            lambda sender: _send("orb_settings", orb={"demo": bool(sender.state())}),
-        )
-        add_check(
-            "show",
-            "Visible",
-            "Show orb",
-            visible,
-            lambda sender: _send("show_orb", show=bool(sender.state())),
-        )
-        add_look_popup(
-            "position",
-            "Position",
+        sec.addSubview_(pop)
+        self._controls["mode"] = pop
+        look_label(0, look_rows[1], "Position")
+        pop = self._popup(
+            0,
+            look_rows[1],
+            cell_w,
+            26,
             pos_labels,
             ORB_POSITION_LABELS[orb["position"]],
             lambda sender: self._send_choice("position", sender, pos_by_label),
         )
-        add_look_popup(
-            "size",
-            "Size",
+        sec.addSubview_(pop)
+        self._controls["position"] = pop
+        look_label(1, look_rows[1], "Size")
+        pop = self._popup(
+            cell_w + 12,
+            look_rows[1],
+            cell_w,
+            26,
             size_labels,
             size_label(orb["size"]),
             self._send_size,
         )
+        sec.addSubview_(pop)
+        self._controls["size"] = pop
+        look_label(0, look_rows[2], "Demo")
+        demo_box = self._checkbox(
+            0,
+            look_rows[2] + 1,
+            cell_w,
+            24,
+            "Tour every state",
+            orb["demo"],
+            lambda sender: _send("orb_settings", orb={"demo": bool(sender.state())}),
+        )
+        sec.addSubview_(demo_box)
+        self._controls["demo"] = demo_box
+        look_label(1, look_rows[2], "Visible")
+        show_box = self._checkbox(
+            cell_w + 12,
+            look_rows[2] + 1,
+            cell_w,
+            24,
+            "Show orb",
+            visible,
+            lambda sender: _send("show_orb", show=bool(sender.state())),
+        )
+        sec.addSubview_(show_box)
+        self._controls["show"] = show_box
+        self._select_tab(self._active_tab, animate=False)
+
+    def _blur_write(self) -> None:
+        try:
+            self.panel.makeFirstResponder_(None)
+        except Exception:
+            pass
+
+    def _select_tab(self, name: str, animate: bool = True) -> None:
+        if name not in self._section_views:
+            return
+        self._blur_write()
+        old = self._active_tab
+        self._active_tab = name
+        for key, btn in self._tab_buttons.items():
+            try:
+                btn.set_selected_(key == name, animate=animate)
+            except Exception:
+                pass
+        for key, sec in self._section_views.items():
+            try:
+                if key == name:
+                    sec.setHidden_(False)
+                    if animate and key != old:
+                        f = sec.frame()
+                        sec.setAlphaValue_(0.0)
+                        sec.setFrameOrigin_(NSMakePoint(8.0, f.origin.y))
+                        try:
+                            NSAnimationContext.beginGrouping()
+                            ctx = NSAnimationContext.currentContext()
+                            ctx.setDuration_(0.16)
+                            try:
+                                ctx.setTimingFunction_(
+                                    CAMediaTimingFunction.functionWithName_(
+                                        kCAMediaTimingFunctionEaseOut
+                                    )
+                                )
+                            except Exception:
+                                pass
+                            sec.animator().setAlphaValue_(1.0)
+                            sec.animator().setFrameOrigin_(
+                                NSMakePoint(0.0, f.origin.y)
+                            )
+                            NSAnimationContext.endGrouping()
+                        except Exception:
+                            sec.setAlphaValue_(1.0)
+                            sec.setFrameOrigin_(NSMakePoint(0.0, f.origin.y))
+                    else:
+                        sec.setAlphaValue_(1.0)
+                        sec.setFrameOrigin_(NSMakePoint(0.0, sec.frame().origin.y))
+                else:
+                    sec.setHidden_(True)
+                    sec.setAlphaValue_(1.0)
+                    sec.setFrameOrigin_(NSMakePoint(0.0, sec.frame().origin.y))
+            except Exception:
+                pass
 
     def _send_choice(self, key: str, sender, by_label) -> None:
         label = str(sender.titleOfSelectedItem())
@@ -997,13 +1235,35 @@ class HoverPanel:
         label = str(sender.titleOfSelectedItem())
         _send("orb_settings", orb={"size": size_value(label)})
 
+    def _set_dot_color(self) -> None:
+        layer = self._dot_layer
+        if layer is None:
+            return
+        r, g, b = _HOVER_RGB
+        style = (r, g, b)
+        if style == self._dot_style:
+            return
+        self._dot_style = style
+        try:
+            new = NSColor.colorWithCalibratedRed_green_blue_alpha_(
+                r / 255.0, g / 255.0, b / 255.0, 1.0
+            ).CGColor()
+            old = layer.backgroundColor()
+            CATransaction.begin()
+            CATransaction.setDisableActions_(True)
+            layer.setBackgroundColor_(new)
+            CATransaction.commit()
+            _animate_layer_color(layer, "backgroundColor", old, new)
+        except Exception:
+            pass
+
     def _sync(self, orb: dict, visible: bool = True) -> None:
         state = _state()
         _set_hover_accent(_hover_rgb_for(orb, state))
+        self._set_dot_color()
         for btn in getattr(self, "_hover_buttons", []):
             try:
-                if getattr(btn, "_hovered", False):
-                    btn._set_hover(True)
+                btn.refresh_accent()
             except Exception:
                 pass
         white = bool(state.get("transparent_orb"))
@@ -1073,7 +1333,7 @@ class HoverPanel:
         _send("open")
 
     def _type_message(self) -> None:
-        self.hide()
+        self.hide(animate=False)
         toggle_text_input()
 
     def _power_changed(self, sender) -> None:
@@ -1095,7 +1355,7 @@ class HoverPanel:
             self._reply_label.setTextColor_(
                 NSColor.colorWithCalibratedWhite_alpha_(1.0, 0.85)
             )
-            self._reply_label.setStringValue_("Thinking…")
+            self._reply_label.setStringValue_("Thinking\u2026")
         threading.Thread(
             target=self._write_worker,
             args=(text,),
@@ -1142,12 +1402,18 @@ class HoverPanel:
             _send("toggle_widget")
 
     def show_at(self, orb_frame, orb=None) -> None:
+        if self._hide_timer is not None:
+            try:
+                self._hide_timer.invalidate()
+            except Exception:
+                pass
+            self._hide_timer = None
         state = _state()
         orb = orb or normalize_orb_settings(state.get("orb"))
         visible = bool(state.get("widget", True))
         actions = hover_actions()
         if actions != self._actions:
-            self.hide()
+            self.hide(animate=False)
             self._build(actions, orb, visible)
         self._sync(orb, visible)
         screen = NSScreen.mainScreen().visibleFrame()
@@ -1164,27 +1430,120 @@ class HoverPanel:
             screen.origin.y + 4,
             min(y, screen.origin.y + screen.size.height - height - 4),
         )
-        self.panel.setFrameOrigin_(NSMakePoint(x, y))
+        target = NSMakePoint(x, y)
         if not self.visible:
             self.visible = True
+            self.panel.setAlphaValue_(0.0)
+            self.panel.setFrameOrigin_(NSMakePoint(x, y - 8))
             self.panel.orderFrontRegardless()
+            try:
+                NSAnimationContext.beginGrouping()
+                ctx = NSAnimationContext.currentContext()
+                ctx.setDuration_(0.18)
+                try:
+                    ctx.setTimingFunction_(
+                        CAMediaTimingFunction.functionWithName_(
+                            kCAMediaTimingFunctionEaseOut
+                        )
+                    )
+                except Exception:
+                    pass
+                self.panel.animator().setAlphaValue_(1.0)
+                self.panel.animator().setFrameOrigin_(target)
+                NSAnimationContext.endGrouping()
+            except Exception:
+                self.panel.setAlphaValue_(1.0)
+                self.panel.setFrameOrigin_(target)
+        else:
+            current = self.panel.frame().origin
+            if abs(current.x - x) > 0.5 or abs(current.y - y) > 0.5:
+                self.panel.setFrameOrigin_(target)
+        self.update_hover_at(NSEvent.mouseLocation())
+
+    def update_hover_at(self, point) -> None:
+        """Track which panel control sits under the pointer, even on a panel."""
+        if not self.visible:
+            return
+        try:
+            frame = self.panel.frame()
+            local = NSMakePoint(
+                point.x - frame.origin.x, point.y - frame.origin.y
+            )
+            node = self.panel.contentView().hitTest_(local)
+            hovered = None
+            while node is not None:
+                if isinstance(node, _HoverButton):
+                    hovered = node
+                    break
+                node = node.superview()
+            for btn in self._hover_buttons:
+                want = btn is hovered
+                if btn._hovered != want:
+                    btn._set_hover(want)
+        except Exception:
+            pass
 
     def contains(self, point) -> bool:
         return self.visible and _in_rect(point, self.panel.frame())
 
-    def hide(self) -> None:
+    def finishHide_(self, _timer=None) -> None:
+        self._hide_timer = None
+        if self.visible:
+            return
+        self.panel.orderOut_(None)
+        self.panel.setAlphaValue_(1.0)
+        try:
+            self.panel.makeFirstResponder_(None)
+        except Exception:
+            pass
+
+    def hide(self, animate: bool = True) -> None:
+        if not self.visible:
+            return
+        self.visible = False
+        # Leave the writing box at once, so hidden typing focus cannot reopen it.
+        self._blur_write()
+        field = self._write_field
+        if field is not None:
+            try:
+                field._allow_focus = False
+            except Exception:
+                pass
+        if self._hide_timer is not None:
+            try:
+                self._hide_timer.invalidate()
+            except Exception:
+                pass
+            self._hide_timer = None
         for btn in getattr(self, "_hover_buttons", []):
             try:
-                btn.clear_hover()
+                btn.clear_hover(False)
             except Exception:
                 pass
-        if self.visible:
-            self.visible = False
-            self.panel.orderOut_(None)
+        if not animate:
+            self.finishHide_()
+            return
+        try:
+            NSAnimationContext.beginGrouping()
+            ctx = NSAnimationContext.currentContext()
+            ctx.setDuration_(0.12)
             try:
-                self.panel.makeFirstResponder_(None)
+                ctx.setTimingFunction_(
+                    CAMediaTimingFunction.functionWithName_(
+                        kCAMediaTimingFunctionEaseOut
+                    )
+                )
             except Exception:
                 pass
+            self.panel.animator().setAlphaValue_(0.0)
+            NSAnimationContext.endGrouping()
+            self._hide_timer = (
+                NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
+                    0.13, self, "finishHide:", None, False
+                )
+            )
+        except Exception:
+            self.finishHide_()
 
 
 class Orb:
@@ -1462,7 +1821,24 @@ class Orb:
         mouse = NSEvent.mouseLocation()
         frame = self.panel.frame()
         over_orb = _in_rect(mouse, frame)
-        over_panel = self.hover.contains(mouse) or self.hover.is_typing()
+        # A press outside the panel and orb closes it at once, like Done.
+        pressed = bool(int(NSEvent.pressedMouseButtons()) & 1)
+        was_pressed = getattr(self, "_mouse_was_down", False)
+        self._mouse_was_down = pressed
+        if (
+            self.hover.visible
+            and pressed
+            and not was_pressed
+            and not over_orb
+            and not self.hover.contains(mouse)
+        ):
+            self.hover.hide()
+            self._hover_since = 0.0
+            self._leave_since = 0.0
+            return
+        over_panel = self.hover.contains(mouse) or (
+            self.hover.visible and self.hover.is_typing()
+        )
         now = time.monotonic()
         if not (over_orb or over_panel):
             self._hover_blocked = False

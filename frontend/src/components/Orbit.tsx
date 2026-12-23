@@ -33,8 +33,8 @@ const ORB_CSS = `
 .orbit-orbit{position:fixed;z-index:54;display:flex;align-items:center;justify-content:center;border-radius:50%;box-shadow:0 10px 32px rgba(0,0,0,.55);transition:opacity .2s ease,box-shadow .16s;cursor:grab;touch-action:none;user-select:none}
 .orbit-orbit:hover{box-shadow:0 12px 40px rgba(0,0,0,.7)}
 .orbit-orbit canvas{position:relative;width:100%;height:100%;border-radius:50%;display:block}
-.orbit-quick{animation:orb-quick-in .16s ease-out}
-@keyframes orb-quick-in{from{opacity:0}to{opacity:1}}
+.orbit-quick{animation:orb-quick-in .2s cubic-bezier(.2,.8,.2,1);transform-origin:top right}
+@keyframes orb-quick-in{from{opacity:0;transform:translateY(-5px) scale(.97)}to{opacity:1;transform:none}}
 .orbit-quick-inner{position:relative;overflow-x:hidden;overflow-y:auto;max-height:min(calc(100vh - 20px),620px);width:280px;max-width:calc(100vw - 24px);padding:14px;border-radius:16px;background:linear-gradient(160deg,rgba(30,32,42,.97),rgba(12,13,18,.97));border:1px solid rgba(255,255,255,.10);box-shadow:0 24px 64px rgba(0,0,0,.65),inset 0 0 0 1px rgba(255,255,255,.04);backdrop-filter:blur(18px) saturate(140%);color:#f2f2f6;font:13px/1.45 "Segoe UI",system-ui,sans-serif;display:flex;flex-direction:column;gap:10px;scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.16) transparent}
 .orbit-quick-inner.accent::before{content:"";position:absolute;inset:0 0 auto 0;height:2px;background:linear-gradient(90deg,transparent,var(--orb-accent,#ff2a1f),transparent);opacity:.9}
 .orbit-quick-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:2px}
@@ -214,7 +214,7 @@ export function Orbit() {
   }, [panelVisible]);
 
   useEffect(() => {
-    if (!orbQuickSettingsOpen) return;
+    if (!panelVisible) return;
     const onDown = (e: PointerEvent) => {
       const target = e.target as Element | null;
       if (target?.closest('.orbit-quick') || target?.closest('.orbit-orbit')) return;
@@ -222,7 +222,7 @@ export function Orbit() {
     };
     window.addEventListener('pointerdown', onDown);
     return () => window.removeEventListener('pointerdown', onDown);
-  }, [orbQuickSettingsOpen]);
+  }, [panelVisible]);
 
   const updateControl = (
     key: 'meeting_mode' | 'transparent_orb' | 'listening' | 'power_mode',
@@ -685,7 +685,14 @@ export function Orbit() {
                   <button type="button" className="orbit-quick-btn" onClick={toggleUltronMute}>
                     {controls?.meeting_mode ? 'Unmute Ultron' : 'Mute Ultron'}
                   </button>
-                  <button type="button" className="orbit-quick-btn" onClick={() => navigate('/ultron')}>
+                  <button
+                    type="button"
+                    className="orbit-quick-btn"
+                    onClick={() => {
+                      closePanel();
+                      navigate('/ultron');
+                    }}
+                  >
                     Open Ultron
                   </button>
                 </div>

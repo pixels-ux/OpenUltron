@@ -1164,6 +1164,27 @@ class Widget:
         self.hover_hide_job = None
         self.canvas.bind("<Enter>", self._hover_enter, add="+")
         self.canvas.bind("<Leave>", self._hover_leave, add="+")
+        self.root.bind_all("<ButtonPress-1>", self._global_press, add="+")
+
+    def _is_inside(self, widget, ancestor):
+        while widget is not None:
+            if widget is ancestor:
+                return True
+            widget = getattr(widget, "master", None)
+        return False
+
+    def _global_press(self, event):
+        """Close the hover card when the mouse is pressed outside orb and card."""
+        if not getattr(self, "hover_visible", False) or self.hover is None:
+            return
+        widget = getattr(event, "widget", None)
+        if (
+            self._is_inside(widget, self.hover)
+            or self._is_inside(widget, self.canvas)
+            or self._is_inside(widget, self.win)
+        ):
+            return
+        self._hide_hover()
 
     def _hover_enter(self, _e=None):
         self._hover_cancel_hide()
@@ -1563,8 +1584,24 @@ class Widget:
         x = min(max(0, x), max(0, sw - width))
         y = min(max(0, wy + (self.size_px - height) // 2), max(0, sh - height))
         self.hover.geometry(f"{width}x{height}+{x}+{y}")
+        try:
+            self.hover.attributes("-alpha", 0.0)
+        except Exception:
+            pass
         self.hover.deiconify()
         self.hover_visible = True
+        self._fade_hover(0.0)
+
+    def _fade_hover(self, alpha):
+        if not getattr(self, "hover_visible", False) or self.hover is None:
+            return
+        value = min(0.96, alpha)
+        try:
+            self.hover.attributes("-alpha", value)
+        except Exception:
+            return
+        if value < 0.96:
+            self.root.after(16, lambda: self._fade_hover(value + 0.16))
 
     def _hide_hover(self, *_args):
         self.hover_show_job = None
