@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { CSSProperties, FormEvent } from 'react';
+import type { CSSProperties, FormEvent, PointerEvent as ReactPointerEvent } from 'react';
 import { useAppStore } from '../lib/store';
 import { authHeaders } from '../lib/api';
 import { OrbVisual } from './Orb';
@@ -9,7 +9,13 @@ import {
   writeOrbTheme,
   type Accent,
   type OrbMode,
+  type OrbPosition,
 } from '../lib/orbSettings';
+
+interface QuickAction {
+  label: string;
+  prompt: string;
+}
 
 interface QuickControls {
   meeting_mode: boolean;
@@ -18,12 +24,12 @@ interface QuickControls {
   private_voice: boolean;
   power_mode: string;
   power_modes: Array<{ value: string; label: string }>;
-  actions: Array<{ label: string; prompt: string }>;
+  actions: QuickAction[];
   enabled: string[];
 }
 
 const ORB_CSS = `
-.orbit-orbit{position:fixed;right:10px;top:50%;transform:translateY(-50%);z-index:54;display:flex;align-items:center;justify-content:center;width:96px;height:96px;border-radius:50%;box-shadow:0 10px 32px rgba(0,0,0,.55);transition:transform .16s ease,box-shadow .16s;cursor:grab;touch-action:none;user-select:none}
+.orbit-orbit{position:fixed;z-index:54;display:flex;align-items:center;justify-content:center;border-radius:50%;box-shadow:0 10px 32px rgba(0,0,0,.55);transition:opacity .2s ease,box-shadow .16s;cursor:grab;touch-action:none;user-select:none}
 .orbit-orbit:hover{box-shadow:0 12px 40px rgba(0,0,0,.7)}
 .orbit-orbit canvas{position:relative;width:100%;height:100%;border-radius:50%;display:block}
 .orbit-quick{animation:orb-quick-in .16s ease-out}
@@ -31,6 +37,7 @@ const ORB_CSS = `
 .orbit-quick-inner{position:relative;overflow-x:hidden;overflow-y:auto;max-height:min(calc(100vh - 20px),620px);width:280px;max-width:calc(100vw - 24px);padding:14px;border-radius:16px;background:linear-gradient(160deg,rgba(30,32,42,.97),rgba(12,13,18,.97));border:1px solid rgba(255,255,255,.10);box-shadow:0 24px 64px rgba(0,0,0,.65),inset 0 0 0 1px rgba(255,255,255,.04);backdrop-filter:blur(18px) saturate(140%);color:#f2f2f6;font:13px/1.45 "Segoe UI",system-ui,sans-serif;display:flex;flex-direction:column;gap:10px;scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.16) transparent}
 .orbit-quick-inner.accent::before{content:"";position:absolute;inset:0 0 auto 0;height:2px;background:linear-gradient(90deg,transparent,var(--orb-accent,#ff2a1f),transparent);opacity:.9}
 .orbit-quick-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:2px}
+.orbit-quick-head-actions{display:flex;align-items:center;gap:4px}
 .orbit-quick-title{display:flex;align-items:center;gap:8px;font-size:11.5px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:#d7d8e0}
 .orbit-quick-dot{width:7px;height:7px;border-radius:50%;background:var(--orb-accent,#ff2a1f);box-shadow:0 0 10px var(--orb-accent,#ff2a1f)}
 .orbit-quick-close{display:grid;place-items:center;width:26px;height:26px;padding:0;border-radius:8px;border:1px solid transparent;background:transparent;color:#9a9ca8;font-size:18px;line-height:1;cursor:pointer;transition:background .15s,color .15s,border-color .15s}
@@ -52,6 +59,8 @@ const ORB_CSS = `
 .orbit-quick-check input{width:16px;height:16px;margin:0;accent-color:var(--orb-accent,#ff2a1f);cursor:pointer}
 .orbit-quick-btn{display:flex;align-items:center;justify-content:center;height:34px;padding:0 12px;border-radius:10px;border:1px solid rgba(255,255,255,.10);background:rgba(255,255,255,.055);color:#eceef5;font:inherit;font-size:12.5px;font-weight:600;cursor:pointer;transition:background .15s,border-color .15s}
 .orbit-quick-btn:hover{background:color-mix(in srgb,var(--orb-accent,#ff2a1f) 16%,rgba(255,255,255,.05));border-color:color-mix(in srgb,var(--orb-accent,#ff2a1f) 50%,transparent)}
+.orbit-quick-btn-row{display:flex;gap:6px}
+.orbit-quick-btn-row .orbit-quick-btn{flex:1}
 .orbit-quick-range{display:flex;align-items:center;gap:10px;min-width:0}
 .orbit-quick-range input[type=range]{flex:1;min-width:0;accent-color:var(--orb-accent,#ff2a1f);cursor:pointer}
 .orbit-quick-size{flex:0 0 74px;text-align:right;font-size:12px;font-weight:600;color:#d7d8e0;font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -83,11 +92,14 @@ export function Orbit() {
   const navigate = (path: string) => window.location.assign(path);
   const store = useAppStore;
   const settings = store((s) => s.orbSettings);
-  const state = store.getState();
   const orbOpen = store((s) => s.orbOpen);
   const setOrbOpen = store((s) => s.setOrbOpen);
   const orbState = store((s) => s.orbState);
-  const [theme] = useState(readOrbTheme);
+  const orbQuickSettingsOpen = store((s) => s.orbQuickSettingsOpen);
+  const setOrbQuickSettingsOpen = store((s) => s.setOrbQuickSettingsOpen);
+  const setOrbHover = store((s) => s.setOrbHover);
+  const [theme, setTheme] = useState(readOrbTheme);
+  const [, setViewportTick] = useState(0);
   const [controls, setControls] = useState<QuickControls | null>(null);
   const [notice, setNotice] = useState('');
   const [writeText, setWriteText] = useState('');
@@ -95,30 +107,112 @@ export function Orbit() {
   const [writeBusy, setWriteBusy] = useState(false);
   const [hover, setHover] = useState(false);
   const [typingMode, setTypingMode] = useState(false);
+  const [dragPos, setDragPos] = useState<{ x: number; y: number } | null>(null);
   const noticeTimer = useRef<number | null>(null);
   const hideTimer = useRef<number | null>(null);
+  const dragRef = useRef<{
+    startX: number;
+    startY: number;
+    originX: number;
+    originY: number;
+    moved: boolean;
+    pos: { x: number; y: number };
+  } | null>(null);
+  const suppressClickRef = useRef(false);
 
   const isUltronPage = window.location.pathname === '/ultron' || window.location.pathname.startsWith('/ultron/');
   const accentColor = settings.white ? '#e7ecf3' : ACCENTS[theme.accent].c;
   const mode = theme.orb ?? 'neural';
+  const panelVisible = hover || orbQuickSettingsOpen;
+
+  const clearHideTimer = () => {
+    if (hideTimer.current !== null) {
+      clearTimeout(hideTimer.current);
+      hideTimer.current = null;
+    }
+  };
+  const keepOpen = () => {
+    clearHideTimer();
+    setHover(true);
+  };
+  const scheduleHide = () => {
+    if (orbQuickSettingsOpen) return;
+    if (typingMode) return;
+    if (hideTimer.current !== null) clearTimeout(hideTimer.current);
+    hideTimer.current = window.setTimeout(() => {
+      hideTimer.current = null;
+      setHover(false);
+    }, 280);
+  };
+  const closePanel = () => {
+    clearHideTimer();
+    setOrbQuickSettingsOpen(false);
+    setHover(false);
+    setTypingMode(false);
+    setWriteReply('');
+  };
 
   useEffect(() => {
-    const load = () => {
-      fetch('/v1/ultron/quick_controls', { headers: authHeaders() })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((data: QuickControls | null) => {
-          if (!data) return;
-          setControls(data);
-          const white = Boolean(data.white_orb);
-          const s = store.getState();
-          if (s.orbSettings.white !== white) s.setOrbSettings({ white });
-        })
-        .catch(() => undefined);
+    const sync = () => setTheme(readOrbTheme());
+    window.addEventListener('ultron-settings', sync);
+    window.addEventListener('storage', sync);
+    return () => {
+      window.removeEventListener('ultron-settings', sync);
+      window.removeEventListener('storage', sync);
     };
-    load();
-    const id = setInterval(load, 5000);
+  }, []);
+
+  useEffect(() => {
+    const onResize = () => setViewportTick((v) => v + 1);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const loadControls = () => {
+    fetch('/v1/ultron/quick_controls', { headers: authHeaders() })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: QuickControls | null) => {
+        if (!data) return;
+        setControls(data);
+        const white = Boolean(data.white_orb);
+        const s = store.getState();
+        if (s.orbSettings.white !== white) s.setOrbSettings({ white });
+      })
+      .catch(() => undefined);
+  };
+
+  useEffect(() => {
+    loadControls();
+    const id = setInterval(loadControls, 5000);
     return () => clearInterval(id);
   }, []);
+
+  useEffect(() => {
+    return () => {
+      if (hideTimer.current !== null) clearTimeout(hideTimer.current);
+      if (noticeTimer.current !== null) clearTimeout(noticeTimer.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!panelVisible) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closePanel();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [panelVisible]);
+
+  useEffect(() => {
+    if (!orbQuickSettingsOpen) return;
+    const onDown = (e: PointerEvent) => {
+      const target = e.target as Element | null;
+      if (target?.closest('.orbit-quick') || target?.closest('.orbit-orbit')) return;
+      closePanel();
+    };
+    window.addEventListener('pointerdown', onDown);
+    return () => window.removeEventListener('pointerdown', onDown);
+  }, [orbQuickSettingsOpen]);
 
   const updateControl = (
     key: 'meeting_mode' | 'transparent_orb' | 'listening' | 'power_mode',
@@ -140,31 +234,11 @@ export function Orbit() {
         if (data) setControls(data);
         return data;
       })
-      .catch(() => undefined);
+      .catch(() => {
+        loadControls();
+        return null;
+      });
   };
-
-  const keepOpen = () => {
-    if (hideTimer.current !== null) {
-      clearTimeout(hideTimer.current);
-      hideTimer.current = null;
-    }
-    setHover(true);
-  };
-  const scheduleHide = () => {
-    if (typingMode) return;
-    if (hideTimer.current !== null) clearTimeout(hideTimer.current);
-    hideTimer.current = window.setTimeout(() => {
-      hideTimer.current = null;
-      setHover(false);
-    }, 280);
-  };
-
-  useEffect(() => {
-    return () => {
-      if (hideTimer.current !== null) clearTimeout(hideTimer.current);
-      if (noticeTimer.current !== null) clearTimeout(noticeTimer.current);
-    };
-  }, []);
 
   const toggleUltronMute = () => {
     keepOpen();
@@ -184,6 +258,14 @@ export function Orbit() {
     })();
   };
 
+  // Pressing or focusing the writing box turns on typing mode and keeps the panel open.
+  const enterTypingMode = () => {
+    clearHideTimer();
+    setTypingMode(true);
+    setHover(true);
+    setOrbQuickSettingsOpen(true);
+  };
+
   const submitWriting = async (e: FormEvent) => {
     e.preventDefault();
     const text = writeText.trim();
@@ -196,7 +278,7 @@ export function Orbit() {
         method: 'POST',
         headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
-          conversation_id: 'orbit-textbox',
+          conversation_id: 'textbox',
           messages: [{ role: 'user', content: text }],
         }),
       });
@@ -215,7 +297,8 @@ export function Orbit() {
     }
   };
 
-  const runAction = (action: { label: string; prompt: string }) => {
+  const runAction = (action: QuickAction) => {
+    closePanel();
     if (!action.prompt) {
       setOrbOpen(false);
     } else if (action.prompt === '__settings__') {
@@ -225,9 +308,133 @@ export function Orbit() {
     }
   };
 
+  const openTextInput = () => {
+    closePanel();
+    navigate('/ultron?text=1');
+  };
+
   const enabledActions = (controls?.actions ?? []).filter(
     (a) => a.prompt === '__settings__' || controls?.enabled.includes(a.label),
   );
+
+  const sizePx = settings.size === 'small'
+    ? 96
+    : Math.round(Math.min(window.innerHeight, window.innerWidth) * settings.size);
+  const viewportW = window.innerWidth;
+  const viewportH = window.innerHeight;
+  const margin = 10;
+  const presetPos = (() => {
+    switch (settings.position) {
+      case 'top-left':
+        return { x: margin, y: margin };
+      case 'bottom-right':
+        return { x: viewportW - sizePx - margin, y: viewportH - sizePx - margin };
+      case 'bottom-left':
+        return { x: margin, y: viewportH - sizePx - margin };
+      case 'center':
+        return { x: (viewportW - sizePx) / 2, y: (viewportH - sizePx) / 2 };
+      case 'free':
+        return settings.free ?? { x: viewportW - sizePx - margin, y: margin };
+      default:
+        return { x: viewportW - sizePx - margin, y: margin };
+    }
+  })();
+  const orbPos = (() => {
+    const x = dragPos?.x ?? presetPos.x;
+    const y = dragPos?.y ?? presetPos.y;
+    return {
+      x: Math.round(Math.min(Math.max(0, x), Math.max(0, viewportW - sizePx))),
+      y: Math.round(Math.min(Math.max(0, y), Math.max(0, viewportH - sizePx))),
+    };
+  })();
+
+  const onOrbPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      /* pointer capture is optional */
+    }
+    suppressClickRef.current = false;
+    dragRef.current = {
+      startX: e.clientX,
+      startY: e.clientY,
+      originX: orbPos.x,
+      originY: orbPos.y,
+      moved: false,
+      pos: orbPos,
+    };
+    setDragPos(orbPos);
+  };
+  const onOrbPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const d = dragRef.current;
+    if (!d) return;
+    const dx = e.clientX - d.startX;
+    const dy = e.clientY - d.startY;
+    if (!d.moved && Math.hypot(dx, dy) < 5) return;
+    if (!d.moved) {
+      d.moved = true;
+      suppressClickRef.current = true;
+      closePanel();
+    }
+    const maxX = Math.max(0, window.innerWidth - sizePx);
+    const maxY = Math.max(0, window.innerHeight - sizePx);
+    const next = {
+      x: Math.round(Math.min(maxX, Math.max(0, d.originX + dx))),
+      y: Math.round(Math.min(maxY, Math.max(0, d.originY + dy))),
+    };
+    d.pos = next;
+    setDragPos(next);
+  };
+  const onOrbPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const d = dragRef.current;
+    if (!d) return;
+    dragRef.current = null;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      /* capture already released */
+    }
+    if (d.moved) {
+      useAppStore.getState().setOrbSettings({ position: 'free', free: d.pos });
+    }
+    setDragPos(null);
+  };
+
+  const panelWidth = 280;
+  const panelGap = 12;
+  const leftSpace = orbPos.x - panelGap;
+  const rightSpace = viewportW - (orbPos.x + sizePx) - panelGap;
+  const sideBySide = leftSpace >= panelWidth + 12 || rightSpace >= panelWidth + 12;
+  const panelLeft = sideBySide
+    ? leftSpace >= panelWidth + 12
+      ? orbPos.x - panelWidth - panelGap
+      : orbPos.x + sizePx + panelGap
+    : Math.min(
+        Math.max(12, orbPos.x + sizePx / 2 - panelWidth / 2),
+        Math.max(12, viewportW - panelWidth - 12),
+      );
+  let panelTop = Math.min(Math.max(10, orbPos.y), Math.max(10, viewportH - 632));
+  let panelMaxHeight: number | undefined;
+  if (!sideBySide) {
+    const below = viewportH - (orbPos.y + sizePx + panelGap) - 10;
+    const above = orbPos.y - panelGap - 10;
+    if (below >= above) {
+      panelTop = orbPos.y + sizePx + panelGap;
+      panelMaxHeight = Math.min(620, Math.max(180, below));
+    } else {
+      panelMaxHeight = Math.min(620, Math.max(180, above));
+      panelTop = Math.max(10, orbPos.y - panelGap - panelMaxHeight);
+    }
+  }
+  const panelStyle: CSSProperties = {
+    position: 'fixed',
+    zIndex: 60,
+    pointerEvents: 'auto',
+    left: panelLeft,
+    top: panelTop,
+    ...(panelMaxHeight ? { maxHeight: panelMaxHeight } : {}),
+  };
 
   // On /ultron, show Orbit's own restore button instead of the Orb orb.
   if (isUltronPage) {
@@ -268,26 +475,41 @@ export function Orbit() {
           className="orbit-orbit"
           onMouseEnter={keepOpen}
           onMouseLeave={scheduleHide}
+          onPointerDown={onOrbPointerDown}
+          onPointerMove={onOrbPointerMove}
+          onPointerUp={onOrbPointerUp}
+          onPointerCancel={onOrbPointerUp}
           onContextMenu={(e) => {
             e.preventDefault();
             toggleUltronMute();
           }}
-          onClick={() => navigate('/ultron')}
+          onClick={() => {
+            if (suppressClickRef.current) {
+              suppressClickRef.current = false;
+              return;
+            }
+            closePanel();
+            navigate('/ultron');
+          }}
           onMouseDown={(e) => e.stopPropagation()}
           style={{
-            position: 'fixed',
-            zIndex: 54,
+            left: orbPos.x,
+            top: orbPos.y,
+            width: sizePx,
+            height: sizePx,
             pointerEvents: 'auto',
-            opacity: hover ? 1 : 0.85,
-            transition: 'opacity 0.2s ease',
+            opacity: panelVisible ? 1 : 0.85,
+            cursor: dragPos ? 'grabbing' : 'grab',
+            transition: dragPos ? 'none' : 'opacity 0.2s ease',
           }}
           role="button"
           aria-label="Orbit orb, open Ultron voice mode"
-          title="Click to open Ultron · right-click to mute or unmute"
+          title="Click to open Ultron · right-click to mute or unmute · drag to move"
           tabIndex={0}
           onKeyDown={(e) => {
             if (e.key === 'Enter' || e.key === ' ') {
               e.preventDefault();
+              closePanel();
               navigate('/ultron');
             }
             if (e.key === 'ContextMenu') {
@@ -298,42 +520,45 @@ export function Orbit() {
         >
           <OrbVisual accentColor={accentColor} mode={mode} white={settings.white} />
         </div>
-        {hover && (
+        {panelVisible && (
           <div
             className="orbit-quick"
             onMouseEnter={keepOpen}
             onMouseLeave={scheduleHide}
-            style={{
-              position: 'fixed',
-              right: 118,
-              top: '50%',
-              transform: 'translateY(-50%)',
-              zIndex: 55,
-              pointerEvents: 'auto',
-              '--orb-accent': accentColor,
-            } as CSSProperties}
+            style={panelStyle}
           >
             <div
               className="orbit-quick-inner accent"
               role="dialog"
               aria-label="Quick settings"
               onClick={(e) => e.stopPropagation()}
+              style={{ '--orb-accent': accentColor } as CSSProperties}
             >
               <div className="orbit-quick-head">
                 <span className="orbit-quick-title">
                   <span className="orbit-quick-dot" aria-hidden="true" />
                   Quick settings
                 </span>
-                <button
-                  className="orbit-quick-close"
-                  onClick={() => {
-                    setHover(false);
-                    setTypingMode(false);
-                  }}
-                  aria-label="Close Quick settings"
-                >
-                  ×
-                </button>
+                <div className="orbit-quick-head-actions">
+                  <button
+                    className="orbit-quick-action"
+                    onClick={() => {
+                      closePanel();
+                      setOrbOpen(false);
+                    }}
+                    aria-label="Hide orb"
+                    title="Hide orb"
+                  >
+                    Hide orb
+                  </button>
+                  <button
+                    className="orbit-quick-close"
+                    onClick={closePanel}
+                    aria-label="Close Quick settings"
+                  >
+                    ×
+                  </button>
+                </div>
               </div>
               {notice && <div className="orbit-quick-note" role="status">{notice}</div>}
               <form className={`orbit-quick-write${typingMode ? ' typing' : ''}`} onSubmit={submitWriting}>
@@ -341,8 +566,9 @@ export function Orbit() {
                   <input
                     value={writeText}
                     onChange={(e) => setWriteText(e.target.value)}
-                    onFocus={() => { keepOpen(); setTypingMode(true); }}
-                    onClick={() => { keepOpen(); setTypingMode(true); }}
+                    onFocus={enterTypingMode}
+                    onClick={enterTypingMode}
+                    onPointerDown={enterTypingMode}
                     placeholder={typingMode ? 'Typing mode · write to Ultron…' : 'Write to Ultron…'}
                     aria-label="Write to Ultron"
                     autoComplete="off"
@@ -358,14 +584,180 @@ export function Orbit() {
                 )}
                 {writeReply && <div className="orbit-quick-reply" aria-live="polite">{writeReply}</div>}
               </form>
+
+              {enabledActions.length > 0 && (
+                <div className="orbit-quick-section">
+                  <div className="orbit-quick-section-title">Quick actions</div>
+                  <div className="orbit-quick-actions">
+                    {enabledActions.map((action) => (
+                      <button
+                        key={action.label}
+                        type="button"
+                        className="orbit-quick-action"
+                        onClick={() => runAction(action)}
+                      >
+                        {action.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <div className="orbit-quick-section">
                 <div className="orbit-quick-section-title">Controls</div>
-                <button type="button" className="orbit-quick-btn" onClick={toggleUltronMute}>
-                  {controls?.meeting_mode ? 'Unmute Ultron' : 'Mute Ultron'}
-                </button>
-                <button type="button" className="orbit-quick-btn" onClick={() => navigate('/ultron')}>
-                  Open Ultron
-                </button>
+                <div className="orbit-quick-row">
+                  <span className="orbit-quick-label">Meeting</span>
+                  <label className="orbit-quick-check">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(controls?.meeting_mode)}
+                      disabled={!controls}
+                      onChange={(e) => updateControl('meeting_mode', e.target.checked)}
+                    />
+                    <span>Meeting mode (text only)</span>
+                  </label>
+                </div>
+                <div className="orbit-quick-row">
+                  <span className="orbit-quick-label">White orb</span>
+                  <label className="orbit-quick-check">
+                    <input
+                      type="checkbox"
+                      checked={controls?.white_orb ?? settings.white}
+                      onChange={(e) => {
+                        useAppStore.getState().setOrbSettings({ white: e.target.checked });
+                        updateControl('transparent_orb', e.target.checked);
+                      }}
+                    />
+                    <span>White orb</span>
+                  </label>
+                </div>
+                <div className="orbit-quick-row">
+                  <span className="orbit-quick-label">Listening</span>
+                  <label className="orbit-quick-check">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(controls?.listening)}
+                      disabled={!controls}
+                      onChange={(e) => updateControl('listening', e.target.checked)}
+                    />
+                    <span>Listen for “Ultron”</span>
+                  </label>
+                </div>
+                <div className="orbit-quick-row">
+                  <span className="orbit-quick-label">Power</span>
+                  <select
+                    value={controls?.power_mode ?? 'auto'}
+                    disabled={!controls}
+                    onChange={(e) => updateControl('power_mode', e.target.value)}
+                  >
+                    {(controls?.power_modes ?? [
+                      { value: 'auto', label: 'Automatic (adapter / battery)' },
+                      { value: 'performance', label: 'Performance' },
+                      { value: 'balanced', label: 'Balanced' },
+                      { value: 'saver', label: 'Battery saver' },
+                    ]).map((p) => (
+                      <option key={p.value} value={p.value}>{p.label}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="orbit-quick-row">
+                  <span className="orbit-quick-label">Input</span>
+                  <button type="button" className="orbit-quick-btn" onClick={openTextInput}>
+                    Type a message
+                  </button>
+                </div>
+                <div className="orbit-quick-btn-row">
+                  <button type="button" className="orbit-quick-btn" onClick={toggleUltronMute}>
+                    {controls?.meeting_mode ? 'Unmute Ultron' : 'Mute Ultron'}
+                  </button>
+                  <button type="button" className="orbit-quick-btn" onClick={() => navigate('/ultron')}>
+                    Open Ultron
+                  </button>
+                </div>
+              </div>
+
+              <div className="orbit-quick-section">
+                <div className="orbit-quick-section-title">Orb look</div>
+                <div className="orbit-quick-row">
+                  <span className="orbit-quick-label">Accent</span>
+                  <select
+                    value={theme.accent}
+                    disabled={controls?.white_orb ?? settings.white}
+                    title="Turn off White orb to change the accent"
+                    onChange={(e) => writeOrbTheme({ accent: e.target.value as Accent })}
+                  >
+                    {Object.entries(ACCENTS).map(([key, { label }]) => (
+                      <option key={key} value={key}>{label}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="orbit-quick-row">
+                  <span className="orbit-quick-label">Orb</span>
+                  <select
+                    value={mode}
+                    onChange={(e) => writeOrbTheme({ orb: e.target.value as OrbMode })}
+                  >
+                    <option value="neural">Neural orb</option>
+                    <option value="classic">Classic orb</option>
+                  </select>
+                </div>
+                <div className="orbit-quick-row">
+                  <span className="orbit-quick-label">Demo</span>
+                  <label className="orbit-quick-check">
+                    <input
+                      type="checkbox"
+                      checked={orbState.demo}
+                      onChange={(e) => useAppStore.getState().setOrbState({ demo: e.target.checked })}
+                    />
+                    <span>Tour every state</span>
+                  </label>
+                </div>
+                <div className="orbit-quick-row">
+                  <span className="orbit-quick-label">Visible</span>
+                  <label className="orbit-quick-check">
+                    <input
+                      type="checkbox"
+                      checked={orbOpen}
+                      onChange={(e) => {
+                        if (!e.target.checked) closePanel();
+                        setOrbOpen(e.target.checked);
+                      }}
+                    />
+                    <span>Show orb</span>
+                  </label>
+                </div>
+                <div className="orbit-quick-row">
+                  <span className="orbit-quick-label">Position</span>
+                  <select
+                    value={settings.position}
+                    onChange={(e) => useAppStore.getState().setOrbSettings({ position: e.target.value as OrbPosition })}
+                  >
+                    {settings.position === 'free' && <option value="free">Custom (drag)</option>}
+                    <option value="top-right">Top right</option>
+                    <option value="top-left">Top left</option>
+                    <option value="bottom-right">Bottom right</option>
+                    <option value="bottom-left">Bottom left</option>
+                    <option value="center">Center</option>
+                  </select>
+                </div>
+                <div className="orbit-quick-row">
+                  <span className="orbit-quick-label">Size</span>
+                  <div className="orbit-quick-range">
+                    <input
+                      type="range"
+                      min="0.05"
+                      max="0.32"
+                      step="0.01"
+                      value={typeof settings.size === 'number' ? settings.size : 0.12}
+                      onChange={(e) => useAppStore.getState().setOrbSettings({ size: Number(e.target.value) })}
+                    />
+                    <span className="orbit-quick-size">{typeof settings.size === 'number' ? `${Math.round(settings.size * 100)}%` : 'Small 96px'}</span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="orbit-quick-foot">
+                <button className="orbit-quick-done" onClick={closePanel}>Done</button>
               </div>
             </div>
           </div>

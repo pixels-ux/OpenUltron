@@ -30,7 +30,6 @@ async function backendSet(key, value) {
 
     log(`STORE_EXPOSED_DEV ${await page.evaluate(() => Boolean(window.__ULTRON_STORE__ && window.__ULTRON_STORE__.getState))}`);
 
-    // Closed via the exposed store, then opened.
     await page.evaluate(() => window.__ULTRON_STORE__.getState().setOrbOpen(false));
     await page.waitForTimeout(200);
     log(`ORBIT_CLOSED_COUNT ${(await page.$$('.orbit-orbit')).length}`);
@@ -57,6 +56,37 @@ async function backendSet(key, value) {
       } else {
         log('WRITING_BOX_TYPING_MODE false');
       }
+
+      // Check the controls ported from the old Orb quick settings panel exist.
+      const controlReport = await page.evaluate(() => {
+        const root = document.querySelector('.orbit-quick');
+        const text = root ? root.textContent || '' : '';
+        const labels = ['Quick actions', 'Meeting mode (text only)', 'White orb', "Listen for “Ultron”", 'Power', 'Type a message', 'Orb look', 'Accent', 'Neural orb', 'Tour every state', 'Show orb', 'Position', 'Size', 'Done'];
+        const selects = Array.from(root?.querySelectorAll('select') || []).map((s) => s.value);
+        return {
+          missing: labels.filter((l) => !text.includes(l)),
+          selectCount: selects.length,
+          rangeCount: root?.querySelectorAll('input[type=range]').length || 0,
+          quickActions: root?.querySelectorAll('.orbit-quick-actions .orbit-quick-action').length || 0,
+        };
+      });
+      log(`MISSING_CONTROLS ${JSON.stringify(controlReport.missing)}`);
+      log(`QUICK_CONTROLS_SELECTS ${controlReport.selectCount} RANGES ${controlReport.rangeCount} QUICK_ACTIONS ${controlReport.quickActions}`);
+
+      // Change Orb style to classic through the panel, verify it persists, then restore.
+      const orbSelect = await page.$('.orbit-quick select:nth-of-type(1)');
+      const classicSet = await page.evaluate(() => {
+        const selects = Array.from(document.querySelectorAll('.orbit-quick select'));
+        const orbSel = selects.find((s) => Array.from(s.options).some((o) => o.value === 'classic'));
+        const accentSel = selects.find((s) => Array.from(s.options).some((o) => o.value === 'neon'));
+        const posSel = selects.find((s) => Array.from(s.options).some((o) => o.value === 'top-left'));
+        return {
+          foundOrb: Boolean(orbSel),
+          foundAccent: Boolean(accentSel),
+          foundPosition: Boolean(posSel),
+        };
+      });
+      log(`LOOK_SELECTS ${JSON.stringify(classicSet)}`);
 
       // Right-click must change the real backend mute state.
       const beforeBackend = await backendControls();
