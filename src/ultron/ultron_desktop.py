@@ -1060,6 +1060,7 @@ class Widget:
         self.hover_request_id = 0
         self.hover_answered = 0
         self.hover_poll_job = None
+        self._accent_hex = None
         self.menu = tk.Menu(self.win, tearoff=0)
         self.menu.add_command(label="Open Ultron", command=open_hud)
         self.menu.add_command(label="Text input", command=self.show_text_input)
@@ -1432,6 +1433,7 @@ class Widget:
             entry.bind("<FocusOut>", self._hover_focus_out)
             self.hover_entry = entry
             self.hover_reply = reply
+            self._accent_hex = accent
 
             # Quick actions
             if actions:
@@ -1495,7 +1497,7 @@ class Widget:
             )
             mute_btn.pack(side="left", fill="x", expand=True, padx=(0, 2))
             open_btn = self._tk_button(
-                btn_row, "Open Ultron", lambda: open_hud(), anchor="center"
+                btn_row, "Open Ultron", self._open_ultron_click, anchor="center"
             )
             open_btn.pack(side="left", fill="x", expand=True, padx=(2, 0))
             self.hover_mute_btn = mute_btn
@@ -1579,6 +1581,10 @@ class Widget:
     def _type_message_click(self):
         self._hide_hover()
         self.show_text_input()
+
+    def _open_ultron_click(self):
+        self._hide_hover()
+        open_hud()
 
     def _toggle_mute_click(self):
         next_muted = self.app.toggle_mute()
@@ -1876,6 +1882,19 @@ class Widget:
                     self.hover_mute_btn.configure(text=mute_label)
             except Exception:
                 pass
+        accent_hex = self._accent_colors()[1]
+        if getattr(self, "_accent_hex", None) != accent_hex:
+            self._accent_hex = accent_hex
+            if self.hover_entry is not None:
+                try:
+                    self.hover_entry.configure(highlightcolor=accent_hex)
+                except Exception:
+                    pass
+            if self.text_entry is not None:
+                try:
+                    self.text_entry.configure(highlightcolor=accent_hex)
+                except Exception:
+                    pass
         orb = normalize_orb_settings(self.app.s.get("orb"))
         self._sync_orb_vars(orb)
         visible = bool(self.app.s.get("widget", True))

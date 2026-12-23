@@ -22,7 +22,6 @@ import objc
 from AppKit import (
     NSAppearance,
     NSAppearanceNameVibrantDark,
-    NSTrackingArea,
     NSApplication,
     NSBackingStoreBuffered,
     NSButton,
@@ -44,17 +43,26 @@ from AppKit import (
     NSSwitchButton,
     NSTextAlignmentLeft,
     NSTextField,
+    NSTrackingArea,
     NSView,
     NSWindowStyleMaskBorderless,
     NSWindowStyleMaskNonactivatingPanel,
 )
-from Foundation import NSData, NSMakeSize, NSNumber, NSObject, NSTimer, NSURL, NSURLRequest
+from Foundation import (
+    NSURL,
+    NSData,
+    NSMakeSize,
+    NSNumber,
+    NSObject,
+    NSTimer,
+    NSURLRequest,
+)
 from PIL import Image
 
 from ultron.core.paths import get_config_dir
 from ultron.orb_render import (
-    ACCENTS,
     ACCENT_LABELS,
+    ACCENTS,
     EDGE_SIZE,
     EDGE_SLIVER,
     ORB_ACTIVE,
@@ -423,6 +431,7 @@ class _HoverButton(NSButton):
         if self is None:
             return None
         self._hover_area = None
+        self._hovered = False
         try:
             self.setWantsLayer_(True)
             layer = self.layer()
@@ -450,12 +459,17 @@ class _HoverButton(NSButton):
             pass
 
     def _set_hover(self, on: bool) -> None:
+        self._hovered = on
         try:
             layer = self.layer()
             if layer is None:
                 return
             if on:
-                r, g, b = (_HOVER_RGB[0] / 255.0, _HOVER_RGB[1] / 255.0, _HOVER_RGB[2] / 255.0)
+                r, g, b = (
+                    _HOVER_RGB[0] / 255.0,
+                    _HOVER_RGB[1] / 255.0,
+                    _HOVER_RGB[2] / 255.0,
+                )
                 layer.setBackgroundColor_(
                     NSColor.colorWithCalibratedRed_green_blue_alpha_(
                         r, g, b, 0.26
@@ -747,9 +761,13 @@ class HoverPanel:
         # Header
         y -= self.HEADER_H
         view.addSubview_(
-            self._label(12, y + 4, width - 170, 16, "Quick settings", bold=True, muted=True)
+            self._label(
+                12, y + 4, width - 170, 16, "Quick settings", bold=True, muted=True
+            )
         )
-        view.addSubview_(self._button(width - 144, y + 1, 78, 22, "Hide orb", self._hide_orb))
+        view.addSubview_(
+            self._button(width - 144, y + 1, 78, 22, "Hide orb", self._hide_orb)
+        )
         view.addSubview_(self._button(width - 58, y + 1, 50, 22, "Done", self._done))
         y -= 6
 
@@ -786,7 +804,12 @@ class HoverPanel:
 
         y -= self.REPLY_H
         self._reply_label = self._label(
-            12, y, width - 24, self.REPLY_H, "Type a message and press Enter", muted=True
+            12,
+            y,
+            width - 24,
+            self.REPLY_H,
+            "Type a message and press Enter",
+            muted=True,
         )
         self._reply_label.cell().setWraps_(True)
         self._reply_label.setUsesSingleLineMode_(False)
@@ -799,7 +822,9 @@ class HoverPanel:
         # Quick actions
         y -= self.TITLE_H
         view.addSubview_(
-            self._label(12, y + 3, width - 24, 14, "Quick actions", bold=True, muted=True)
+            self._label(
+                12, y + 3, width - 24, 14, "Quick actions", bold=True, muted=True
+            )
         )
         y -= 4
         self.target = _MenuTarget.alloc().initWithHandler_(self._activate)
@@ -881,7 +906,9 @@ class HoverPanel:
         y -= self.ROW_H
         view.addSubview_(self._label(12, y + 5, 78, 16, "Input"))
         view.addSubview_(
-            self._button(96, y + 1, width - 108, 24, "Type a message", self._type_message)
+            self._button(
+                96, y + 1, width - 108, 24, "Type a message", self._type_message
+            )
         )
 
         y -= self.ROW_H
@@ -896,7 +923,11 @@ class HoverPanel:
         )
         view.addSubview_(mute)
         self._controls["mute"] = mute
-        view.addSubview_(self._button(96 + two_w + 6, y + 1, two_w, 24, "Open Ultron", self._open_ultron))
+        view.addSubview_(
+            self._button(
+                96 + two_w + 6, y + 1, two_w, 24, "Open Ultron", self._open_ultron
+            )
+        )
         y -= 8
 
         # Orb look
@@ -969,6 +1000,12 @@ class HoverPanel:
     def _sync(self, orb: dict, visible: bool = True) -> None:
         state = _state()
         _set_hover_accent(_hover_rgb_for(orb, state))
+        for btn in getattr(self, "_hover_buttons", []):
+            try:
+                if getattr(btn, "_hovered", False):
+                    btn._set_hover(True)
+            except Exception:
+                pass
         white = bool(state.get("transparent_orb"))
         meeting = bool(state.get("meeting_mode"))
         pop = self._controls.get("accent")
@@ -1060,7 +1097,10 @@ class HoverPanel:
             )
             self._reply_label.setStringValue_("Thinking…")
         threading.Thread(
-            target=self._write_worker, args=(text,), daemon=True, name="ultron-orb-reply"
+            target=self._write_worker,
+            args=(text,),
+            daemon=True,
+            name="ultron-orb-reply",
         ).start()
 
     def _write_worker(self, text: str) -> None:

@@ -212,6 +212,7 @@ export function UltronPage() {
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const accentInitRef = useRef(false);
+  const pendingAccentRef = useRef<Accent | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [localModels, setLocalModels] = useState<string[]>([]);
   const [installName, setInstallName] = useState('');
@@ -454,7 +455,14 @@ export function UltronPage() {
   onBatteryRef.current = onBattery;
 
   const update = (patch: Partial<Settings>) => {
-    if (patch.accent) void syncAccentToBackend(patch.accent);
+    if (patch.accent) {
+      pendingAccentRef.current = patch.accent;
+      void syncAccentToBackend(patch.accent).then((ok) => {
+        if (ok && pendingAccentRef.current === patch.accent) {
+          pendingAccentRef.current = null;
+        }
+      });
+    }
     setSettings((s) => {
       const next = { ...s, ...patch };
       try {
@@ -502,11 +510,32 @@ export function UltronPage() {
               saved = {};
             }
             if (typeof saved.accent === 'string' && saved.accent in ACCENTS) {
-              if (localAccent !== backendAccent) void syncAccentToBackend(localAccent);
+              if (localAccent !== backendAccent) {
+                pendingAccentRef.current = localAccent;
+                void syncAccentToBackend(localAccent).then((ok) => {
+                  if (ok && pendingAccentRef.current === localAccent) {
+                    pendingAccentRef.current = null;
+                  }
+                });
+              }
             } else if (localAccent !== backendAccent) {
               applyAccent(backendAccent);
             }
             return;
+          }
+          if (pendingAccentRef.current) {
+            // Keep a local accent change from being overwritten if the save failed.
+            if (backendAccent === pendingAccentRef.current) {
+              pendingAccentRef.current = null;
+            } else {
+              const pending = pendingAccentRef.current;
+              void syncAccentToBackend(pending).then((ok) => {
+                if (ok && pendingAccentRef.current === pending) {
+                  pendingAccentRef.current = null;
+                }
+              });
+              return;
+            }
           }
           if (backendAccent !== localAccent) applyAccent(backendAccent);
         })

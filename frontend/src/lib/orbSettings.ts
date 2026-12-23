@@ -99,14 +99,14 @@ export function readOrbTheme(): { accent: Accent; orb: OrbMode | null } {
   };
 }
 
-export function syncAccentToBackend(accent: Accent): Promise<void> {
+export function syncAccentToBackend(accent: Accent): Promise<boolean> {
   return fetch('/v1/ultron/quick_controls', {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ key: 'accent', value: accent }),
   })
-    .then(() => undefined)
-    .catch(() => undefined);
+    .then((r) => r.ok)
+    .catch(() => false);
 }
 
 export function writeOrbTheme(

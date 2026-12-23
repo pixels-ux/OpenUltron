@@ -19,7 +19,6 @@ import os
 import signal
 import sys
 import threading
-import time
 import webbrowser
 from pathlib import Path
 from urllib.parse import quote

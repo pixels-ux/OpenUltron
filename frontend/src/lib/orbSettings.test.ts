@@ -64,4 +64,10 @@ describe('shared Ultron accent sync', () => {
     expect(readOrbTheme().accent).toBe('violet');
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it('reports a failed accent save so main Ultron can retry', async () => {
+    fetchMock.mockResolvedValue(new Response('no', { status: 403 }));
+    const { syncAccentToBackend } = await import('./orbSettings');
+    await expect(syncAccentToBackend('gold')).resolves.toBe(false);
+  });
 });
