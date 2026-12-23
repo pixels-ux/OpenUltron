@@ -16,11 +16,13 @@ import logging
 import os
 import threading
 import time
+from urllib.parse import urlencode
 
 import objc
 from AppKit import (
     NSAppearance,
     NSAppearanceNameVibrantDark,
+    NSTrackingArea,
     NSApplication,
     NSBackingStoreBuffered,
     NSButton,
@@ -46,11 +48,12 @@ from AppKit import (
     NSWindowStyleMaskBorderless,
     NSWindowStyleMaskNonactivatingPanel,
 )
-from Foundation import NSData, NSMakeSize, NSObject, NSTimer
+from Foundation import NSData, NSMakeSize, NSNumber, NSObject, NSTimer, NSURL, NSURLRequest
 from PIL import Image
 
 from ultron.core.paths import get_config_dir
 from ultron.orb_render import (
+    ACCENTS,
     ACCENT_LABELS,
     EDGE_SIZE,
     EDGE_SLIVER,
@@ -396,6 +399,82 @@ class _OrbitWriteField(NSTextField):
         objc.super(_OrbitWriteField, self).mouseDown_(event)
 
 
+class _HoverButton(NSButton):
+    """Panel button that lights up with the orb accent while hovered."""
+
+    def initWithFrame_(self, frame):
+        self = objc.super(_HoverButton, self).initWithFrame_(frame)
+        if self is None:
+            return None
+        self._hover_area = None
+        try:
+            self.setWantsLayer_(True)
+            layer = self.layer()
+            layer.setCornerRadius_(7.0)
+        except Exception:
+            pass
+        self._set_hover(False)
+        return self
+
+    def updateTrackingAreas(self):
+        try:
+            objc.super(_HoverButton, self).updateTrackingAreas()
+        except Exception:
+            pass
+        try:
+            area = getattr(self, "_hover_area", None)
+            if area is not None:
+                self.removeTrackingArea_(area)
+            area = NSTrackingArea.alloc().initWithRect_options_owner_userInfo_(
+                self.bounds(), 0x281, self, None
+            )
+            self.addTrackingArea_(area)
+            self._hover_area = area
+        except Exception:
+            pass
+
+    def _set_hover(self, on: bool) -> None:
+        try:
+            layer = self.layer()
+            if layer is None:
+                return
+            if on:
+                layer.setBackgroundColor_(
+                    NSColor.colorWithCalibratedRed_green_blue_alpha_(
+                        1.0, 0.17, 0.13, 0.26
+                    ).CGColor()
+                )
+                layer.setBorderColor_(
+                    NSColor.colorWithCalibratedRed_green_blue_alpha_(
+                        1.0, 0.17, 0.13, 0.72
+                    ).CGColor()
+                )
+                layer.setBorderWidth_(1.0)
+            else:
+                layer.setBackgroundColor_(NSColor.clearColor().CGColor())
+                layer.setBorderColor_(NSColor.clearColor().CGColor())
+                layer.setBorderWidth_(0.0)
+        except Exception:
+            pass
+
+    def clear_hover(self) -> None:
+        self._set_hover(False)
+
+    def mouseEntered_(self, event):
+        self._set_hover(True)
+        try:
+            objc.super(_HoverButton, self).mouseEntered_(event)
+        except Exception:
+            pass
+
+    def mouseExited_(self, event):
+        self._set_hover(False)
+        try:
+            objc.super(_HoverButton, self).mouseExited_(event)
+        except Exception:
+            pass
+
+
 class _CallbackTarget(NSObject):
     """Target for buttons and text fields whose handler takes the sender."""
 
@@ -411,6 +490,83 @@ class _CallbackTarget(NSObject):
             self._handler(sender)
         except Exception:
             log.warning("Orb control failed", exc_info=True)
+
+
+_WEBKIT_LOADED = False
+
+
+def _web_accent(accent: str, mode: str, white: bool) -> str:
+    if white:
+        return "#e7ecf3"
+    if accent in ACCENTS:
+        r, g, b = ACCENTS[accent][1]
+        return f"#{r:02x}{g:02x}{b:02x}"
+    return {
+        "performance": "#ff2a1f",
+        "balanced": "#2f9bff",
+        "saver": "#3dffa8",
+    }.get(str(mode), "#ff2a1f")
+
+
+def _web_phase(name: str) -> str:
+    if name in ("hearing", "listening"):
+        return "listening"
+    if name == "thinking":
+        return "thinking"
+    if name == "speaking":
+        return "speaking"
+    return "idle"
+
+
+def _web_orb_url(
+    accent_color: str,
+    orb_mode: str,
+    white: bool,
+    demo: bool,
+    phase: str,
+) -> str:
+    base = str(os.environ.get("ULTRON_HUD_URL") or _api_base()).rstrip("/")
+    query = urlencode(
+        {
+            "accent": accent_color,
+            "mode": orb_mode,
+            "white": "1" if white else "0",
+            "demo": "1" if demo else "0",
+            "phase": phase,
+        }
+    )
+    return f"{base}/orbit-orb?{query}"
+
+
+def _make_web_orb(url: str, frame):
+    """Transparent WKWebView that renders the main web OrbVisual graphic."""
+    global _WEBKIT_LOADED
+    try:
+        if not _WEBKIT_LOADED:
+            objc.loadBundle(
+                "WebKit",
+                globals(),
+                bundle_path="/System/Library/Frameworks/WebKit.framework",
+            )
+            _WEBKIT_LOADED = True
+        web_cls = objc.lookUpClass("WKWebView")
+        cfg_cls = objc.lookUpClass("WKWebViewConfiguration")
+        cfg = cfg_cls.alloc().init()
+        wv = web_cls.alloc().initWithFrame_configuration_(frame, cfg)
+        try:
+            wv.setValue_forKey_(NSNumber.numberWithBool_(False), "drawsBackground")
+        except Exception:
+            pass
+        try:
+            wv.setOpaque_(False)
+        except Exception:
+            pass
+        req = NSURLRequest.requestWithURL_(NSURL.URLWithString_(url))
+        wv.loadRequest_(req)
+        return wv
+    except Exception:
+        log.warning("WKWebView orb unavailable, using frames", exc_info=True)
+        return None
 
 
 class HoverPanel:
@@ -474,7 +630,7 @@ class HoverPanel:
         return pop
 
     def _button(self, x, y, width, height, title, handler):
-        btn = NSButton.alloc().initWithFrame_(NSMakeRect(x, y, width, height))
+        btn = _HoverButton.alloc().initWithFrame_(NSMakeRect(x, y, width, height))
         btn.setTitle_(title)
         btn.setBordered_(False)
         btn.setFont_(NSFont.systemFontOfSize_(11.5))
@@ -483,10 +639,11 @@ class HoverPanel:
         btn.setTarget_(target)
         btn.setAction_("fire:")
         self._targets.append(target)
+        self._hover_buttons.append(btn)
         return btn
 
     def _checkbox(self, x, y, width, height, title, checked, handler):
-        box = NSButton.alloc().initWithFrame_(NSMakeRect(x, y, width, height))
+        box = _HoverButton.alloc().initWithFrame_(NSMakeRect(x, y, width, height))
         box.setButtonType_(NSSwitchButton)
         box.setTitle_(title)
         box.setFont_(NSFont.systemFontOfSize_(11))
@@ -495,12 +652,14 @@ class HoverPanel:
         box.setTarget_(target)
         box.setAction_("fire:")
         self._targets.append(target)
+        self._hover_buttons.append(box)
         return box
 
     def _build(self, actions, orb, visible: bool = True) -> None:
         self._actions = list(actions)
         self._targets = []
         self._controls = {}
+        self._hover_buttons = []
         width = self.WIDTH
         action_rows = max(1, (len(self._actions) + 1) // 2)
         height = (
@@ -594,15 +753,16 @@ class HoverPanel:
         self._write_field.setAction_("fire:")
         self._targets.append(write_target)
         view.addSubview_(self._write_field)
-        send = NSButton.alloc().initWithFrame_(
+        send = _HoverButton.alloc().initWithFrame_(
             NSMakeRect(width - 12 - send_w, y + 2, send_w, 26)
         )
         send.setTitle_("Send")
-        send.setBordered_(True)
+        send.setBordered_(False)
         send.setFont_(NSFont.boldSystemFontOfSize_(11.5))
         send.setButtonType_(NSMomentaryChangeButton)
         send.setTarget_(write_target)
         send.setAction_("fire:")
+        self._hover_buttons.append(send)
         view.addSubview_(send)
         self._controls["write"] = self._write_field
         y -= 4
@@ -631,7 +791,7 @@ class HoverPanel:
         for i, (label, _prompt) in enumerate(self._actions):
             col = i % 2
             row_i = i // 2
-            btn = NSButton.alloc().initWithFrame_(
+            btn = _HoverButton.alloc().initWithFrame_(
                 NSMakeRect(
                     12 + col * (btn_w + 6),
                     y - (row_i + 1) * self.ROW_H + 2,
@@ -646,6 +806,7 @@ class HoverPanel:
             btn.setButtonType_(NSMomentaryChangeButton)
             btn.setTarget_(self.target)
             btn.setAction_("fire:")
+            self._hover_buttons.append(btn)
             view.addSubview_(btn)
         y -= action_rows * self.ROW_H + 8
 
@@ -954,6 +1115,11 @@ class HoverPanel:
         return self.visible and _in_rect(point, self.panel.frame())
 
     def hide(self) -> None:
+        for btn in getattr(self, "_hover_buttons", []):
+            try:
+                btn.clear_hover()
+            except Exception:
+                pass
         if self.visible:
             self.visible = False
             self.panel.orderOut_(None)
@@ -995,17 +1161,40 @@ class Orb:
         self.panel.setLevel_(NSFloatingWindowLevel)
         self.panel.setCollectionBehavior_(1 | 16)  # all spaces, stationary
         self.panel.setAlphaValue_(1.0)
+        container = NSView.alloc().initWithFrame_(NSMakeRect(0, 0, size_px, size_px))
         view = _OrbView.alloc().initWithFrame_(NSMakeRect(0, 0, size_px, size_px))
-        view.setImageScaling_(NSImageScaleProportionallyUpOrDown)
         view._height = size_px
-        self.panel.setContentView_(view)
+        web = None
+        if os.environ.get("ULTRON_ORB_NATIVE_FRAMES") != "1":
+            web = _make_web_orb(
+                _web_orb_url(
+                    _web_accent(orb["accent"], mode, white),
+                    orb["mode"],
+                    white,
+                    bool(orb["demo"]),
+                    _web_phase(name),
+                ),
+                NSMakeRect(0, 0, size_px, size_px),
+            )
+        if web is not None:
+            container.addSubview_(web)
+            container.addSubview_(view)
+            self.panel.setContentView_(container)
+            self.fade_view = None
+        else:
+            view.setImageScaling_(NSImageScaleProportionallyUpOrDown)
+            self.panel.setContentView_(view)
+            fade = _FadeView.alloc().initWithFrame_(NSMakeRect(0, 0, size_px, size_px))
+            fade.setImageScaling_(NSImageScaleProportionallyUpOrDown)
+            fade.setHidden_(True)
+            fade.setAlphaValue_(0.0)
+            view.addSubview_(fade)
+            self.fade_view = fade
+        self._container = container if web is not None else None
+        self.web = web
+        self._web_sent = None
+        self._web_last_eval = 0.0
         self.view = view
-        fade = _FadeView.alloc().initWithFrame_(NSMakeRect(0, 0, size_px, size_px))
-        fade.setImageScaling_(NSImageScaleProportionallyUpOrDown)
-        fade.setHidden_(True)
-        fade.setAlphaValue_(0.0)
-        view.addSubview_(fade)
-        self.fade_view = fade
         self._mode = mode
         self._white = white
         self._orb = orb
@@ -1054,8 +1243,40 @@ class Orb:
         self.panel.setFrame_display_(
             NSMakeRect(x, sh - y - size_px, size_px, size_px), True
         )
-        self.view.setFrame_(NSMakeRect(0, 0, size_px, size_px))
-        self.fade_view.setFrame_(NSMakeRect(0, 0, size_px, size_px))
+        frame = NSMakeRect(0, 0, size_px, size_px)
+        if getattr(self, "_container", None) is not None:
+            self._container.setFrame_(frame)
+        if getattr(self, "web", None) is not None:
+            self.web.setFrame_(frame)
+        self.view.setFrame_(frame)
+        if getattr(self, "fade_view", None) is not None:
+            self.fade_view.setFrame_(frame)
+
+    def _sync_web(self, orb, mode: str, white: bool, shown_name: str) -> None:
+        payload = {
+            "accentColor": _web_accent(orb["accent"], mode, white),
+            "mode": orb["mode"],
+            "white": bool(white),
+            "demo": bool(orb["demo"]),
+            "phase": _web_phase(shown_name),
+            "level": 0,
+        }
+        now = time.monotonic()
+        if (
+            payload != self._web_sent
+            or now - self._web_last_eval >= 1.0
+        ):
+            self._web_sent = payload
+            self._web_last_eval = now
+            js = (
+                "window.__ORBIT_DESKTOP__ && window.__ORBIT_DESKTOP__.update("
+                + json.dumps(payload)
+                + ")"
+            )
+            try:
+                self.web.evaluateJavaScript_completionHandler_(js, None)
+            except Exception:
+                pass
 
     def _schedule(self, seconds: float) -> None:
         if self._timer is not None:
@@ -1127,11 +1348,19 @@ class Orb:
             self._place(px, py, size_px)
         elif size_px != self._size:
             self._place(self._pos_top[0], self._pos_top[1], size_px)
+        shown_name = demo_state(time.monotonic()) if orb["demo"] else name
+        if self.web is not None:
+            if not self.visible:
+                self.visible = True
+                self.panel.orderFrontRegardless()
+            self.state = name
+            self._sync_web(orb, mode, white, shown_name)
+            self._update_hover(orb)
+            return
         key = orb_scene_key(
             mode, white, orb["accent"], orb["mode"], self._size
         )
         _start_render(mode, white, orb["accent"], orb["mode"], self._size)
-        shown_name = demo_state(time.monotonic()) if orb["demo"] else name
         frames = self._frames(shown_name, key)
         if not frames:
             return

@@ -436,6 +436,11 @@ export function Orbit() {
     ...(panelMaxHeight ? { maxHeight: panelMaxHeight } : {}),
   };
 
+  // The desktop orb window embeds only OrbVisual from /orbit-orb.
+  if (window.location.pathname === '/orbit-orb') {
+    return null;
+  }
+
   // On /ultron, show Orbit's own restore button instead of the Orb orb.
   if (isUltronPage) {
     return (

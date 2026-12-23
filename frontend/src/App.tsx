@@ -1,6 +1,7 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { Routes, Route, useNavigate } from 'react-router';
 import { Orbit } from './components/Orbit';
+import { OrbitOrbPage } from './pages/OrbitOrbPage';
 import { Layout } from './components/Layout';
 import { ChatPage } from './pages/ChatPage';
 import { DashboardPage } from './pages/DashboardPage';
@@ -235,6 +236,8 @@ export default function App() {
         </Route>
         {/* Full-screen, outside the sidebar layout. */}
         <Route path="ultron" element={<UltronPage />} />
+        {/* Transparent desktop orb window: only the main orb graphic. */}
+        <Route path="orbit-orb" element={<OrbitOrbPage />} />
       </Routes>
       <Toaster position="bottom-right" />
       {commandPaletteOpen && <CommandPalette />}
