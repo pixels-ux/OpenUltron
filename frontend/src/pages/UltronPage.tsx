@@ -13,7 +13,7 @@ import {
 } from '../lib/api';
 import { splitStatusFrames, type Effort, type OrbEvent, type OrbState } from '../lib/orbStates';
 import { useAppStore } from '../lib/store';
-import { ACCENTS, type Accent } from '../lib/orbSettings';
+import { ACCENTS, syncAccentToBackend, type Accent } from '../lib/orbSettings';
 import { OrbVisual } from '../components/Orb';
 
 /**
@@ -39,6 +39,7 @@ const KOKORO_VOICES = [
 ] as const;
 
 type Settings = {
+  ultron: number;
   accent: Accent;
   ears: 'browser' | 'whisper'; // browser = Edge/Chrome cloud recognition, live + fast
   lang: 'en-IN' | 'en-GB' | 'en-US' | 'hi-IN';
@@ -58,6 +59,7 @@ type Settings = {
 };
 
 const DEFAULTS: Settings = {
+  ultron: 2,
   accent: 'ultron',
   ears: 'browser',
   lang: 'en-IN',
@@ -209,6 +211,7 @@ export function UltronPage() {
   const [settings, setSettings] = useState<Settings>(loadSettings);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
+  const accentInitRef = useRef(false);
   const [showSettings, setShowSettings] = useState(false);
   const [localModels, setLocalModels] = useState<string[]>([]);
   const [installName, setInstallName] = useState('');
@@ -450,7 +453,8 @@ export function UltronPage() {
   const onBatteryRef = useRef(false);
   onBatteryRef.current = onBattery;
 
-  const update = (patch: Partial<Settings>) =>
+  const update = (patch: Partial<Settings>) => {
+    if (patch.accent) void syncAccentToBackend(patch.accent);
     setSettings((s) => {
       const next = { ...s, ...patch };
       try {
@@ -461,11 +465,59 @@ export function UltronPage() {
       window.dispatchEvent(new Event('ultron-settings'));
       return next;
     });
+  };
 
   useEffect(() => {
     const sync = () => setSettings(loadSettings());
     window.addEventListener('ultron-settings', sync);
     return () => window.removeEventListener('ultron-settings', sync);
+  }, []);
+
+  // Keep the shared accent in step with the orb and native Quick settings.
+  useEffect(() => {
+    let stopped = false;
+    const applyAccent = (accent: Accent) =>
+      setSettings((s) => {
+        const next = { ...s, accent };
+        try {
+          localStorage.setItem('ultron.settings', JSON.stringify(next));
+        } catch {
+          /* private mode */
+        }
+        return next;
+      });
+    const syncAccent = () => {
+      fetch('/v1/ultron/quick_controls', { headers: authHeaders() })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (stopped || !data || typeof data.accent !== 'string' || !(data.accent in ACCENTS)) return;
+          const backendAccent = data.accent as Accent;
+          const localAccent = settingsRef.current.accent;
+          if (!accentInitRef.current) {
+            accentInitRef.current = true;
+            let saved: { accent?: unknown } = {};
+            try {
+              saved = JSON.parse(localStorage.getItem('ultron.settings') || '{}');
+            } catch {
+              saved = {};
+            }
+            if (typeof saved.accent === 'string' && saved.accent in ACCENTS) {
+              if (localAccent !== backendAccent) void syncAccentToBackend(localAccent);
+            } else if (localAccent !== backendAccent) {
+              applyAccent(backendAccent);
+            }
+            return;
+          }
+          if (backendAccent !== localAccent) applyAccent(backendAccent);
+        })
+        .catch(() => undefined);
+    };
+    syncAccent();
+    const id = window.setInterval(syncAccent, 5000);
+    return () => {
+      stopped = true;
+      window.clearInterval(id);
+    };
   }, []);
 
   // /ultron?orbdemo opens the demo tour once; Quick settings can stop it again.

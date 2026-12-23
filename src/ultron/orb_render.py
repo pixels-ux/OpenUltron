@@ -102,7 +102,7 @@ ORB_SIZE_CHOICES = (
 )
 ORB_SIZE_LABELS = {key: label for key, label in ORB_SIZE_CHOICES}
 DEFAULT_ORB_SETTINGS = {
-    "accent": "power",
+    "accent": "ultron",
     "mode": "neural",
     "demo": False,
     "position": "top-right",
@@ -125,9 +125,9 @@ _DEMO_S = sum(duration for _state, duration in DEMO_TOUR)
 def normalize_orb_settings(raw) -> dict:
     """Return a complete orb look with valid values (shared with the web orb)."""
     data = raw if isinstance(raw, dict) else {}
-    accent = str(data.get("accent") or "power")
-    if accent not in ACCENTS:
-        accent = "power"
+    accent = str(data.get("accent") or "ultron")
+    if accent not in ACCENTS and accent != "power":
+        accent = "ultron"
     mode = str(data.get("mode") or "neural")
     if mode not in ORB_MODES:
         mode = "neural"

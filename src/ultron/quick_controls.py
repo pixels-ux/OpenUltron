@@ -12,6 +12,7 @@ from typing import Any
 
 from ultron import quick_actions
 from ultron.core.paths import get_config_dir
+from ultron.orb_render import ACCENTS, normalize_orb_settings
 from ultron.power_mode import (
     CHOICES,
     LABELS,
@@ -38,6 +39,13 @@ def _write(data: dict[str, Any]) -> None:
     SETTINGS.write_text(json.dumps(data, indent=1), encoding="utf-8")
 
 
+def current_accent(data: dict[str, Any] | None = None) -> str:
+    """The one accent shared by main Ultron and every floating orb."""
+    data = _read() if data is None else data
+    accent = data.get("accent")
+    return str(accent) if isinstance(accent, str) and accent in ACCENTS else "ultron"
+
+
 def state() -> dict[str, Any]:
     """Everything the Quick settings card needs to draw itself."""
     data = _read()
@@ -48,6 +56,7 @@ def state() -> dict[str, Any]:
         "private_voice": bool(data.get("private_voice")),
         "power_mode": current_choice(),
         "on_battery": on_battery(),
+        "accent": current_accent(data),
         "power_modes": [{"value": c, "label": LABELS[c]} for c in CHOICES],
         # The Quick settings row is always shown, like on the desktop orb hover card.
         "actions": quick_actions.actions_for_hud()
@@ -63,10 +72,17 @@ def state() -> dict[str, Any]:
 
 def set_control(key: str, value: Any) -> dict[str, Any]:
     """Change one Quick settings switch and return the new state."""
-    if key not in (*BOOL_KEYS, "power_mode"):
+    if key not in (*BOOL_KEYS, "power_mode", "accent"):
         raise ValueError(f"unknown quick setting: {key}")
     data = _read()
-    if key == "power_mode":
+    if key == "accent":
+        accent = str(value)
+        if accent not in ACCENTS:
+            raise ValueError(f"unknown accent: {accent}")
+        data["accent"] = accent
+        orb = data.get("orb") if isinstance(data.get("orb"), dict) else {}
+        data["orb"] = normalize_orb_settings({**orb, "accent": accent})
+    elif key == "power_mode":
         data[key] = normalize_choice(value)
     else:
         data[key] = bool(value)

@@ -1,3 +1,5 @@
+import { authHeaders } from './api';
+
 /**
  * Shared orb settings and storage helpers.
  *
@@ -97,7 +99,20 @@ export function readOrbTheme(): { accent: Accent; orb: OrbMode | null } {
   };
 }
 
-export function writeOrbTheme(patch: { accent?: Accent; orb?: OrbMode }): void {
+export function syncAccentToBackend(accent: Accent): Promise<void> {
+  return fetch('/v1/ultron/quick_controls', {
+    method: 'POST',
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ key: 'accent', value: accent }),
+  })
+    .then(() => undefined)
+    .catch(() => undefined);
+}
+
+export function writeOrbTheme(
+  patch: { accent?: Accent; orb?: OrbMode },
+  syncBackend = true,
+): void {
   const saved = readJson(ULTRON_SETTINGS_KEY);
   Object.assign(saved, patch);
   try {
@@ -106,4 +121,5 @@ export function writeOrbTheme(patch: { accent?: Accent; orb?: OrbMode }): void {
     // Private mode: keep the in-memory event so the open page still updates.
   }
   window.dispatchEvent(new Event('ultron-settings'));
+  if (syncBackend && patch.accent) void syncAccentToBackend(patch.accent);
 }

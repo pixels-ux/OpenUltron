@@ -19,6 +19,7 @@ interface QuickAction {
 
 interface QuickControls {
   meeting_mode: boolean;
+  accent?: string;
   white_orb: boolean;
   listening: boolean;
   private_voice: boolean;
@@ -177,6 +178,15 @@ export function Orbit() {
         const white = Boolean(data.white_orb);
         const s = store.getState();
         if (s.orbSettings.white !== white) s.setOrbSettings({ white });
+        // Follow the main Ultron accent shared through the backend.
+        if (
+          !isUltronPage &&
+          typeof data.accent === 'string' &&
+          data.accent in ACCENTS &&
+          readOrbTheme().accent !== data.accent
+        ) {
+          writeOrbTheme({ accent: data.accent as Accent }, false);
+        }
       })
       .catch(() => undefined);
   };

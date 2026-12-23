@@ -25,7 +25,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from ultron.core.paths import get_config_dir
-from ultron.orb_render import normalize_orb_settings
+from ultron.orb_render import ACCENTS, normalize_orb_settings
 from ultron.power_mode import mode_for_choice, normalize_choice
 
 API_DEFAULT = "http://127.0.0.1:8000"
@@ -182,6 +182,12 @@ class OrbitController:
     def state(self) -> dict:
         desktop = self._read_desktop()
         orb = normalize_orb_settings(desktop.get("orb"))
+        # Keep the orb colour on the main Ultron accent shared through Quick controls.
+        shared = desktop.get("accent")
+        if not (isinstance(shared, str) and shared in ACCENTS):
+            shared = "ultron"
+        if orb["accent"] != "power":
+            orb["accent"] = shared
         widget = bool(desktop.get("widget", True))
         with self._lock:
             controls = dict(self.controls)
@@ -234,12 +240,13 @@ class OrbitController:
             self.set_control("power_mode", data.get("mode"))
         elif cmd == "orb_settings":
             desktop = self._read_desktop()
-            desktop["orb"] = normalize_orb_settings(
-                {
-                    **normalize_orb_settings(desktop.get("orb")),
-                    **dict(data.get("orb") or {}),
-                }
+            patch = dict(data.get("orb") or {})
+            orb = normalize_orb_settings(
+                {**normalize_orb_settings(desktop.get("orb")), **patch}
             )
+            desktop["orb"] = orb
+            if orb["accent"] in ACCENTS:
+                desktop["accent"] = orb["accent"]
             self._write_desktop(desktop)
         elif cmd == "show_orb":
             desktop = self._read_desktop()

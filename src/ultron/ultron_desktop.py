@@ -39,6 +39,7 @@ import numpy as np
 from ultron.core.paths import get_config_dir
 from ultron.orb_render import (
     ACCENT_LABELS,
+    ACCENTS,
     DEFAULT_ORB_SETTINGS,
     EDGE_SIZE,
     EDGE_SLIVER,
@@ -99,6 +100,7 @@ _DEFAULTS = {
     "follow_up_s": 8,
     "pause_s": 1.1,
     "power_mode": DEFAULT_CHOICE,
+    "accent": "ultron",
     "transparent_orb": False,
     "meeting_mode": False,
     "orb": dict(DEFAULT_ORB_SETTINGS),
@@ -1045,6 +1047,18 @@ class Widget:
         self.orb_demo_var = tk.BooleanVar(value=bool(orb["demo"]))
         self.orb_position_var = tk.StringVar(value=ORB_POSITION_LABELS[orb["position"]])
         self.orb_size_var = tk.StringVar(value=size_label(orb["size"]))
+        self.listening_var = tk.BooleanVar(value=bool(app.s.get("listening", True)))
+        self.hover_power_var = tk.StringVar(
+            value=LABELS[normalize_choice(app.s.get("power_mode"))]
+        )
+        self.hover_typing = False
+        self.hover_entry = None
+        self.hover_reply = None
+        self.hover_mute_btn = None
+        self.hover_queue: queue.Queue[tuple[int, str]] = queue.Queue()
+        self.hover_request_id = 0
+        self.hover_answered = 0
+        self.hover_poll_job = None
         self.menu = tk.Menu(self.win, tearoff=0)
         self.menu.add_command(label="Open Ultron", command=open_hud)
         self.menu.add_command(label="Text input", command=self.show_text_input)
@@ -1087,7 +1101,7 @@ class Widget:
             ("<ButtonPress-1>", self._down),
             ("<B1-Motion>", self._drag),
             ("<ButtonRelease-1>", self._up),
-            ("<Button-3>", self._popup_menu),
+            ("<Button-3>", self._right_click_mute),
             ("<Button-2>", self._popup_menu),
             ("<Control-Button-1>", self._popup_menu),
         ):
@@ -1157,6 +1171,9 @@ class Widget:
         self.hover_show_job = self.root.after(350, self._show_hover)
 
     def _hover_leave(self, _e=None):
+        if getattr(self, "hover_typing", False):
+            self._hover_cancel_hide()
+            return
         self._hover_cancel_show()
         self._hover_schedule_hide()
 
@@ -1171,8 +1188,164 @@ class Widget:
             self.hover_hide_job = None
 
     def _hover_schedule_hide(self):
+        if getattr(self, "hover_typing", False):
+            return
         self._hover_cancel_hide()
         self.hover_hide_job = self.root.after(350, self._hide_hover)
+
+    def _accent_colors(self):
+        """Hover tint and border colour that match the current orb accent."""
+        orb = normalize_orb_settings(self.app.s.get("orb"))
+        if bool(self.app.s.get("transparent_orb")):
+            rgb = (231, 236, 243)
+        elif orb["accent"] in ACCENTS:
+            rgb = ACCENTS[orb["accent"]][1]
+        else:
+            mode = getattr(self.app, "effective_mode", None) or mode_for_choice(
+                normalize_choice(self.app.s.get("power_mode"))
+            )
+            rgb = {
+                "performance": (255, 42, 31),
+                "balanced": (47, 155, 255),
+                "saver": (61, 255, 168),
+            }.get(mode, (255, 42, 31))
+        base = (23, 24, 28)
+        hover = tuple(round(base[i] + (rgb[i] - base[i]) * 0.30) for i in range(3))
+        return ("#%02x%02x%02x" % hover, "#%02x%02x%02x" % rgb)
+
+    def _hover_bind(self, widget, base_bg):
+        hover_bg, _accent = self._accent_colors()
+
+        def enter(_e=None):
+            try:
+                widget.configure(bg=hover_bg)
+            except Exception:
+                pass
+            self._hover_enter()
+
+        def leave(_e=None):
+            try:
+                widget.configure(bg=base_bg)
+            except Exception:
+                pass
+            self._hover_leave()
+
+        widget.bind("<Enter>", enter, add="+")
+        widget.bind("<Leave>", leave, add="+")
+
+    def _tk_button(self, parent, text, command, anchor="w"):
+        import tkinter as tk
+
+        btn = tk.Button(
+            parent,
+            text=text,
+            command=command,
+            bg="#22242b",
+            fg="#f2f2f4",
+            activebackground="#2f313a",
+            activeforeground="#ffffff",
+            relief="flat",
+            bd=0,
+            highlightthickness=1,
+            highlightbackground="#343640",
+            highlightcolor="#343640",
+            font=("Segoe UI", 9),
+            cursor="hand2",
+            padx=8,
+            pady=3,
+            anchor=anchor,
+        )
+        self._hover_bind(btn, "#22242b")
+        return btn
+
+    def _tk_check(self, parent, text, var, command):
+        import tkinter as tk
+
+        cb = tk.Checkbutton(
+            parent,
+            text=text,
+            variable=var,
+            command=command,
+            bg="#17181c",
+            fg="#f2f2f4",
+            selectcolor="#22242b",
+            activebackground="#2b2d35",
+            activeforeground="#f2f2f4",
+            font=("Segoe UI", 9),
+            anchor="w",
+            highlightthickness=0,
+            bd=0,
+            padx=4,
+            pady=2,
+            cursor="hand2",
+        )
+        self._hover_bind(cb, "#17181c")
+        return cb
+
+    def _tk_option(self, parent, row_label, var, values, command):
+        import tkinter as tk
+
+        bg = "#17181c"
+        rowf = tk.Frame(parent, bg=bg)
+        rowf.pack(fill="x", padx=4, pady=1)
+        label = tk.Label(
+            rowf,
+            text=row_label,
+            bg=bg,
+            fg="#c9c9d1",
+            font=("Segoe UI", 9),
+            width=9,
+            anchor="w",
+        )
+        label.pack(side="left")
+        om = tk.OptionMenu(rowf, var, *values, command=command)
+        om.configure(
+            bg="#22242b",
+            fg="#f2f2f4",
+            activebackground="#2b2d35",
+            activeforeground="#f2f2f4",
+            highlightthickness=0,
+            bd=0,
+            font=("Segoe UI", 9),
+            anchor="w",
+        )
+        om["menu"].configure(
+            bg=bg,
+            fg="#f2f2f4",
+            activebackground="#2b2d35",
+            activeforeground="#f2f2f4",
+        )
+        self._hover_bind(om, "#22242b")
+        self._hover_bind(label, bg)
+        om.pack(side="left", fill="x", expand=True)
+        return om
+
+    def _bind_hover_children(self, widget):
+        for child in widget.winfo_children():
+            child.bind("<Enter>", lambda _e: self._hover_enter(), add="+")
+            child.bind("<Leave>", lambda _e: self._hover_leave(), add="+")
+            self._bind_hover_children(child)
+
+    def _hover_focus_in(self, _e=None):
+        self.hover_typing = True
+        self._hover_cancel_hide()
+        self._hover_cancel_show()
+
+    def _hover_focus_out(self, _e=None):
+        self.hover_typing = False
+        if not self.hover_visible or self.hover is None:
+            return
+        try:
+            px, py = self.root.winfo_pointerx(), self.root.winfo_pointery()
+            hx, hy = self.hover.winfo_rootx(), self.hover.winfo_rooty()
+            inside = (
+                hx <= px <= hx + self.hover.winfo_width()
+                and hy <= py <= hy + self.hover.winfo_height()
+            )
+            if not inside:
+                self._hover_schedule_hide()
+        except Exception:
+            pass
 
     def _show_hover(self):
         import tkinter as tk
@@ -1191,141 +1364,186 @@ class Widget:
             win.attributes("-topmost", True, "-alpha", 0.96)
             bg = "#17181c"
             win.configure(bg=bg)
-            card = tk.Frame(win, bg=bg, padx=6, pady=6)
+            card = tk.Frame(win, bg=bg, padx=8, pady=8)
             card.pack()
-            card.bind("<Enter>", self._hover_enter)
-            card.bind("<Leave>", self._hover_leave)
-            title = tk.Label(
-                card,
-                text="Quick actions",
-                bg=bg,
-                fg="#9a9aa2",
-                font=("Segoe UI", 9, "bold"),
-                anchor="w",
-            )
-            title.pack(fill="x", padx=4, pady=(0, 4))
-            title.bind("<Enter>", self._hover_enter)
-            title.bind("<Leave>", self._hover_leave)
-            for label, prompt in actions:
-                row = tk.Label(
+            _hover_bg, accent = self._accent_colors()
+            self.hover_typing = False
+            self.hover_entry = None
+            self.hover_reply = None
+            self.hover_mute_btn = None
+            self._sync_orb_vars(normalize_orb_settings(self.app.s.get("orb")))
+
+            def section(text):
+                tk.Label(
                     card,
-                    text=label,
+                    text=text,
                     bg=bg,
-                    fg="#f2f2f4",
-                    font=("Segoe UI", 10),
+                    fg="#8f92a1",
+                    font=("Segoe UI", 8, "bold"),
                     anchor="w",
-                    padx=8,
-                    pady=4,
-                    cursor="hand2",
-                )
-                row.pack(fill="x")
-                row.bind("<Button-1>", lambda _e, p=prompt: self._hover_action(p))
-                row.bind(
-                    "<Enter>",
-                    lambda _e, w=row: (
-                        w.configure(bg="#2b2d35"),
-                        self._hover_enter(),
-                    ),
-                )
-                row.bind(
-                    "<Leave>",
-                    lambda _e, w=row: (
-                        w.configure(bg=bg),
-                        self._hover_leave(),
-                    ),
-                )
+                ).pack(fill="x", padx=4, pady=(8, 2))
+
+            # Header
+            head = tk.Frame(card, bg=bg)
+            head.pack(fill="x")
             tk.Label(
-                card,
+                head,
                 text="Quick settings",
                 bg=bg,
-                fg="#9a9aa2",
-                font=("Segoe UI", 9, "bold"),
+                fg="#d7d8e0",
+                font=("Segoe UI", 10, "bold"),
                 anchor="w",
-            ).pack(fill="x", padx=4, pady=(8, 2))
+            ).pack(side="left", padx=4)
+            done_btn = self._tk_button(head, "Done", self._hide_hover)
+            done_btn.pack(side="right", padx=2)
+            hide_btn = self._tk_button(head, "Hide orb", self._hide_orb_click)
+            hide_btn.pack(side="right", padx=2)
+
+            # Writing box with reply
+            section("Write to Ultron")
+            write_row = tk.Frame(card, bg=bg)
+            write_row.pack(fill="x", padx=4, pady=(0, 2))
+            entry = tk.Entry(
+                write_row,
+                bg="#0f1014",
+                fg="#f2f2f4",
+                insertbackground="#f2f2f4",
+                relief="flat",
+                font=("Segoe UI", 10),
+                highlightthickness=1,
+                highlightbackground="#343640",
+                highlightcolor=accent,
+            )
+            entry.pack(side="left", fill="x", expand=True, ipady=4)
+            send_btn = self._tk_button(
+                write_row, "Send", self._submit_hover_write, anchor="center"
+            )
+            send_btn.configure(padx=10)
+            send_btn.pack(side="left", padx=(4, 0))
+            reply = tk.Label(
+                card,
+                text="Type a message and press Enter",
+                bg=bg,
+                fg="#9a9aa2",
+                font=("Segoe UI", 9),
+                justify="left",
+                anchor="w",
+                wraplength=252,
+            )
+            reply.pack(fill="x", padx=4, pady=(0, 2))
+            entry.bind("<Return>", self._submit_hover_write)
+            entry.bind("<FocusIn>", self._hover_focus_in)
+            entry.bind("<FocusOut>", self._hover_focus_out)
+            self.hover_entry = entry
+            self.hover_reply = reply
+
+            # Quick actions
+            if actions:
+                section("Quick actions")
+                grid = tk.Frame(card, bg=bg)
+                grid.pack(fill="x", padx=4)
+                grid.grid_columnconfigure(0, weight=1)
+                grid.grid_columnconfigure(1, weight=1)
+                for i, (label, prompt) in enumerate(actions):
+                    btn = self._tk_button(
+                        grid, label, lambda p=prompt: self._hover_action(p)
+                    )
+                    btn.grid(
+                        row=i // 2, column=i % 2, sticky="ew", padx=2, pady=1
+                    )
+
+            # Controls
+            section("Controls")
+            self._tk_check(
+                card,
+                "Meeting mode (text only)",
+                self.meeting_var,
+                lambda: self.app.set_quick_control(
+                    "meeting_mode", bool(self.meeting_var.get())
+                ),
+            ).pack(fill="x", padx=4)
+            self._tk_check(
+                card,
+                "White orb",
+                self.transparent_var,
+                lambda: self.app.set_quick_control(
+                    "transparent_orb", bool(self.transparent_var.get())
+                ),
+            ).pack(fill="x", padx=4)
+            self._tk_check(
+                card,
+                'Listen for "Ultron"',
+                self.listening_var,
+                lambda: self.app.set_quick_control(
+                    "listening", bool(self.listening_var.get())
+                ),
+            ).pack(fill="x", padx=4)
+            power_by_label = {LABELS[c]: c for c in CHOICES}
+            self._tk_option(
+                card,
+                "Power",
+                self.hover_power_var,
+                [LABELS[c] for c in CHOICES],
+                lambda label: self.app.set_power_mode(power_by_label.get(label, "auto")),
+            )
+            self._tk_button(
+                card, "Type a message", self._type_message_click
+            ).pack(fill="x", padx=4, pady=1)
+            btn_row = tk.Frame(card, bg=bg)
+            btn_row.pack(fill="x", padx=4, pady=1)
+            mute_label = (
+                "Unmute Ultron" if self.app.s.get("meeting_mode") else "Mute Ultron"
+            )
+            mute_btn = self._tk_button(
+                btn_row, mute_label, self._toggle_mute_click, anchor="center"
+            )
+            mute_btn.pack(side="left", fill="x", expand=True, padx=(0, 2))
+            open_btn = self._tk_button(
+                btn_row, "Open Ultron", lambda: open_hud(), anchor="center"
+            )
+            open_btn.pack(side="left", fill="x", expand=True, padx=(2, 0))
+            self.hover_mute_btn = mute_btn
+
+            # Orb look
+            section("Orb look")
             accent_by_label = {v: k for k, v in ACCENT_LABELS.items()}
             mode_by_label = {v: k for k, v in ORB_MODE_LABELS.items()}
             pos_by_label = {v: k for k, v in ORB_POSITION_LABELS.items()}
-
-            def add_option(row_label, var, values, command):
-                rowf = tk.Frame(card, bg=bg)
-                rowf.pack(fill="x", pady=1)
-                tk.Label(
-                    rowf,
-                    text=row_label,
-                    bg=bg,
-                    fg="#c9c9d1",
-                    font=("Segoe UI", 9),
-                    width=9,
-                    anchor="w",
-                ).pack(side="left", padx=4)
-                om = tk.OptionMenu(
-                    rowf,
-                    var,
-                    *values,
-                    command=command,
-                )
-                om.configure(
-                    bg="#22242b",
-                    fg="#f2f2f4",
-                    activebackground="#2b2d35",
-                    activeforeground="#f2f2f4",
-                    highlightthickness=0,
-                    bd=0,
-                    font=("Segoe UI", 9),
-                )
-                om["menu"].configure(
-                    bg="#17181c",
-                    fg="#f2f2f4",
-                    activebackground="#2b2d35",
-                    activeforeground="#f2f2f4",
-                )
-                om.pack(side="left", fill="x", expand=True)
-
-            tk.Checkbutton(
+            self._tk_option(
                 card,
-                text="Show orb",
-                variable=self.orb_show_var,
-                command=lambda: self.app.set_orb_visible(bool(self.orb_show_var.get())),
-                bg=bg,
-                fg="#f2f2f4",
-                selectcolor="#22242b",
-                activebackground=bg,
-                activeforeground="#f2f2f4",
-                font=("Segoe UI", 9),
-                anchor="w",
-            ).pack(fill="x", padx=4)
-            add_option(
                 "Accent",
                 self.orb_accent_var,
                 list(ACCENT_LABELS.values()),
                 lambda label: self._orb_setting(accent=accent_by_label[label]),
             )
-            add_option(
+            self._tk_option(
+                card,
                 "Orb",
                 self.orb_mode_var,
                 list(ORB_MODE_LABELS.values()),
                 lambda label: self._orb_setting(mode=mode_by_label[label]),
             )
-            tk.Checkbutton(
+            self._tk_check(
                 card,
-                text="Demo (tour every state)",
-                variable=self.orb_demo_var,
-                command=lambda: self._orb_setting(demo=bool(self.orb_demo_var.get())),
-                bg=bg,
-                fg="#f2f2f4",
-                selectcolor="#22242b",
-                activebackground=bg,
-                activeforeground="#f2f2f4",
-                font=("Segoe UI", 9),
-                anchor="w",
+                "Tour every state (demo)",
+                self.orb_demo_var,
+                lambda: self._orb_setting(demo=bool(self.orb_demo_var.get())),
             ).pack(fill="x", padx=4)
-            add_option(
+            self._tk_check(
+                card,
+                "Show orb",
+                self.orb_show_var,
+                lambda: self.app.set_orb_visible(bool(self.orb_show_var.get())),
+            ).pack(fill="x", padx=4)
+            self._tk_option(
+                card,
                 "Position",
                 self.orb_position_var,
                 list(ORB_POSITION_LABELS.values()),
                 lambda label: self._orb_setting(position=pos_by_label[label]),
             )
-            add_option(
+            self._tk_option(
+                card,
                 "Size",
                 self.orb_size_var,
                 [name for _value, name in ORB_SIZE_CHOICES],
@@ -1333,6 +1551,7 @@ class Widget:
             )
             win.bind("<Enter>", self._hover_enter)
             win.bind("<Leave>", self._hover_leave)
+            self._bind_hover_children(win)
             self.hover = win
             self.hover_actions = actions
         self.hover.update_idletasks()
@@ -1352,9 +1571,79 @@ class Widget:
     def _hide_hover(self, *_args):
         self.hover_show_job = None
         self.hover_hide_job = None
+        self.hover_typing = False
         if self.hover is not None and self.hover_visible:
             self.hover.withdraw()
         self.hover_visible = False
+
+    def _hide_orb_click(self):
+        self._hide_hover()
+        self.app.set_orb_visible(False)
+
+    def _type_message_click(self):
+        self._hide_hover()
+        self.show_text_input()
+
+    def _toggle_mute_click(self):
+        next_muted = self.app.toggle_mute()
+        self.meeting_var.set(next_muted)
+        self.listening_var.set(not next_muted)
+        if self.hover_mute_btn is not None:
+            try:
+                self.hover_mute_btn.configure(
+                    text="Unmute Ultron" if next_muted else "Mute Ultron"
+                )
+            except Exception:
+                pass
+        self._hover_enter()
+
+    def _right_click_mute(self, _e=None):
+        """Right-click on the orb mutes or unmutes in the real backend."""
+        self._hover_cancel_show()
+        self._hover_cancel_hide()
+        self._hide_hover()
+        self.app.toggle_mute()
+
+    def _submit_hover_write(self, _e=None):
+        if self.hover_entry is None:
+            return "break"
+        text = self.hover_entry.get().strip()
+        if not text:
+            return "break"
+        self.hover_entry.delete(0, "end")
+        self.hover_request_id += 1
+        request_id = self.hover_request_id
+        if self.hover_reply is not None:
+            self.hover_reply.configure(text="Thinking…", fg="#c9c9d1")
+
+        def work():
+            self.hover_queue.put((request_id, _ask_text_api(text)))
+
+        threading.Thread(target=work, daemon=True, name="ultron-orb-write").start()
+        if self.hover_poll_job is None:
+            self.hover_poll_job = self.root.after(100, self._poll_hover_reply)
+        return "break"
+
+    def _poll_hover_reply(self):
+        """Apply writing-box replies on the Tk main thread."""
+        self.hover_poll_job = None
+        while True:
+            try:
+                request_id, answer = self.hover_queue.get_nowait()
+            except queue.Empty:
+                break
+            if request_id == self.hover_request_id:
+                self.hover_answered = request_id
+                if self.hover_reply is not None:
+                    try:
+                        self.hover_reply.configure(text=answer, fg="#e9eaf2")
+                    except Exception:
+                        pass
+        if self.hover_answered != self.hover_request_id or not self.hover_queue.empty():
+            try:
+                self.hover_poll_job = self.root.after(100, self._poll_hover_reply)
+            except RuntimeError:
+                self.hover_poll_job = None
 
     def _hover_action(self, prompt):
         self._hover_cancel_show()
@@ -1413,8 +1702,10 @@ class Widget:
                 wraplength=600,
             )
             reply.pack(fill="x", pady=(0, 8))
+            row = tk.Frame(frame, bg="#17181c")
+            row.pack(fill="x")
             entry = tk.Entry(
-                frame,
+                row,
                 bg="#0f1014",
                 fg="#f2f2f4",
                 insertbackground="#f2f2f4",
@@ -1422,9 +1713,12 @@ class Widget:
                 font=("Segoe UI", 14),
                 highlightthickness=1,
                 highlightbackground="#343640",
-                highlightcolor="#ff5a3c",
+                highlightcolor=self._accent_colors()[1],
             )
-            entry.pack(fill="x", ipady=7)
+            entry.pack(side="left", fill="x", expand=True, ipady=7)
+            send_btn = self._tk_button(row, "Send", self._submit_text, anchor="center")
+            send_btn.configure(padx=12, pady=7)
+            send_btn.pack(side="left", padx=(6, 0))
             entry.bind("<Return>", self._submit_text)
             win.bind("<Escape>", lambda _e: self.hide_text_input())
             win.protocol("WM_DELETE_WINDOW", self.hide_text_input)
@@ -1573,6 +1867,19 @@ class Widget:
         meeting = bool(self.app.s.get("meeting_mode"))
         if self.meeting_var.get() != meeting:
             self.meeting_var.set(meeting)
+        listening = bool(self.app.s.get("listening", True))
+        if self.listening_var.get() != listening:
+            self.listening_var.set(listening)
+        power_label = LABELS[choice]
+        if self.hover_power_var.get() != power_label:
+            self.hover_power_var.set(power_label)
+        if self.hover_mute_btn is not None:
+            mute_label = "Unmute Ultron" if meeting else "Mute Ultron"
+            try:
+                if str(self.hover_mute_btn.cget("text")) != mute_label:
+                    self.hover_mute_btn.configure(text=mute_label)
+            except Exception:
+                pass
         orb = normalize_orb_settings(self.app.s.get("orb"))
         self._sync_orb_vars(orb)
         visible = bool(self.app.s.get("widget", True))
@@ -1940,6 +2247,18 @@ class UltronApp:
             if self.s.get(key) != value:
                 self.s[key] = value
                 changed = True
+        current_orb = normalize_orb_settings(self.s.get("orb"))
+        new_orb = dict(current_orb)
+        if isinstance(disk.get("orb"), dict):
+            new_orb = normalize_orb_settings(disk.get("orb"))
+        shared = disk.get("accent")
+        if not (isinstance(shared, str) and shared in ACCENTS):
+            shared = "ultron"
+        if new_orb["accent"] != "power" and new_orb["accent"] != shared:
+            new_orb["accent"] = shared
+        if new_orb != current_orb:
+            self.s["orb"] = new_orb
+            changed = True
         if not changed:
             return
         if self.s.get("meeting_mode") or not self.s.get("listening"):
@@ -1966,15 +2285,67 @@ class UltronApp:
             else:
                 time.sleep(10.0)
 
+    def _quick_post(self, updates: list[tuple[str, object]]) -> None:
+        """Send Quick settings changes to the real backend without blocking Tk."""
+
+        def work():
+            try:
+                import httpx
+
+                with httpx.Client(timeout=2) as client:
+                    for key, value in updates:
+                        client.post(
+                            f"{API}/v1/ultron/quick_controls",
+                            json={"key": key, "value": value},
+                        )
+            except Exception:
+                log.debug("Quick control sync skipped", exc_info=True)
+
+        threading.Thread(
+            target=work, daemon=True, name="ultron-quick-post"
+        ).start()
+
+    def set_quick_control(self, key: str, value: bool) -> None:
+        """Change one Quick settings switch locally and in the real backend."""
+        if key not in self.s:
+            return
+        self.s[key] = bool(value)
+        save_settings(self.s)
+        if (key == "listening" and not self.s[key]) or (
+            key == "meeting_mode" and self.s[key]
+        ):
+            self.mouth.stop()
+        self._tray_state()
+        self._quick_post([(key, bool(value))])
+
+    def toggle_mute(self) -> bool:
+        """Toggle the real backend mute state (Meeting mode + Listening)."""
+        next_muted = not bool(self.s.get("meeting_mode"))
+        self.s["meeting_mode"] = next_muted
+        self.s["listening"] = not next_muted
+        save_settings(self.s)
+        if next_muted:
+            self.mouth.stop()
+        self._tray_state()
+        self._quick_post(
+            [("meeting_mode", next_muted), ("listening", not next_muted)]
+        )
+        return next_muted
+
     def set_orb_settings(self, partial: dict) -> None:
         """Save orb look changes from Quick settings and tell the orb."""
+        patch = dict(partial or {})
         current = normalize_orb_settings(self.s.get("orb"))
-        orb = normalize_orb_settings({**current, **dict(partial or {})})
+        orb = normalize_orb_settings({**current, **patch})
         if orb == current:
             return
         self.s["orb"] = orb
+        if "accent" in patch and orb["accent"] in ACCENTS:
+            self.s["accent"] = orb["accent"]
         save_settings(self.s)
         self._tray_state()
+        if "accent" in patch and orb["accent"] in ACCENTS:
+            self._quick_post([("accent", orb["accent"])])
 
     def set_orb_visible(self, show: bool) -> None:
         """Show or hide the floating orb from Quick settings or the tray."""
@@ -1998,6 +2369,7 @@ class UltronApp:
         self.effective_mode = effective
         save_settings(self.s)
         self._tray_state()
+        self._quick_post([("power_mode", choice)])
         log.info("Power mode: %s (%s)", LABELS[choice], effective)
 
     def _toggle(self, key: str):
@@ -2076,13 +2448,7 @@ class UltronApp:
         """Flip a setting and act on it (used by both the tray and the orb menu)."""
         if key not in self.s:
             return
-        self.s[key] = not self.s[key]
-        save_settings(self.s)
-        if (key == "listening" and not self.s[key]) or (
-            key == "meeting_mode" and self.s[key]
-        ):
-            self.mouth.stop()
-        self._tray_state()
+        self.set_quick_control(key, not self.s[key])
 
     def _set_mic(self, name: str):
         def fn(_icon, _item):
