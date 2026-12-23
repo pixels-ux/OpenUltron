@@ -54,6 +54,7 @@ from ultron.orb_render import (
     demo_state,
     edge_frames,
     normalize_orb_settings,
+    orb_accent_rgb,
     orb_frames,
     orb_pixel_size,
     orb_position,
@@ -1196,27 +1197,22 @@ class Widget:
     def _accent_colors(self):
         """Hover tint and border colour that match the current orb accent."""
         orb = normalize_orb_settings(self.app.s.get("orb"))
-        if bool(self.app.s.get("transparent_orb")):
-            rgb = (231, 236, 243)
-        elif orb["accent"] in ACCENTS:
-            rgb = ACCENTS[orb["accent"]][1]
-        else:
-            mode = getattr(self.app, "effective_mode", None) or mode_for_choice(
-                normalize_choice(self.app.s.get("power_mode"))
-            )
-            rgb = {
-                "performance": (255, 42, 31),
-                "balanced": (47, 155, 255),
-                "saver": (61, 255, 168),
-            }.get(mode, (255, 42, 31))
+        mode = getattr(self.app, "effective_mode", None) or mode_for_choice(
+            normalize_choice(self.app.s.get("power_mode"))
+        )
+        rgb = orb_accent_rgb(
+            orb["accent"],
+            white=bool(self.app.s.get("transparent_orb")),
+            mode=mode,
+        )
         base = (23, 24, 28)
         hover = tuple(round(base[i] + (rgb[i] - base[i]) * 0.30) for i in range(3))
         return ("#%02x%02x%02x" % hover, "#%02x%02x%02x" % rgb)
 
     def _hover_bind(self, widget, base_bg):
-        hover_bg, _accent = self._accent_colors()
-
         def enter(_e=None):
+            # Read the live accent on each hover so the highlight follows main Ultron.
+            hover_bg, _accent = self._accent_colors()
             try:
                 widget.configure(bg=hover_bg)
             except Exception:

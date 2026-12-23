@@ -67,6 +67,7 @@ from ultron.orb_render import (
     demo_state,
     edge_frames,
     normalize_orb_settings,
+    orb_accent_rgb,
     orb_frames,
     orb_pixel_size,
     orb_position,
@@ -106,6 +107,21 @@ _MENU_TARGETS: list[object] = []
 _PIL_ORB: dict[tuple[str, str], list[Image.Image]] = {}
 _PIL_EDGE: dict[tuple[str, str], list[Image.Image]] = {}
 _RENDERED_MODES: set[str] = set()
+# Hover highlight colour: follows the accent shared by main Ultron and the orb.
+_HOVER_RGB = ACCENTS["ultron"][1]
+
+
+def _hover_rgb_for(orb: dict, state: dict) -> tuple[int, int, int]:
+    return orb_accent_rgb(
+        orb.get("accent"),
+        white=bool(state.get("transparent_orb")),
+        mode=str(state.get("power_mode") or DEFAULT_MODE),
+    )
+
+
+def _set_hover_accent(rgb) -> None:
+    global _HOVER_RGB
+    _HOVER_RGB = tuple(int(v) for v in rgb)
 
 
 def _start_render(
@@ -439,14 +455,15 @@ class _HoverButton(NSButton):
             if layer is None:
                 return
             if on:
+                r, g, b = (_HOVER_RGB[0] / 255.0, _HOVER_RGB[1] / 255.0, _HOVER_RGB[2] / 255.0)
                 layer.setBackgroundColor_(
                     NSColor.colorWithCalibratedRed_green_blue_alpha_(
-                        1.0, 0.17, 0.13, 0.26
+                        r, g, b, 0.26
                     ).CGColor()
                 )
                 layer.setBorderColor_(
                     NSColor.colorWithCalibratedRed_green_blue_alpha_(
-                        1.0, 0.17, 0.13, 0.72
+                        r, g, b, 0.72
                     ).CGColor()
                 )
                 layer.setBorderWidth_(1.0)
@@ -951,6 +968,7 @@ class HoverPanel:
 
     def _sync(self, orb: dict, visible: bool = True) -> None:
         state = _state()
+        _set_hover_accent(_hover_rgb_for(orb, state))
         white = bool(state.get("transparent_orb"))
         meeting = bool(state.get("meeting_mode"))
         pop = self._controls.get("accent")

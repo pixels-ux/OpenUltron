@@ -744,6 +744,53 @@ def test_quick_controls_share_switches_and_power_mode(tmp_path, monkeypatch):
         quick_controls.set_control("nope", True)
 
 
+def test_shared_accent_syncs_main_orb_and_quick_controls(tmp_path, monkeypatch):
+    from ultron import orb_render, power_mode, quick_actions, quick_controls, ultron_orbit
+
+    desktop_file = tmp_path / "desktop.json"
+    monkeypatch.setattr(quick_controls, "SETTINGS", desktop_file)
+    monkeypatch.setattr(power_mode, "SETTINGS", desktop_file)
+    monkeypatch.setattr(quick_actions, "SETTINGS_FILE", tmp_path / "quick.json")
+    monkeypatch.setattr(power_mode, "on_battery", lambda: False)
+
+    # Main Ultron's default accent wins over an old orb-only accent.
+    monkeypatch.setattr(ultron_orbit, "DESKTOP_FILE", desktop_file)
+    desktop_file.write_text(
+        json.dumps({"orb": {"accent": "neon", "mode": "classic"}})
+    )
+    controller = ultron_orbit.OrbitController(desktop_path=desktop_file)
+    assert orb_render.normalize_orb_settings(None)["accent"] == "ultron"
+    assert quick_controls.state()["accent"] == "ultron"
+    assert controller.state()["orb"]["accent"] == "ultron"
+
+    # A main Ultron accent change reaches quick controls and the orb settings.
+    state = quick_controls.set_control("accent", "violet")
+    assert state["accent"] == "violet"
+    saved = json.loads(desktop_file.read_text())
+    assert saved["accent"] == "violet"
+    assert saved["orb"]["accent"] == "violet"
+    assert controller.state()["orb"]["accent"] == "violet"
+    assert orb_render.orb_accent_rgb("violet") == orb_render.ACCENTS["violet"][1]
+    assert orb_render.orb_accent_rgb({"accent": "gold"}, mode="balanced") == (
+        255,
+        194,
+        71,
+    )
+
+    # An orb panel accent change is visible to quick controls too.
+    saved["orb"] = orb_render.normalize_orb_settings(
+        {**saved["orb"], "accent": "gold"}
+    )
+    saved["accent"] = "gold"
+    desktop_file.write_text(json.dumps(saved))
+    assert controller.state()["orb"]["accent"] == "gold"
+    assert quick_controls.state()["accent"] == "gold"
+
+    with pytest.raises(ValueError):
+        quick_controls.set_control("accent", "nope")
+    assert orb_render.normalize_orb_settings({"accent": "power"})["accent"] == "power"
+
+
 def test_open_settings_opens_or_focuses_hud(monkeypatch):
     from ultron import ultron_desktop as desktop
 
@@ -826,7 +873,7 @@ def test_orb_look_settings_layout_and_frames():
     bad = orb_render.normalize_orb_settings(
         {"accent": "nope", "mode": "nope", "position": "nope", "size": 9}
     )
-    assert bad["accent"] == "power"
+    assert bad["accent"] == "ultron"
     assert bad["mode"] == "neural"
     assert bad["position"] == "top-right"
     assert bad["size"] == 0.32
@@ -856,9 +903,10 @@ def test_set_orb_settings_saves_and_updates_tray(monkeypatch):
 
     app = desktop.UltronApp.__new__(desktop.UltronApp)
     app.s = {"orb": dict(desktop.DEFAULT_ORB_SETTINGS)}
-    saved, updates = [], []
+    saved, updates, posts = [], [], []
     monkeypatch.setattr(desktop, "save_settings", lambda s: saved.append(dict(s)))
     app._tray_state = lambda: updates.append(dict(app.s["orb"]))
+    app._quick_post = lambda updates: posts.append(updates)
     app.set_orb_settings(
         {
             "accent": "neon",
@@ -876,8 +924,11 @@ def test_set_orb_settings_saves_and_updates_tray(monkeypatch):
         "size": 0.12,
     }
     assert saved and updates == [app.s["orb"]]
+    assert app.s["accent"] == "neon"
+    assert posts == [[("accent", "neon")]]
     app.set_orb_settings({"accent": "neon"})
     assert len(saved) == 1
+    assert len(posts) == 1
 
 
 def test_tray_orb_settings_command_changes_each_control(monkeypatch):
@@ -889,9 +940,10 @@ def test_tray_orb_settings_command_changes_each_control(monkeypatch):
         "widget": True,
         "widget_pos": [0, 0],
     }
-    saved, updates = [], []
+    saved, updates, posts = [], [], []
     monkeypatch.setattr(desktop, "save_settings", lambda s: saved.append(dict(s)))
     app._tray_state = lambda: updates.append(dict(app.s["orb"]))
+    app._quick_post = lambda updates: posts.append(updates)
 
     for partial, key, expected in (
         ({"accent": "gold"}, "accent", "gold"),
@@ -907,7 +959,8 @@ def test_tray_orb_settings_command_changes_each_control(monkeypatch):
         assert updates[-1] == app.s["orb"]
 
     app._tray_handle({"cmd": "orb_settings", "orb": {"accent": "nope"}})
-    assert app.s["orb"]["accent"] == "power"
+    assert app.s["orb"]["accent"] == "ultron"
+    assert app.s["accent"] == "ultron"
 
 
 def test_tray_show_orb_and_move_commands(monkeypatch):

@@ -228,6 +228,23 @@ def accent_palette(rgb) -> dict[str, tuple[int, int, int]]:
     }
 
 
+def orb_accent_rgb(
+    accent, white: bool = False, mode: str = "performance"
+) -> tuple[int, int, int]:
+    """Shared accent colour for the orb and its hover highlights."""
+    if isinstance(accent, dict):
+        accent = accent.get("accent")
+    if white:
+        return (231, 236, 243)
+    if accent in ACCENTS:
+        return ACCENTS[accent][1]
+    return {
+        "performance": (255, 42, 31),
+        "balanced": (47, 155, 255),
+        "saver": (61, 255, 168),
+    }.get(str(mode), (255, 42, 31))
+
+
 def colors_for_mode(
     mode: str, white: bool = False, accent: str = "power"
 ) -> dict[str, tuple[int, int, int]]:
