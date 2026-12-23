@@ -116,6 +116,7 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     from ultron.cli.gateway_cmd import gateway
     from ultron.cli.gui_cmd import gui
     from ultron.cli.host_cmd import host
+    from ultron.cli.orbit_cmd import orbit
     from ultron.cli.init_cmd import init
     from ultron.cli.memory_cmd import memory
     from ultron.cli.mine_cmd import mine
@@ -166,6 +167,7 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     cli.add_command(compose, "compose")
     cli.add_command(gateway, "gateway")
     cli.add_command(gui, "gui")
+    cli.add_command(orbit, "orbit")
     cli.add_command(tool, "tool")
     cli.add_command(registry, "registry")
     cli.add_command(config, "config")

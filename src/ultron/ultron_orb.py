@@ -13,6 +13,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import os
 import threading
 import time
 
@@ -160,6 +161,59 @@ def _send(cmd: str, **data) -> None:
         pass
 
 
+def _api_base() -> str:
+    return str(
+        _state().get("api")
+        or os.environ.get("ULTRON_API_URL")
+        or "http://127.0.0.1:8000"
+    ).rstrip("/")
+
+
+def _quick_set(key: str, value) -> None:
+    """Write one Quick settings switch to the real Ultron backend."""
+    api = _api_base()
+
+    def work() -> None:
+        try:
+            import httpx
+
+            httpx.post(
+                f"{api}/v1/ultron/quick_controls",
+                json={"key": key, "value": value},
+                timeout=4,
+            )
+        except Exception:
+            log.warning("Quick setting %s failed", key, exc_info=True)
+
+    threading.Thread(
+        target=work, daemon=True, name=f"ultron-quick-{key}"
+    ).start()
+
+
+def _toggle_mute() -> None:
+    """Toggle Ultron's real backend mute state, starting with unmute."""
+    next_muted = not bool(_state().get("meeting_mode"))
+    api = _api_base()
+
+    def work() -> None:
+        try:
+            import httpx
+
+            with httpx.Client(timeout=4) as client:
+                client.post(
+                    f"{api}/v1/ultron/quick_controls",
+                    json={"key": "meeting_mode", "value": next_muted},
+                )
+                client.post(
+                    f"{api}/v1/ultron/quick_controls",
+                    json={"key": "listening", "value": not next_muted},
+                )
+        except Exception:
+            log.warning("Mute toggle failed", exc_info=True)
+
+    threading.Thread(target=work, daemon=True, name="ultron-mute").start()
+
+
 def _state() -> dict:
     try:
         return json.loads(STATE.read_text())
@@ -261,8 +315,7 @@ class _OrbView(NSImageView):
 
     def rightMouseDown_(self, event):
         self._press()
-        menu = _menu()
-        NSMenu.popUpContextMenu_withEvent_forView_(menu, event, self)
+        _toggle_mute()
 
 
 def _menu() -> NSMenu:
@@ -324,19 +377,62 @@ def _pick(title: str):
     return "open", {}
 
 
-class HoverPanel:
-    """Quick actions + Quick settings card shown while the pointer rests on the orb."""
+class _OrbitPanel(NSPanel):
+    """Borderless panel that can take keyboard focus for the writing box."""
 
-    WIDTH = 252
-    ROW_H = 28
-    TITLE_H = 22
-    PAD = 8
+    def canBecomeKeyWindow(self):
+        return True
+
+
+class _OrbitWriteField(NSTextField):
+    """Writing box: a click focuses the panel so the user can type at once."""
+
+    def mouseDown_(self, event):
+        try:
+            NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
+            self.window().makeKeyAndOrderFront_(None)
+        except Exception:
+            pass
+        objc.super(_OrbitWriteField, self).mouseDown_(event)
+
+
+class _CallbackTarget(NSObject):
+    """Target for buttons and text fields whose handler takes the sender."""
+
+    def initWithHandler_(self, handler):
+        self = objc.super(_CallbackTarget, self).init()
+        if self is None:
+            return None
+        self._handler = handler
+        return self
+
+    def fire_(self, sender):
+        try:
+            self._handler(sender)
+        except Exception:
+            log.warning("Orb control failed", exc_info=True)
+
+
+class HoverPanel:
+    """Orbit quick actions + Quick settings card on the desktop orb."""
+
+    WIDTH = 300
+    ROW_H = 26
+    TITLE_H = 16
+    HEADER_H = 24
+    WRITE_H = 30
+    REPLY_H = 36
+    PAD = 10
 
     def __init__(self) -> None:
         self.visible = False
+        self.on_dismiss = None
         self._actions: list[tuple[str, str]] = []
         self._targets: list[object] = []
         self._controls: dict[str, object] = {}
+        self._write_field = None
+        self._reply_label = None
+        self._reply_target = None
         self._size = (self.WIDTH, 200)
         state = _state()
         self._build(
@@ -377,20 +473,58 @@ class HoverPanel:
         self._targets.append(target)
         return pop
 
+    def _button(self, x, y, width, height, title, handler):
+        btn = NSButton.alloc().initWithFrame_(NSMakeRect(x, y, width, height))
+        btn.setTitle_(title)
+        btn.setBordered_(False)
+        btn.setFont_(NSFont.systemFontOfSize_(11.5))
+        btn.setButtonType_(NSMomentaryChangeButton)
+        target = _ControlTarget.alloc().initWithHandler_(lambda _sender: handler())
+        btn.setTarget_(target)
+        btn.setAction_("fire:")
+        self._targets.append(target)
+        return btn
+
+    def _checkbox(self, x, y, width, height, title, checked, handler):
+        box = NSButton.alloc().initWithFrame_(NSMakeRect(x, y, width, height))
+        box.setButtonType_(NSSwitchButton)
+        box.setTitle_(title)
+        box.setFont_(NSFont.systemFontOfSize_(11))
+        box.setState_(1 if checked else 0)
+        target = _ControlTarget.alloc().initWithHandler_(handler)
+        box.setTarget_(target)
+        box.setAction_("fire:")
+        self._targets.append(target)
+        return box
+
     def _build(self, actions, orb, visible: bool = True) -> None:
         self._actions = list(actions)
         self._targets = []
         self._controls = {}
         width = self.WIDTH
+        action_rows = max(1, (len(self._actions) + 1) // 2)
         height = (
             self.PAD * 2
+            + self.HEADER_H
+            + 6
+            + self.WRITE_H
+            + 4
+            + self.REPLY_H
+            + 8
             + self.TITLE_H
-            + len(self._actions) * self.ROW_H
-            + self.ROW_H
+            + 4
+            + action_rows * self.ROW_H
+            + 8
+            + self.TITLE_H
+            + 4
+            + 6 * self.ROW_H
+            + 8
+            + self.TITLE_H
+            + 4
             + 6 * self.ROW_H
         )
         self._size = (width, height)
-        self.panel = NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
+        self.panel = _OrbitPanel.alloc().initWithContentRect_styleMask_backing_defer_(
             NSMakeRect(0, 0, width, height),
             NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel,
             NSBackingStoreBuffered,
@@ -404,6 +538,7 @@ class HoverPanel:
         self.panel.setHasShadow_(True)
         self.panel.setLevel_(NSFloatingWindowLevel)
         self.panel.setCollectionBehavior_(1 | 16)  # all spaces, stationary
+        self.panel.setHidesOnDeactivate_(False)
         view = NSView.alloc().initWithFrame_(NSMakeRect(0, 0, width, height))
         view.setWantsLayer_(True)
         layer = view.layer()
@@ -412,40 +547,18 @@ class HoverPanel:
                 0.08, 0.08, 0.10, 0.93
             ).CGColor()
         )
-        layer.setCornerRadius_(12.0)
+        layer.setCornerRadius_(14.0)
         layer.setBorderWidth_(1.0)
         layer.setBorderColor_(
             NSColor.colorWithCalibratedWhite_alpha_(1.0, 0.12).CGColor()
         )
         self.panel.setContentView_(view)
 
-        y = height - self.PAD - self.TITLE_H
-        view.addSubview_(
-            self._label(
-                12, y + 4, width - 24, 16, "Quick actions", bold=True, muted=True
-            )
-        )
-        self.target = _MenuTarget.alloc().initWithHandler_(self._activate)
-        for label, _prompt in self._actions:
-            y -= self.ROW_H
-            btn = NSButton.alloc().initWithFrame_(
-                NSMakeRect(6, y, width - 12, self.ROW_H)
-            )
-            btn.setTitle_(label)
-            btn.setBordered_(False)
-            btn.setAlignment_(NSTextAlignmentLeft)
-            btn.setFont_(NSFont.systemFontOfSize_(13))
-            btn.setButtonType_(NSMomentaryChangeButton)
-            btn.setTarget_(self.target)
-            btn.setAction_("fire:")
-            view.addSubview_(btn)
-
-        y -= self.ROW_H
-        view.addSubview_(
-            self._label(
-                12, y + 4, width - 24, 16, "Quick settings", bold=True, muted=True
-            )
-        )
+        state = _state()
+        meeting = bool(state.get("meeting_mode"))
+        white = bool(state.get("transparent_orb"))
+        listening = bool(state.get("listening", True))
+        choice = normalize_choice(state.get("power_choice") or state.get("power_mode"))
         accent_labels = list(ACCENT_LABELS.values())
         accent_by_label = {v: k for k, v in ACCENT_LABELS.items()}
         mode_labels = list(ORB_MODE_LABELS.values())
@@ -454,68 +567,211 @@ class HoverPanel:
         pos_by_label = {v: k for k, v in ORB_POSITION_LABELS.items()}
         size_labels = [name for _value, name in ORB_SIZE_CHOICES]
 
-        def add_popup(key, title, items, current, handler):
+        y = height - self.PAD
+        # Header
+        y -= self.HEADER_H
+        view.addSubview_(
+            self._label(12, y + 4, width - 170, 16, "Quick settings", bold=True, muted=True)
+        )
+        view.addSubview_(self._button(width - 144, y + 1, 78, 22, "Hide orb", self._hide_orb))
+        view.addSubview_(self._button(width - 58, y + 1, 50, 22, "Done", self._done))
+        y -= 6
+
+        # Writing box
+        y -= self.WRITE_H
+        send_w = 56
+        field_w = width - 12 - 12 - send_w - 6
+        self._write_field = _OrbitWriteField.alloc().initWithFrame_(
+            NSMakeRect(12, y + 2, field_w, 26)
+        )
+        self._write_field.setPlaceholderString_("Write to Ultron…")
+        self._write_field.setFont_(NSFont.systemFontOfSize_(12))
+        self._write_field.setBezeled_(True)
+        self._write_field.setEditable_(True)
+        self._write_field.setSelectable_(True)
+        write_target = _CallbackTarget.alloc().initWithHandler_(self._submit_writing)
+        self._write_field.setTarget_(write_target)
+        self._write_field.setAction_("fire:")
+        self._targets.append(write_target)
+        view.addSubview_(self._write_field)
+        send = NSButton.alloc().initWithFrame_(
+            NSMakeRect(width - 12 - send_w, y + 2, send_w, 26)
+        )
+        send.setTitle_("Send")
+        send.setBordered_(True)
+        send.setFont_(NSFont.boldSystemFontOfSize_(11.5))
+        send.setButtonType_(NSMomentaryChangeButton)
+        send.setTarget_(write_target)
+        send.setAction_("fire:")
+        view.addSubview_(send)
+        self._controls["write"] = self._write_field
+        y -= 4
+
+        y -= self.REPLY_H
+        self._reply_label = self._label(
+            12, y, width - 24, self.REPLY_H, "Type a message and press Enter", muted=True
+        )
+        self._reply_label.cell().setWraps_(True)
+        self._reply_label.setUsesSingleLineMode_(False)
+        self._reply_label.setFont_(NSFont.systemFontOfSize_(11))
+        view.addSubview_(self._reply_label)
+        self._reply_target = _CallbackTarget.alloc().initWithHandler_(self._apply_reply)
+        self._targets.append(self._reply_target)
+        y -= 8
+
+        # Quick actions
+        y -= self.TITLE_H
+        view.addSubview_(
+            self._label(12, y + 3, width - 24, 14, "Quick actions", bold=True, muted=True)
+        )
+        y -= 4
+        self.target = _MenuTarget.alloc().initWithHandler_(self._activate)
+        self._targets.append(self.target)
+        btn_w = (width - 24 - 6) // 2
+        for i, (label, _prompt) in enumerate(self._actions):
+            col = i % 2
+            row_i = i // 2
+            btn = NSButton.alloc().initWithFrame_(
+                NSMakeRect(
+                    12 + col * (btn_w + 6),
+                    y - (row_i + 1) * self.ROW_H + 2,
+                    btn_w,
+                    self.ROW_H - 4,
+                )
+            )
+            btn.setTitle_(label)
+            btn.setBordered_(False)
+            btn.setAlignment_(NSTextAlignmentLeft)
+            btn.setFont_(NSFont.systemFontOfSize_(11))
+            btn.setButtonType_(NSMomentaryChangeButton)
+            btn.setTarget_(self.target)
+            btn.setAction_("fire:")
+            view.addSubview_(btn)
+        y -= action_rows * self.ROW_H + 8
+
+        # Controls
+        y -= self.TITLE_H
+        view.addSubview_(
+            self._label(12, y + 3, width - 24, 14, "Controls", bold=True, muted=True)
+        )
+        y -= 4
+
+        def add_check(key, label_text, title, checked, handler):
             nonlocal y
             y -= self.ROW_H
-            view.addSubview_(self._label(12, y + 5, 66, 16, title))
-            pop = self._popup(84, y + 1, width - 96, 24, items, current, handler)
+            view.addSubview_(self._label(12, y + 5, 78, 16, label_text))
+            box = self._checkbox(96, y + 1, width - 108, 24, title, checked, handler)
+            view.addSubview_(box)
+            self._controls[key] = box
+
+        add_check(
+            "meeting",
+            "Meeting",
+            "Meeting mode (text only)",
+            meeting,
+            lambda sender: _quick_set("meeting_mode", bool(sender.state())),
+        )
+        add_check(
+            "white",
+            "White orb",
+            "White orb",
+            white,
+            lambda sender: _quick_set("transparent_orb", bool(sender.state())),
+        )
+        add_check(
+            "listening",
+            "Listening",
+            'Listen for "Ultron"',
+            listening,
+            lambda sender: _quick_set("listening", bool(sender.state())),
+        )
+
+        y -= self.ROW_H
+        view.addSubview_(self._label(12, y + 5, 78, 16, "Power"))
+        pop = self._popup(
+            96,
+            y + 1,
+            width - 108,
+            24,
+            [LABELS[c] for c in CHOICES],
+            LABELS[choice],
+            self._power_changed,
+        )
+        view.addSubview_(pop)
+        self._controls["power"] = pop
+
+        y -= self.ROW_H
+        view.addSubview_(self._label(12, y + 5, 78, 16, "Input"))
+        view.addSubview_(
+            self._button(96, y + 1, width - 108, 24, "Type a message", self._type_message)
+        )
+
+        y -= self.ROW_H
+        two_w = (width - 96 - 12 - 6) // 2
+        mute = self._button(
+            96,
+            y + 1,
+            two_w,
+            24,
+            "Unmute Ultron" if meeting else "Mute Ultron",
+            _toggle_mute,
+        )
+        view.addSubview_(mute)
+        self._controls["mute"] = mute
+        view.addSubview_(self._button(96 + two_w + 6, y + 1, two_w, 24, "Open Ultron", self._open_ultron))
+        y -= 8
+
+        # Orb look
+        y -= self.TITLE_H
+        view.addSubview_(
+            self._label(12, y + 3, width - 24, 14, "Orb look", bold=True, muted=True)
+        )
+        y -= 4
+
+        def add_look_popup(key, title, items, current, handler):
+            nonlocal y
+            y -= self.ROW_H
+            view.addSubview_(self._label(12, y + 5, 78, 16, title))
+            pop = self._popup(96, y + 1, width - 108, 24, items, current, handler)
             view.addSubview_(pop)
             self._controls[key] = pop
 
-        add_popup(
+        add_look_popup(
             "accent",
             "Accent",
             accent_labels,
             ACCENT_LABELS[orb["accent"]],
             lambda sender: self._send_choice("accent", sender, accent_by_label),
         )
-        add_popup(
+        add_look_popup(
             "mode",
             "Orb",
             mode_labels,
             ORB_MODE_LABELS[orb["mode"]],
             lambda sender: self._send_choice("mode", sender, mode_by_label),
         )
-        y -= self.ROW_H
-        demo = NSButton.alloc().initWithFrame_(
-            NSMakeRect(12, y, width - 24, self.ROW_H)
+        add_check(
+            "demo",
+            "Demo",
+            "Tour every state",
+            orb["demo"],
+            lambda sender: _send("orb_settings", orb={"demo": bool(sender.state())}),
         )
-        demo.setButtonType_(NSSwitchButton)
-        demo.setTitle_("Demo (tour every state)")
-        demo.setFont_(NSFont.systemFontOfSize_(12))
-        demo.setState_(1 if orb["demo"] else 0)
-        demo_target = _ControlTarget.alloc().initWithHandler_(
-            lambda sender: _send("orb_settings", orb={"demo": bool(sender.state())})
+        add_check(
+            "show",
+            "Visible",
+            "Show orb",
+            visible,
+            lambda sender: _send("show_orb", show=bool(sender.state())),
         )
-        demo.setTarget_(demo_target)
-        demo.setAction_("fire:")
-        self._targets.append(demo_target)
-        self._controls["demo"] = demo
-        view.addSubview_(demo)
-        y -= self.ROW_H
-        show_orb = NSButton.alloc().initWithFrame_(
-            NSMakeRect(12, y, width - 24, self.ROW_H)
-        )
-        show_orb.setButtonType_(NSSwitchButton)
-        show_orb.setTitle_("Show orb")
-        show_orb.setFont_(NSFont.systemFontOfSize_(12))
-        show_orb.setState_(1 if visible else 0)
-        show_target = _ControlTarget.alloc().initWithHandler_(
-            lambda sender: _send("show_orb", show=bool(sender.state()))
-        )
-        show_orb.setTarget_(show_target)
-        show_orb.setAction_("fire:")
-        self._targets.append(show_target)
-        self._controls["show"] = show_orb
-        view.addSubview_(show_orb)
-        add_popup(
+        add_look_popup(
             "position",
             "Position",
             pos_labels,
             ORB_POSITION_LABELS[orb["position"]],
             lambda sender: self._send_choice("position", sender, pos_by_label),
         )
-        add_popup(
+        add_look_popup(
             "size",
             "Size",
             size_labels,
@@ -533,11 +789,18 @@ class HoverPanel:
         _send("orb_settings", orb={"size": size_value(label)})
 
     def _sync(self, orb: dict, visible: bool = True) -> None:
+        state = _state()
+        white = bool(state.get("transparent_orb"))
+        meeting = bool(state.get("meeting_mode"))
         pop = self._controls.get("accent")
         if pop is not None:
             label = ACCENT_LABELS[orb["accent"]]
             if str(pop.titleOfSelectedItem()) != label:
                 pop.selectItemWithTitle_(label)
+            try:
+                pop.setEnabled_(not white)
+            except Exception:
+                pass
         pop = self._controls.get("mode")
         if pop is not None:
             label = ORB_MODE_LABELS[orb["mode"]]
@@ -553,16 +816,99 @@ class HoverPanel:
             label = size_label(orb["size"])
             if str(pop.titleOfSelectedItem()) != label:
                 pop.selectItemWithTitle_(label)
-        demo = self._controls.get("demo")
-        if demo is not None:
-            want = 1 if orb["demo"] else 0
-            if int(demo.state()) != want:
-                demo.setState_(want)
-        show = self._controls.get("show")
-        if show is not None:
-            want = 1 if visible else 0
-            if int(show.state()) != want:
-                show.setState_(want)
+        pop = self._controls.get("power")
+        if pop is not None:
+            choice = normalize_choice(
+                state.get("power_choice") or state.get("power_mode")
+            )
+            label = LABELS[choice]
+            if str(pop.titleOfSelectedItem()) != label:
+                pop.selectItemWithTitle_(label)
+        for key, want in (
+            ("meeting", meeting),
+            ("white", white),
+            ("listening", bool(state.get("listening", True))),
+            ("demo", bool(orb["demo"])),
+            ("show", bool(visible)),
+        ):
+            box = self._controls.get(key)
+            if box is not None:
+                state_want = 1 if want else 0
+                if int(box.state()) != state_want:
+                    box.setState_(state_want)
+        mute = self._controls.get("mute")
+        if mute is not None:
+            label = "Unmute Ultron" if meeting else "Mute Ultron"
+            if str(mute.title()) != label:
+                mute.setTitle_(label)
+
+    def _hide_orb(self) -> None:
+        self.hide()
+        _send("show_orb", show=False)
+
+    def _done(self) -> None:
+        self.hide()
+        callback = getattr(self, "on_dismiss", None)
+        if callback is not None:
+            callback()
+
+    def _open_ultron(self) -> None:
+        self.hide()
+        _send("open")
+
+    def _type_message(self) -> None:
+        self.hide()
+        toggle_text_input()
+
+    def _power_changed(self, sender) -> None:
+        label = str(sender.titleOfSelectedItem())
+        for item in CHOICES:
+            if LABELS[item] == label:
+                _quick_set("power_mode", item)
+                return
+
+    def _submit_writing(self, _sender) -> None:
+        field = self._write_field
+        if field is None:
+            return
+        text = str(field.stringValue()).strip()
+        if not text:
+            return
+        field.setStringValue_("")
+        if self._reply_label is not None:
+            self._reply_label.setTextColor_(
+                NSColor.colorWithCalibratedWhite_alpha_(1.0, 0.85)
+            )
+            self._reply_label.setStringValue_("Thinking…")
+        threading.Thread(
+            target=self._write_worker, args=(text,), daemon=True, name="ultron-orb-reply"
+        ).start()
+
+    def _write_worker(self, text: str) -> None:
+        answer = _ask_text_api(text)
+        target = self._reply_target
+        if target is None:
+            return
+        try:
+            target.performSelectorOnMainThread_withObject_waitUntilDone_(
+                "fire:", answer, False
+            )
+        except Exception:
+            log.warning("Could not show orb reply", exc_info=True)
+
+    def _apply_reply(self, value) -> None:
+        if self._reply_label is not None:
+            self._reply_label.setStringValue_(str(value or "No reply."))
+
+    def is_typing(self) -> bool:
+        """True while the writing box has keyboard focus, to keep the card open."""
+        field = self._write_field
+        if field is None:
+            return False
+        try:
+            return field.currentEditor() is not None
+        except Exception:
+            return False
 
     def _activate(self, title: str) -> None:
         self.hide()
@@ -611,6 +957,10 @@ class HoverPanel:
         if self.visible:
             self.visible = False
             self.panel.orderOut_(None)
+            try:
+                self.panel.makeFirstResponder_(None)
+            except Exception:
+                pass
 
 
 class Orb:
@@ -825,7 +1175,7 @@ class Orb:
         mouse = NSEvent.mouseLocation()
         frame = self.panel.frame()
         over_orb = _in_rect(mouse, frame)
-        over_panel = self.hover.contains(mouse)
+        over_panel = self.hover.contains(mouse) or self.hover.is_typing()
         now = time.monotonic()
         if not (over_orb or over_panel):
             self._hover_blocked = False

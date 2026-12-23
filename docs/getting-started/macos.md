@@ -140,16 +140,23 @@ Or double-click **`Start Ultron.command`** in the project folder, the macOS twin
 of `Start Ultron.cmd`.
 
 The orb sits on top of every window, dims while paused and brightens while it
-hears, thinks and speaks. Drag it to move it, click it to open the HUD. Press
-**Cmd+Shift+Space** to turn the mic on and open voice mode. Right click (or
-Control-click) opens the same menu as the Windows tray:
+hears, thinks and speaks. Drag it to move it, click it to open the HUD, and
+right-click it to mute or unmute Ultron. Hover it for the same Quick settings
+card as the web Orbit: write to Ultron, Quick actions, Meeting mode, White orb,
+Listening, Power, Mute, Orb look, Position, and Size. Press **Cmd+Shift+Space**
+to turn the mic on and open voice mode.
 
-- Open Ultron
-- Hide this widget
-- Listening ("Ultron")
-- Private voice (offline)
-- Start at login (a `~/Library/LaunchAgents/com.ultron.desktop.plist` file)
-- Quit Ultron
+To run only the always-on-top orb (no tray icon, microphone, or voice loop):
+
+```bash
+.venv/bin/python -m ultron.ultron_orbit
+# or: .venv/bin/ultron orbit
+```
+
+Or double-click **`Start Ultron Orb.command`** in the project folder. The orb
+reads and writes Quick settings through the real Ultron backend at
+`/v1/ultron/quick_controls`, so mute, Meeting mode, White orb, Listening, and
+Power stay in step with the web HUD and the tray app.
 
 The menu-bar icon and the orb run in one small child process (`ultron_tray.py`,
 which also draws the AppKit orb), and the assistant itself runs in the desktop

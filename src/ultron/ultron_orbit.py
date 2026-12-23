@@ -1,0 +1,415 @@
+"""Always-on-top Orbit desktop orb (macOS AppKit).
+
+Runs the floating orb as its own lightweight native process, without the full
+desktop app or its tray/voice loop. The orb uses the same ``ultron_orb`` AppKit
+window (floating NSPanel on every Space), the same hover Quick settings card,
+drag-to-move, click-to-open, and right-click mute toggle as the web Orbit.
+
+All Quick settings switches (meeting mode, white orb, listening, power mode)
+are read from and written to the real Ultron backend at
+``/v1/ultron/quick_controls``. Run with ``ultron orbit`` or
+``python -m ultron.ultron_orbit``.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import signal
+import sys
+import threading
+import time
+import webbrowser
+from pathlib import Path
+from urllib.parse import quote
+
+from ultron.core.paths import get_config_dir
+from ultron.orb_render import normalize_orb_settings
+from ultron.power_mode import mode_for_choice, normalize_choice
+
+API_DEFAULT = "http://127.0.0.1:8000"
+STATE_FILE = get_config_dir() / "orbit_state.json"
+CMD_FILE = get_config_dir() / "orbit_cmd.json"
+DESKTOP_FILE = get_config_dir() / "desktop.json"
+
+log = logging.getLogger(__name__)
+
+
+def _read_json(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write_json(path: Path, data: dict) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        log.warning("Could not write %s", path, exc_info=True)
+
+
+def _hud_base(api: str) -> str:
+    """Base URL of the HUD: the Vite dev server when running, else the backend."""
+    explicit = os.environ.get("ULTRON_HUD_URL", "").strip()
+    if explicit:
+        return explicit.rstrip("/")
+    env_port = os.environ.get("ULTRON_HUD_PORT", "").strip()
+    ports = [int(env_port)] if env_port.isdigit() else range(5173, 5183)
+    for port in ports:
+        try:
+            import httpx
+
+            r = httpx.get(f"http://localhost:{port}/", timeout=0.4)
+            if "<title>Ultron</title>" in r.text:
+                return f"http://localhost:{port}"
+        except Exception:
+            continue
+    return api
+
+
+def open_hud(query: str = "", api: str = API_DEFAULT) -> None:
+    """Open the main Ultron page (or a deep link) in the browser."""
+    url = _hud_base(api) + "/ultron" + query
+
+    def go() -> None:
+        try:
+            webbrowser.open(url)
+        except Exception:
+            log.warning("Could not open %s", url, exc_info=True)
+
+    threading.Thread(target=go, daemon=True, name="ultron-orbit-open").start()
+
+
+class OrbitController:
+    """Owns the standalone orb's state file, commands and backend quick controls."""
+
+    def __init__(
+        self,
+        api: str | None = None,
+        state_path: Path | None = None,
+        cmd_path: Path | None = None,
+        desktop_path: Path | None = None,
+        open_url=None,
+    ) -> None:
+        self.api = (
+            api
+            or os.environ.get("ULTRON_API_URL")
+            or API_DEFAULT
+        ).rstrip("/")
+        self.state_path = Path(state_path or STATE_FILE)
+        self.cmd_path = Path(cmd_path or CMD_FILE)
+        self.desktop_path = Path(desktop_path or DESKTOP_FILE)
+        self._open = open_url or (lambda query: open_hud(query, self.api))
+        self.controls: dict = {
+            "meeting_mode": False,
+            "white_orb": False,
+            "listening": True,
+            "private_voice": False,
+            "power_mode": "auto",
+            "on_battery": False,
+        }
+        self.done = threading.Event()
+        self._lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+
+    # -- desktop.json (orb look, visibility, dragged position) -----------
+
+    def _read_desktop(self) -> dict:
+        data = _read_json(self.desktop_path)
+        data.setdefault("orb", normalize_orb_settings(data.get("orb")))
+        data.setdefault("widget", True)
+        return data
+
+    def _write_desktop(self, data: dict) -> None:
+        data["orb"] = normalize_orb_settings(data.get("orb"))
+        _write_json(self.desktop_path, data)
+
+    # -- real backend quick controls -------------------------------------
+
+    def fetch_controls(self) -> dict | None:
+        try:
+            import httpx
+
+            r = httpx.get(f"{self.api}/v1/ultron/quick_controls", timeout=2)
+            if not r.is_success:
+                return None
+            data = r.json()
+        except Exception:
+            return None
+        if not isinstance(data, dict):
+            return None
+        with self._lock:
+            self.controls = dict(data)
+        return data
+
+    def set_control(self, key: str, value) -> dict | None:
+        try:
+            import httpx
+
+            r = httpx.post(
+                f"{self.api}/v1/ultron/quick_controls",
+                json={"key": key, "value": value},
+                timeout=4,
+            )
+            if not r.is_success:
+                return None
+            data = r.json()
+        except Exception:
+            return None
+        if isinstance(data, dict):
+            with self._lock:
+                self.controls = dict(data)
+            return data
+        return None
+
+    def toggle_mute(self) -> bool:
+        """Toggle the real backend mute state and return the new muted value."""
+        fresh = self.fetch_controls()
+        controls = fresh if fresh is not None else self.controls
+        next_muted = not bool(controls.get("meeting_mode"))
+        self.set_control("meeting_mode", next_muted)
+        self.set_control("listening", not next_muted)
+        return next_muted
+
+    # -- state written for the AppKit orb --------------------------------
+
+    def state(self) -> dict:
+        desktop = self._read_desktop()
+        orb = normalize_orb_settings(desktop.get("orb"))
+        widget = bool(desktop.get("widget", True))
+        with self._lock:
+            controls = dict(self.controls)
+        choice = normalize_choice(controls.get("power_mode"))
+        on_battery = controls.get("on_battery")
+        plugged = (not bool(on_battery)) if isinstance(on_battery, bool) else None
+        effective = mode_for_choice(choice, plugged=plugged)
+        listening = bool(controls.get("listening", True))
+        meeting = bool(controls.get("meeting_mode"))
+        return {
+            "state": "idle" if (listening and not meeting) else "paused",
+            "widget": widget,
+            "pos": desktop.get("pos"),
+            "power_mode": effective,
+            "power_choice": choice,
+            "transparent_orb": bool(controls.get("white_orb")),
+            "meeting_mode": meeting,
+            "listening": listening,
+            "private_voice": bool(controls.get("private_voice")),
+            "orb": orb,
+            "api": self.api,
+        }
+
+    def write_state(self) -> None:
+        _write_json(self.state_path, self.state())
+
+    # -- commands from the orb -------------------------------------------
+
+    def handle_command(self, data: dict) -> None:
+        cmd = str(data.get("cmd") or "")
+        if cmd == "quick_set":
+            key = str(data.get("key") or "")
+            if key:
+                self.set_control(key, data.get("value"))
+        elif cmd == "toggle_mute":
+            self.toggle_mute()
+        elif cmd == "toggle":
+            key = str(data.get("key") or "")
+            if key in ("meeting_mode", "listening", "transparent_orb", "private_voice"):
+                if key == "transparent_orb":
+                    current = bool(self.controls.get("white_orb"))
+                else:
+                    current = bool(self.controls.get(key))
+                self.set_control(key, not current)
+            elif key:
+                desktop = self._read_desktop()
+                desktop[key] = not bool(desktop.get(key))
+                self._write_desktop(desktop)
+        elif cmd == "power_mode":
+            self.set_control("power_mode", data.get("mode"))
+        elif cmd == "orb_settings":
+            desktop = self._read_desktop()
+            desktop["orb"] = normalize_orb_settings(
+                {
+                    **normalize_orb_settings(desktop.get("orb")),
+                    **dict(data.get("orb") or {}),
+                }
+            )
+            self._write_desktop(desktop)
+        elif cmd == "show_orb":
+            desktop = self._read_desktop()
+            desktop["widget"] = bool(data.get("show", True))
+            self._write_desktop(desktop)
+        elif cmd == "toggle_widget":
+            desktop = self._read_desktop()
+            desktop["widget"] = not bool(desktop.get("widget", True))
+            self._write_desktop(desktop)
+        elif cmd == "move":
+            pos = data.get("pos")
+            if isinstance(pos, (list, tuple)) and len(pos) == 2:
+                desktop = self._read_desktop()
+                desktop["pos"] = [pos[0], pos[1]]
+                orb = normalize_orb_settings(desktop.get("orb"))
+                orb["position"] = "free"
+                desktop["orb"] = orb
+                self._write_desktop(desktop)
+        elif cmd == "open":
+            self._open("")
+        elif cmd == "open_settings":
+            self._open("?settings=1")
+        elif cmd == "ask":
+            text = str(data.get("text") or "").strip()
+            if text:
+                self._open("?ask=" + quote(text))
+            else:
+                desktop = self._read_desktop()
+                desktop["widget"] = False
+                self._write_desktop(desktop)
+        elif cmd == "text_input":
+            self._open("?text=1")
+        elif cmd == "quit":
+            self.done.set()
+
+    def handle_pending_commands(self) -> None:
+        processing = self.cmd_path.with_suffix(".processing")
+        try:
+            os.replace(self.cmd_path, processing)
+        except OSError:
+            return
+        try:
+            raw = processing.read_text(encoding="utf-8")
+        except OSError:
+            raw = ""
+        finally:
+            try:
+                processing.unlink(missing_ok=True)
+            except OSError:
+                pass
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            return
+        if isinstance(data, dict):
+            try:
+                self.handle_command(data)
+            except Exception:
+                log.warning("Orbit command failed: %s", data, exc_info=True)
+
+    def poll_once(self) -> None:
+        self.handle_pending_commands()
+        self.fetch_controls()
+        self.write_state()
+
+    def _run(self) -> None:
+        while not self.done.is_set():
+            try:
+                self.poll_once()
+            except Exception:
+                log.warning("Orbit poll failed", exc_info=True)
+            self.done.wait(0.35)
+
+    def start(self) -> None:
+        if self._thread is not None:
+            return
+        self._thread = threading.Thread(
+            target=self._run, daemon=True, name="ultron-orbit-controller"
+        )
+        self._thread.start()
+
+    def stop(self) -> None:
+        self.done.set()
+
+
+def main() -> int:
+    if sys.platform != "darwin":
+        print("The always-on-top Orbit desktop orb is currently available on macOS.")
+        return 1
+
+    config_dir = get_config_dir()
+    config_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        import fcntl
+
+        lock = open(config_dir / "orbit.lock", "w")  # noqa: SIM115 -- held for life
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            print("The Orbit desktop orb is already running.")
+            return 0
+    except Exception:
+        lock = None  # type: ignore[assignment]
+
+    logging.basicConfig(
+        filename=config_dir / "orbit.log",
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+
+    controller = OrbitController()
+    try:
+        controller.poll_once()
+    except Exception:
+        log.warning("Initial Orbit sync failed", exc_info=True)
+
+    from ultron import ultron_orb
+
+    ultron_orb.STATE = controller.state_path
+    ultron_orb.CMD = controller.cmd_path
+
+    from AppKit import (
+        NSApplication,
+        NSApplicationActivationPolicyAccessory,
+        NSMenu,
+        NSMenuItem,
+    )
+
+    app = NSApplication.sharedApplication()
+    app.setActivationPolicy_(NSApplicationActivationPolicyAccessory)
+    main_menu = NSMenu.alloc().init()
+    app_item = NSMenuItem.alloc().init()
+    main_menu.addItem_(app_item)
+    app_menu = NSMenu.alloc().initWithTitle_("Ultron")
+    app_menu.addItem_(
+        NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(
+            "Quit Orbit", "terminate:", "q"
+        )
+    )
+    app_item.setSubmenu_(app_menu)
+    app.setMainMenu_(main_menu)
+
+    orb = ultron_orb.start()
+    orb.hover.on_dismiss = orb._on_orb_press
+    controller.start()
+
+    def on_quit(*_args) -> None:
+        controller.stop()
+        try:
+            from PyObjCTools import AppHelper
+
+            AppHelper.callAfter(app.terminate)
+        except Exception:
+            app.terminate()
+
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            signal.signal(sig, on_quit)
+        except Exception:
+            pass
+
+    try:
+        app.run()
+    except KeyboardInterrupt:
+        on_quit()
+    finally:
+        controller.stop()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
