@@ -14,7 +14,7 @@ import {
 import { splitStatusFrames, type Effort, type OrbEvent, type OrbState } from '../lib/orbStates';
 import { useAppStore } from '../lib/store';
 import { ACCENTS, type Accent } from '../lib/orbSettings';
-import { Orb, OrbVisual } from '../components/Orb';
+import { OrbVisual } from '../components/Orb';
 
 /**
  * Ultron voice mode — a holographic HUD around a reactive core.
@@ -1296,7 +1296,6 @@ export function UltronPage() {
     <div className={`jv jv-${phase}${vibe ? ' jv-vibe' : ''}`} style={{ '--acc': accent } as React.CSSProperties}>
       <style>{CSS}</style>
       <div className="jv-grid" aria-hidden />
-      <Orb />
 
       <header className="jv-top" style={headerStyle}>
         <div>

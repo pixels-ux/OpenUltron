@@ -673,8 +673,8 @@ export const useAppStore = create<AppState>((set, get) => {
   };
 });
 
-// Stable browser-accessible ref for debugging and end-to-end checks.
-if (typeof window !== 'undefined') {
+// Development-only browser ref for debugging and end-to-end checks.
+if (import.meta.env.DEV && typeof window !== 'undefined') {
   (window as unknown as {
     __ULTRON_STORE__?: typeof useAppStore;
     __ORB_STORE__?: typeof useAppStore;

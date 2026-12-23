@@ -3,7 +3,6 @@ import { Outlet, useNavigate } from 'react-router';
 import { ApprovalBell } from './ApprovalBell';
 import { Sidebar } from './Sidebar/Sidebar';
 import { SystemPulse } from './SystemPulse';
-import { Orb } from './Orb';
 import { useAppStore } from '../lib/store';
 import { checkHealth } from '../lib/api';
 
@@ -30,7 +29,6 @@ export function Layout() {
       <div className="hud-backdrop" aria-hidden="true" />
       <SystemPulse apiReachable={apiReachable} />
       <ApprovalBell />
-      <Orb />
 
       {/* Health check banner */}
       {apiReachable === false && (

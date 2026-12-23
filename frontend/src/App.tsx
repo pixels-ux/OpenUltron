@@ -1,6 +1,5 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { Routes, Route, useNavigate } from 'react-router';
-import { Orb } from './components/Orb';
 import { Orbit } from './components/Orbit';
 import { Layout } from './components/Layout';
 import { ChatPage } from './pages/ChatPage';
@@ -242,7 +241,6 @@ export default function App() {
       {optInModalOpen && (
         <OptInModal onClose={() => setOptInModalOpen(false)} />
       )}
-      <Orb />
       <Orbit />
     </>
   );
