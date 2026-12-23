@@ -138,8 +138,24 @@ def load_settings() -> dict:
         return {**_DEFAULTS, "orb": dict(DEFAULT_ORB_SETTINGS)}
 
 
+def _write_json_atomic(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(
+        f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+    )
+    try:
+        tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
 def save_settings(s: dict) -> None:
-    SETTINGS.write_text(json.dumps(s, indent=1), encoding="utf-8")
+    _write_json_atomic(SETTINGS, s)
 
 
 def load_env() -> None:
@@ -1162,9 +1178,12 @@ class Widget:
         self.hover_visible = False
         self.hover_show_job = None
         self.hover_hide_job = None
+        self._hover_hot: dict[object, str] = {}
+        self._hover_fade_token = 0
         self.canvas.bind("<Enter>", self._hover_enter, add="+")
         self.canvas.bind("<Leave>", self._hover_leave, add="+")
         self.root.bind_all("<ButtonPress-1>", self._global_press, add="+")
+        self.root.bind_all("<ButtonPress-3>", self._global_press, add="+")
 
     def _is_inside(self, widget, ancestor):
         while widget is not None:
@@ -1235,6 +1254,7 @@ class Widget:
         def enter(_e=None):
             # Read the live accent on each hover so the highlight follows main Ultron.
             hover_bg, _accent = self._accent_colors()
+            self._hover_hot[widget] = base_bg
             try:
                 widget.configure(bg=hover_bg)
             except Exception:
@@ -1242,6 +1262,7 @@ class Widget:
             self._hover_enter()
 
         def leave(_e=None):
+            self._hover_hot.pop(widget, None)
             try:
                 widget.configure(bg=base_bg)
             except Exception:
@@ -1376,6 +1397,7 @@ class Widget:
             self.hover.destroy()
             self.hover = None
         if self.hover is None:
+            self._hover_hot = {}
             win = tk.Toplevel(self.root)
             win.withdraw()
             win.overrideredirect(True)
@@ -1590,9 +1612,12 @@ class Widget:
             pass
         self.hover.deiconify()
         self.hover_visible = True
-        self._fade_hover(0.0)
+        self._hover_fade_token += 1
+        self._fade_hover(0.0, self._hover_fade_token)
 
-    def _fade_hover(self, alpha):
+    def _fade_hover(self, alpha, token=None):
+        if token is not None and token != getattr(self, "_hover_fade_token", 0):
+            return
         if not getattr(self, "hover_visible", False) or self.hover is None:
             return
         value = min(0.96, alpha)
@@ -1601,12 +1626,22 @@ class Widget:
         except Exception:
             return
         if value < 0.96:
-            self.root.after(16, lambda: self._fade_hover(value + 0.16))
+            self.root.after(
+                16, lambda: self._fade_hover(value + 0.16, token)
+            )
 
     def _hide_hover(self, *_args):
         self.hover_show_job = None
         self.hover_hide_job = None
         self.hover_typing = False
+        self._hover_fade_token = getattr(self, "_hover_fade_token", 0) + 1
+        for widget, base_bg in list(getattr(self, "_hover_hot", {}).items()):
+            try:
+                widget.configure(bg=base_bg)
+            except Exception:
+                pass
+        if hasattr(self, "_hover_hot"):
+            self._hover_hot.clear()
         if self.hover is not None and self.hover_visible:
             self.hover.withdraw()
         self.hover_visible = False
@@ -1919,7 +1954,7 @@ class Widget:
                     self.hover_mute_btn.configure(text=mute_label)
             except Exception:
                 pass
-        accent_hex = self._accent_colors()[1]
+        hover_bg, accent_hex = self._accent_colors()
         if getattr(self, "_accent_hex", None) != accent_hex:
             self._accent_hex = accent_hex
             if self.hover_entry is not None:
@@ -1932,6 +1967,11 @@ class Widget:
                     self.text_entry.configure(highlightcolor=accent_hex)
                 except Exception:
                     pass
+            for widget in list(getattr(self, "_hover_hot", {})):
+                try:
+                    widget.configure(bg=hover_bg)
+                except Exception:
+                    self._hover_hot.pop(widget, None)
         orb = normalize_orb_settings(self.app.s.get("orb"))
         self._sync_orb_vars(orb)
         visible = bool(self.app.s.get("widget", True))
@@ -2159,29 +2199,28 @@ class UltronApp:
         if not _MAC:
             return
         try:
-            TRAY_STATE.write_text(
-                json.dumps(
-                    {
-                        "state": self.state or "starting",
-                        "tip": self.TIPS.get(self.state or "starting", "Ultron"),
-                        "widget": self.s.get("widget", True),
-                        "listening": self.s["listening"],
-                        "private_voice": self.s["private_voice"],
-                        "mic": self.s.get("mic", ""),
-                        "mics": list_mics(),
-                        "autostart": autostart_on(),
-                        "start_label": "Start at login"
-                        if _MAC
-                        else "Start with Windows",
-                        "pos": self.s.get("widget_pos"),
-                        "power_mode": self.effective_mode,
-                        "power_choice": normalize_choice(self.s.get("power_mode")),
-                        "transparent_orb": bool(self.s.get("transparent_orb")),
-                        "meeting_mode": bool(self.s.get("meeting_mode")),
-                        "orb": normalize_orb_settings(self.s.get("orb")),
-                        "api": API,
-                    }
-                )
+            _write_json_atomic(
+                TRAY_STATE,
+                {
+                    "state": self.state or "starting",
+                    "tip": self.TIPS.get(self.state or "starting", "Ultron"),
+                    "widget": self.s.get("widget", True),
+                    "listening": self.s["listening"],
+                    "private_voice": self.s["private_voice"],
+                    "mic": self.s.get("mic", ""),
+                    "mics": list_mics(),
+                    "autostart": autostart_on(),
+                    "start_label": "Start at login"
+                    if _MAC
+                    else "Start with Windows",
+                    "pos": self.s.get("widget_pos"),
+                    "power_mode": self.effective_mode,
+                    "power_choice": normalize_choice(self.s.get("power_mode")),
+                    "transparent_orb": bool(self.s.get("transparent_orb")),
+                    "meeting_mode": bool(self.s.get("meeting_mode")),
+                    "orb": normalize_orb_settings(self.s.get("orb")),
+                    "api": API,
+                },
             )
         except OSError:
             log.warning("Could not write the tray state", exc_info=True)

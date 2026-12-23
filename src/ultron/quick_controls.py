@@ -8,6 +8,8 @@ White orb, listening, and power mode stay in step everywhere.
 from __future__ import annotations
 
 import json
+import os
+import threading
 from typing import Any
 
 from ultron import quick_actions
@@ -36,7 +38,18 @@ def _read() -> dict[str, Any]:
 
 def _write(data: dict[str, Any]) -> None:
     SETTINGS.parent.mkdir(parents=True, exist_ok=True)
-    SETTINGS.write_text(json.dumps(data, indent=1), encoding="utf-8")
+    tmp = SETTINGS.with_name(
+        f".{SETTINGS.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+    )
+    try:
+        tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
+        os.replace(tmp, SETTINGS)
+    except OSError:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def current_accent(data: dict[str, Any] | None = None) -> str:

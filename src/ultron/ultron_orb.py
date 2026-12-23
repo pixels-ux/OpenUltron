@@ -1822,7 +1822,7 @@ class Orb:
         frame = self.panel.frame()
         over_orb = _in_rect(mouse, frame)
         # A press outside the panel and orb closes it at once, like Done.
-        pressed = bool(int(NSEvent.pressedMouseButtons()) & 1)
+        pressed = int(NSEvent.pressedMouseButtons()) != 0
         was_pressed = getattr(self, "_mouse_was_down", False)
         self._mouse_was_down = pressed
         if (

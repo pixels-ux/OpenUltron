@@ -6,6 +6,7 @@ import { OrbVisual } from './Orb';
 import {
   ACCENTS,
   readOrbTheme,
+  syncAccentToBackend,
   writeOrbTheme,
   type Accent,
   type OrbMode,
@@ -81,8 +82,8 @@ const ORB_CSS = `
 .orbit-quick-foot{display:flex;justify-content:flex-end;margin-top:2px;padding-top:9px;border-top:1px solid rgba(255,255,255,.07)}
 .orbit-quick-done{height:30px;padding:0 14px;border-radius:9px;border:1px solid color-mix(in srgb,var(--orb-accent,#ff2a1f) 55%,transparent);background:color-mix(in srgb,var(--orb-accent,#ff2a1f) 18%,transparent);color:#fff;font:inherit;font-size:12px;font-weight:600;cursor:pointer;transition:background .15s,border-color .15s}
 .orbit-quick-done:hover{background:color-mix(in srgb,var(--orb-accent,#ff2a1f) 32%,transparent)}
-.orbit-restore{position:fixed;right:0;top:50%;transform:translateY(-50%);z-index:55;display:flex;align-items:center;gap:8px;height:38px;padding:0 12px 0 10px;border-radius:12px 0 0 12px;border:1px solid rgba(255,255,255,.12);border-right:0;background:linear-gradient(135deg,rgba(24,26,34,.96),rgba(12,13,18,.96));color:#e8e9ef;font:600 12px/1 "Segoe UI",system-ui,sans-serif;letter-spacing:.02em;cursor:pointer;box-shadow:0 8px 24px rgba(0,0,0,.45);backdrop-filter:blur(14px);transition:transform .16s ease,background .16s,border-color .16s}
-.orbit-restore:hover{transform:translateY(-50%) translateX(-3px);border-color:var(--orb-accent,#ff2a1f);background:linear-gradient(135deg,rgba(32,35,45,.98),rgba(16,17,24,.98))}
+.orbit-restore{position:fixed;right:0;bottom:18px;z-index:55;display:flex;align-items:center;gap:8px;height:38px;padding:0 12px 0 10px;border-radius:12px 0 0 12px;border:1px solid rgba(255,255,255,.12);border-right:0;background:linear-gradient(135deg,rgba(24,26,34,.96),rgba(12,13,18,.96));color:#e8e9ef;font:600 12px/1 "Segoe UI",system-ui,sans-serif;letter-spacing:.02em;cursor:pointer;box-shadow:0 8px 24px rgba(0,0,0,.45);backdrop-filter:blur(14px);transition:transform .16s ease,background .16s,border-color .16s}
+.orbit-restore:hover{transform:translateX(-3px);border-color:var(--orb-accent,#ff2a1f);background:linear-gradient(135deg,rgba(32,35,45,.98),rgba(16,17,24,.98))}
 .orbit-restore:focus-visible{outline:2px solid var(--orb-accent,#ff2a1f);outline-offset:2px}
 .orbit-restore-dot{width:10px;height:10px;border-radius:50%;background:var(--orb-accent,#ff2a1f);box-shadow:0 0 12px var(--orb-accent,#ff2a1f);animation:orb-restore-pulse 2.4s ease-in-out infinite}
 @keyframes orb-restore-pulse{0%,100%{opacity:.65;transform:scale(.9)}50%{opacity:1;transform:scale(1.1)}}
@@ -120,6 +121,7 @@ export function Orbit() {
     pos: { x: number; y: number };
   } | null>(null);
   const suppressClickRef = useRef(false);
+  const pendingAccentRef = useRef<Accent | null>(null);
 
   const isUltronPage = window.location.pathname === '/ultron' || window.location.pathname.startsWith('/ultron/');
   const accentColor = settings.white ? '#e7ecf3' : ACCENTS[theme.accent].c;
@@ -179,8 +181,21 @@ export function Orbit() {
         const s = store.getState();
         if (s.orbSettings.white !== white) s.setOrbSettings({ white });
         // Follow the main Ultron accent shared through the backend.
+        const pending = pendingAccentRef.current;
+        if (pending) {
+          if (data.accent === pending) {
+            pendingAccentRef.current = null;
+          } else {
+            void syncAccentToBackend(pending).then((ok) => {
+              if (ok && pendingAccentRef.current === pending) {
+                pendingAccentRef.current = null;
+              }
+            });
+          }
+        }
         if (
           !isUltronPage &&
+          !pendingAccentRef.current &&
           typeof data.accent === 'string' &&
           data.accent in ACCENTS &&
           readOrbTheme().accent !== data.accent
@@ -706,7 +721,16 @@ export function Orbit() {
                     value={theme.accent}
                     disabled={controls?.white_orb ?? settings.white}
                     title="Turn off White orb to change the accent"
-                    onChange={(e) => writeOrbTheme({ accent: e.target.value as Accent })}
+                    onChange={(e) => {
+                      const accent = e.target.value as Accent;
+                      pendingAccentRef.current = accent;
+                      writeOrbTheme({ accent }, false);
+                      void syncAccentToBackend(accent).then((ok) => {
+                        if (ok && pendingAccentRef.current === accent) {
+                          pendingAccentRef.current = null;
+                        }
+                      });
+                    }}
                   >
                     {Object.entries(ACCENTS).map(([key, { label }]) => (
                       <option key={key} value={key}>{label}</option>
