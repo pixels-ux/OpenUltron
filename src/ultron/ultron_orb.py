@@ -1640,6 +1640,27 @@ class Orb:
         self._web_sent = None
         self._web_last_eval = 0.0
         self.view = view
+        # Music glow overlay: brighter on the beat and energy peaks. Orb stays in place.
+        # The orb stays at one fixed place; only this overlay changes.
+        if orb["mode"] == "classic":
+            glow = NSView.alloc().initWithFrame_(NSMakeRect(0, 0, size_px, size_px))
+            glow.setWantsLayer_(True)
+            glow_layer = glow.layer()
+            glow_layer.setCornerRadius_(size_px / 2.0)
+            glow_layer.setMasksToBounds_(True)
+            glow.layer().setBackgroundColor_(
+                NSColor.colorWithCalibratedRed_green_blue_alpha_(
+                    1.0, 1.0, 1.0, 0.0
+                ).CGColor()
+            )
+            view.addSubview_(glow)
+            self._glow = glow
+            self._glow_layer = glow_layer
+            self._glow_blur = None
+        else:
+            self._glow = None
+            self._glow_layer = None
+            self._glow_blur = None
         self._mode = mode
         self._white = white
         self._orb = orb
@@ -1852,19 +1873,34 @@ class Orb:
             else self.tick // 2
         )
         self.view.setImage_(frames[i % len(frames)])
-        if music and not dragging:
+        if music and getattr(self, "_glow", None) is not None:
             phase = time.monotonic()
-            dx = math.sin(phase * 2 * math.pi * 0.95) * 3.0
-            dy = -abs(math.sin(phase * 2 * math.pi * 1.9)) * 4.0
-            self.panel.setFrameOrigin_(
-                NSMakePoint(base_x + dx, sh - (base_y + dy) - size_px)
-            )
-            self._music_bounce = True
-        elif not dragging and getattr(self, "_music_bounce", False):
-            self.panel.setFrameOrigin_(
-                NSMakePoint(base_x, sh - base_y - size_px)
-            )
-            self._music_bounce = False
+            # Beat pulse + slow energy swells = drops and heavy parts feel.
+            beat = math.pow(0.5 + 0.5 * math.sin(phase * 2 * math.pi * 1.9), 2)
+            energy = 0.55 * beat + 0.18 * math.sin(phase * 2 * math.pi * 0.95 + 0.6)
+            energy = max(0.0, energy)
+            glow_alpha = 0.06 + 0.55 * energy
+            glow_alpha = max(0.0, min(1.0, glow_alpha))
+            try:
+                r, g, b = orb_accent_rgb(
+                    orb["accent"],
+                    white=bool(white),
+                    mode=str(state.get("power_mode") or DEFAULT_MODE),
+                )
+                color = NSColor.colorWithCalibratedRed_green_blue_alpha_(
+                    r / 255.0, g / 255.0, b / 255.0, glow_alpha
+                )
+                self._glow_layer.setBackgroundColor_(color.CGColor())
+                self._glow.setAlphaValue_(max(0.0, min(1.0, energy * 0.9)))
+                self._glow.setHidden_(False)
+            except Exception:
+                pass
+        elif getattr(self, "_glow", None) is not None:
+            try:
+                self._glow.setAlphaValue_(0.0)
+                self._glow.setHidden_(True)
+            except Exception:
+                pass
         self._update_hover(orb)
 
     def _on_orb_press(self) -> None:
