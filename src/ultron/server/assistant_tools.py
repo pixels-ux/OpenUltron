@@ -176,6 +176,37 @@ TOOLS = [
         ["number", "to_folder"],
     ),
     _fn(
+        "create_docx",
+        "Create a real Microsoft Word (.docx) document in a folder inside the user's home folder. "
+        "Use when the user asks to write a document or report and save it. Content can use simple "
+        "Markdown: '# ' heading, '## ' subheading, '- ' bullet, and blank lines. "
+        "filename = the exact name the user asked for (add .docx if missing); if none, use a short "
+        "title-based name. folder = folder inside the user's home folder (default Documents).",
+        {"title": _S, "content": _S, "filename": _S, "folder": _S},
+        ["title", "content", "filename"],
+    ),
+    _fn(
+        "write_file",
+        "Create or overwrite a text or code file in a folder inside the user's home folder. "
+        "Asks before replacing an existing file.",
+        {"filename": _S, "content": _S, "folder": _S},
+        ["filename", "content"],
+    ),
+    _fn(
+        "read_document",
+        "Read the text of a document from the last find_files result by its number. "
+        "Supports Word .docx, PDF, and text/markdown/csv files. Use to review downloaded documents.",
+        {"number": _I, "max_chars": _I},
+        ["number"],
+    ),
+    _fn(
+        "organize_files",
+        "Organize files directly inside a folder into category subfolders "
+        "(Documents, Images, Videos, Audio, Archives, Installers, Code, Other). "
+        "Shows the plan and asks the user to confirm before moving files.",
+        {"folder": _S},
+    ),
+    _fn(
         "read_clipboard",
         "Read the text the user copied (only when they ask about what they copied).",
     ),
@@ -942,6 +973,255 @@ def _show(p: Path) -> str:
         return p.name
 
 
+_CATEGORIES: dict[str, set[str]] = {
+    "Documents": {
+        ".pdf",
+        ".doc",
+        ".docx",
+        ".txt",
+        ".rtf",
+        ".odt",
+        ".md",
+        ".pages",
+        ".ppt",
+        ".pptx",
+        ".xls",
+        ".xlsx",
+        ".csv",
+        ".epub",
+    },
+    "Images": {".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".svg", ".bmp"},
+    "Videos": {".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v"},
+    "Audio": {".mp3", ".wav", ".m4a", ".flac", ".aac", ".ogg"},
+    "Archives": {".zip", ".rar", ".7z", ".tar", ".gz", ".dmg", ".iso"},
+    "Installers": {".pkg", ".exe", ".msi", ".deb", ".rpm"},
+    "Code": {
+        ".py",
+        ".js",
+        ".ts",
+        ".tsx",
+        ".html",
+        ".css",
+        ".json",
+        ".yaml",
+        ".yml",
+        ".sh",
+        ".sql",
+        ".java",
+        ".c",
+        ".cpp",
+        ".go",
+        ".rs",
+    },
+}
+
+
+def _resolve_folder(
+    raw: Any, default: str = "Documents", *, create: bool = False
+) -> tuple[Path | None, str | None]:
+    """Resolve a folder inside the user's home folder, blocking hidden/system dirs."""
+    text = str(raw or default).strip().strip("\"'")
+    path = Path(text).expanduser()
+    if not path.is_absolute():
+        path = _HOME / path
+    try:
+        path = path.resolve()
+        home = _HOME.resolve()
+    except OSError as exc:
+        return None, f"Invalid folder: {exc}"
+    if path != home and home not in path.parents:
+        return None, "I can only use folders inside your home folder."
+    rel = path.relative_to(home) if path != home else Path()
+    if any(part.startswith(".") or part == "Library" for part in rel.parts):
+        return None, "I can't use hidden folders or Library."
+    if path.exists() and not path.is_dir():
+        return None, f"{_show(path)} is not a folder."
+    if not path.exists():
+        if not create:
+            return None, f"The folder {_show(path)} does not exist."
+        try:
+            path.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            return None, f"I couldn't create that folder: {exc}"
+    return path, None
+
+
+_DOCX_NAME_RE = re.compile(
+    r"(?:file\s*name|named|called|save\s+as)\s*(?:exactly\s+)?[\"\u201c']?"
+    r"(?P<name>[A-Za-z0-9][A-Za-z0-9 _.-]{0,90}?\.docx)\b",
+    re.I,
+)
+_RECENT_DOCX: dict[str, tuple[str, str, float]] = {}
+
+
+def _requested_docx_name(said: str) -> str:
+    """Use the exact .docx name the user asked for when the model omits it."""
+    matches = list(_DOCX_NAME_RE.finditer(said or ""))
+    if matches:
+        return matches[-1].group("name").strip()
+    quoted = re.search(
+        r"[\"\u201c']([^\"\u201d'\n]{1,100}\.docx)[\"\u201d']", said or "", re.I
+    )
+    return quoted.group(1).strip() if quoted else ""
+
+
+def _clean_filename(raw: Any, extension: str | None = None) -> str:
+    name = re.sub(r"[\x00-\x1f/\\:*?\"<>|]+", " ", str(raw or "")).strip().strip(". ")
+    if extension and not name.lower().endswith(extension.lower()):
+        name += extension
+    if len(name) > 120:
+        suffix = Path(name).suffix
+        name = name[: max(1, 120 - len(suffix))].rstrip(" .") + suffix
+    return name
+
+
+def _write_docx_file(path: Path, title: str, content: str) -> None:
+    """Write a real Word .docx with a title, headings, bullets and paragraphs."""
+    from docx import Document
+
+    doc = Document()
+    doc.add_heading(str(title or "").strip() or path.stem, level=0)
+    for raw_line in str(content or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        heading = re.match(r"^(#{1,4})\s+(.*)$", line)
+        if heading:
+            level = min(len(heading.group(1)), 4)
+            doc.add_heading(heading.group(2).strip(), level=level)
+            continue
+        bullet = re.match(r"^[-*\u2022]\s+(.*)$", line)
+        if bullet:
+            doc.add_paragraph(bullet.group(1).strip(), style="List Bullet")
+            continue
+        numbered = re.match(r"^\d+[.)]\s+(.*)$", line)
+        if numbered:
+            doc.add_paragraph(numbered.group(1).strip(), style="List Number")
+            continue
+        doc.add_paragraph(line)
+    doc.save(str(path))
+
+
+def _read_docx_text(path: Path) -> str:
+    from docx import Document
+
+    doc = Document(str(path))
+    parts = [p.text.strip() for p in doc.paragraphs if p.text.strip()]
+    for table in doc.tables:
+        for row in table.rows:
+            cells = [c.text.strip() for c in row.cells]
+            if any(cells):
+                parts.append(" | ".join(cells))
+    return "\n".join(parts)
+
+
+def _extract_document(path: Path, max_chars: int) -> str:
+    suffix = path.suffix.lower()
+    if suffix == ".docx":
+        try:
+            text = _read_docx_text(path)
+        except Exception as exc:
+            return f"Could not read the Word document: {exc}"
+    elif suffix == ".pdf":
+        try:
+            import pdfplumber
+        except ImportError:
+            return "PDF reading is not installed. Run ./start.sh to install it."
+        try:
+            chunks: list[str] = []
+            total = 0
+            with pdfplumber.open(str(path)) as pdf:
+                page_count = len(pdf.pages)
+                for idx, page in enumerate(pdf.pages[:15], 1):
+                    page_text = (page.extract_text() or "").strip()
+                    if page_text:
+                        chunks.append(f"--- Page {idx} ---\n{page_text}")
+                        total += len(page_text)
+                    if total >= max_chars:
+                        break
+            text = f"[PDF, {page_count} pages]\n" + "\n\n".join(chunks)
+            if not chunks:
+                return "The PDF has no selectable text (it may be scanned images)."
+        except Exception as exc:
+            return f"Could not read the PDF: {exc}"
+    elif suffix in {
+        ".txt",
+        ".md",
+        ".markdown",
+        ".csv",
+        ".json",
+        ".log",
+        ".xml",
+        ".yaml",
+        ".yml",
+        ".html",
+        ".htm",
+    }:
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            return f"Could not read the file: {exc}"
+        if suffix in {".html", ".htm"}:
+            text = re.sub(
+                r"<(script|style)[^>]*>.*?</\1>", " ", text, flags=re.S | re.I
+            )
+            text = re.sub(r"<[^>]+>", " ", text)
+        text = re.sub(r"[ \t]+\n", "\n", text).strip()
+    else:
+        return (
+            f"I can't read {suffix or 'that file type'} yet. "
+            "I can read .docx, .pdf, and text files (txt, md, csv, json)."
+        )
+    if not text.strip():
+        return "The document has no readable text."
+    if len(text) > max_chars:
+        text = text[:max_chars] + "\n\n[Text truncated]"
+    return text
+
+
+def _category_for(path: Path) -> str:
+    ext = path.suffix.lower()
+    for category, exts in _CATEGORIES.items():
+        if ext in exts:
+            return category
+    return "Other"
+
+
+def _organize_plan(base: Path) -> list[dict[str, str]]:
+    plan: list[dict[str, str]] = []
+    try:
+        entries = sorted(base.iterdir(), key=lambda p: p.name.lower())
+    except OSError:
+        return plan
+    for p in entries:
+        if (
+            not p.is_file()
+            or p.is_symlink()
+            or p.name.startswith(".")
+            or _SECRET_FILE.search(p.name.lower())
+            or not p.suffix
+        ):
+            continue
+        plan.append(
+            {"path": str(p), "name": p.name, "category": _category_for(p)}
+        )
+        if len(plan) >= 500:
+            break
+    return plan
+
+
+def _unique_dest(dest_dir: Path, name: str) -> Path:
+    dest = dest_dir / name
+    if not dest.exists():
+        return dest
+    stem, suffix = Path(name).stem, Path(name).suffix
+    for i in range(2, 1000):
+        candidate = dest_dir / f"{stem} ({i}){suffix}"
+        if not candidate.exists():
+            return candidate
+    raise OSError(f"Could not find a free name for {name}")
+
+
 def _clipboard() -> str:
     if _MAC:
         return (
@@ -1205,6 +1485,143 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         _open_path(str(p))  # a non-executable file the user searched for
         return f"Opened {p.name}."
 
+    if name == "create_docx":
+        title = str(args.get("title") or "").strip()[:200]
+        content = "" if args.get("content") is None else str(args.get("content"))
+        if not title and not content.strip():
+            return "I need a title or some content for the document."
+        if not title:
+            title = "Ultron Document"
+        if len(content) > 500_000:
+            return "That document is too large (max 500,000 characters)."
+        folder, err = _resolve_folder(args.get("folder"), "Documents", create=True)
+        if err or folder is None:
+            return err or "I couldn't use that folder."
+        wanted = _requested_docx_name(said) or args.get("filename") or title
+        fname = _clean_filename(wanted, ".docx")
+        if not fname or fname == ".docx":
+            fname = _clean_filename(title, ".docx")
+        if _SECRET_FILE.search(fname.lower()):
+            return "I won't create a file with a secret-looking name."
+        target = folder / fname
+        payload = {
+            "title": title,
+            "content": content,
+            "folder": str(folder),
+            "filename": fname,
+        }
+        if target.exists():
+            recent = _RECENT_DOCX.get(str(target))
+            if (
+                recent
+                and recent[0] == title
+                and recent[1] == content
+                and time.time() - recent[2] < 120
+            ):
+                return f"{fname} was already created at {_show(target)}."
+            return {
+                "confirm": f"{fname} already exists in {_show(folder)}. Say yes to replace it, or cancel.",
+                "action": "create_docx",
+                "args": payload,
+            }
+        try:
+            _write_docx_file(target, title, content)
+        except Exception as exc:
+            return f"Could not create the Word document: {exc}"
+        _RECENT_DOCX[str(target)] = (title, content, time.time())
+        return f"Created Word document {_show(target)}."
+
+    if name == "write_file":
+        filename = _clean_filename(args.get("filename"))
+        if not filename:
+            return "I need a filename."
+        if _SECRET_FILE.search(filename.lower()):
+            return "I won't create a file with a secret-looking name."
+        content = "" if args.get("content") is None else str(args.get("content"))
+        if len(content) > 500_000:
+            return "That file is too large (max 500,000 characters)."
+        folder, err = _resolve_folder(args.get("folder"), "Documents", create=True)
+        if err or folder is None:
+            return err or "I couldn't use that folder."
+        target = folder / filename
+        payload = {
+            "filename": filename,
+            "content": content,
+            "folder": str(folder),
+        }
+        if target.exists():
+            return {
+                "confirm": f"{filename} already exists in {_show(folder)}. Say yes to replace it, or cancel.",
+                "action": "write_file",
+                "args": payload,
+            }
+        try:
+            target.write_text(content, encoding="utf-8")
+        except OSError as exc:
+            return f"Could not write the file: {exc}"
+        return f"Saved {_show(target)}."
+
+    if name == "read_document":
+        try:
+            p = _LAST_FILES[int(args.get("number")) - 1]
+        except (TypeError, ValueError, IndexError):
+            return "Use a number from the last find_files result (search first)."
+        if not p.is_file():
+            return f"{p.name} is no longer there."
+        if _SECRET_FILE.search(p.name.lower()):
+            return "I won't read secret-looking files."
+        try:
+            max_chars = int(args.get("max_chars") or 6000)
+        except (TypeError, ValueError):
+            max_chars = 6000
+        max_chars = max(500, min(max_chars, 20000))
+        text = _extract_document(p, max_chars)
+        if text.startswith(
+            (
+                "Could not read",
+                "PDF reading is not installed",
+                "The PDF has no selectable",
+                "I can't read",
+                "The document has no readable",
+            )
+        ):
+            return text
+        return _untrusted(
+            f"the document {_show(p)}",
+            {
+                "file": _show(p),
+                "modified": f"{datetime.fromtimestamp(p.stat().st_mtime):%d %b %Y %H:%M}",
+                "size_kb": round(p.stat().st_size / 1024),
+                "text": text,
+            },
+        )
+
+    if name == "organize_files":
+        folder, err = _resolve_folder(
+            args.get("folder") or "Downloads", "Downloads", create=False
+        )
+        if err or folder is None:
+            return err or "I couldn't use that folder."
+        plan = _organize_plan(folder)
+        if not plan:
+            return f"No files to organize in {_show(folder)}."
+        counts: dict[str, int] = {}
+        for item in plan:
+            counts[item["category"]] = counts.get(item["category"], 0) + 1
+        breakdown = ", ".join(f"{k} ({v})" for k, v in sorted(counts.items()))
+        preview = ", ".join(item["name"] for item in plan[:5])
+        if len(plan) > 5:
+            preview += "..."
+        return {
+            "confirm": (
+                f"I found {len(plan)} files in {_show(folder)}: {breakdown}. "
+                f"Examples: {preview}. Say yes to sort them into category "
+                "subfolders, or cancel."
+            ),
+            "action": "organize_files",
+            "args": {"folder": str(folder), "plan": plan},
+        }
+
     if name == "read_clipboard":
         if not _asked(said, r"\b(clipboard|copied|copy|paste)\b"):
             return "Only read the clipboard when the user asks about what they copied."
@@ -1265,6 +1682,74 @@ def execute(action: str, args: dict[str, Any]) -> str:
             return f"{dest.name} already exists in {args['to']}; I didn't overwrite it."
         shutil.move(str(src), str(dest))
         return f"Moved {src.name} to {args['to']}."
+    if action in ("create_docx", "write_file"):
+        folder, err = _resolve_folder(args.get("folder"), "Documents", create=True)
+        if err or folder is None:
+            return err or "I couldn't use that folder."
+        fname = _clean_filename(args.get("filename"))
+        if not fname or _SECRET_FILE.search(fname.lower()):
+            return "That filename is not allowed."
+        target = folder / fname
+        if action == "create_docx":
+            try:
+                _write_docx_file(
+                    target,
+                    str(args.get("title") or target.stem),
+                    str(args.get("content") or ""),
+                )
+            except Exception as exc:
+                return f"Could not create the Word document: {exc}"
+            _RECENT_DOCX[str(target)] = (
+                str(args.get("title") or target.stem),
+                str(args.get("content") or ""),
+                time.time(),
+            )
+            return f"Created Word document {_show(target)}."
+        try:
+            target.write_text(str(args.get("content") or ""), encoding="utf-8")
+        except OSError as exc:
+            return f"Could not write the file: {exc}"
+        return f"Saved {_show(target)}."
+    if action == "organize_files":
+        folder, err = _resolve_folder(args.get("folder"), "Downloads", create=False)
+        if err or folder is None:
+            return err or "I couldn't use that folder."
+        base = folder.resolve()
+        moved = skipped = 0
+        counts: dict[str, int] = {}
+        for item in args.get("plan") or []:
+            if not isinstance(item, dict):
+                continue
+            src = Path(str(item.get("path") or ""))
+            category = str(item.get("category") or "Other")
+            cat_dir = (
+                category
+                if category in _CATEGORIES or category == "Other"
+                else "Other"
+            )
+            try:
+                if not src.exists() or src.is_symlink() or not src.is_file():
+                    skipped += 1
+                    continue
+                if src.resolve().parent != base:
+                    skipped += 1
+                    continue
+                if _SECRET_FILE.search(src.name.lower()):
+                    skipped += 1
+                    continue
+                dest_dir = base / cat_dir
+                dest_dir.mkdir(exist_ok=True)
+                shutil.move(str(src), str(_unique_dest(dest_dir, src.name)))
+                moved += 1
+                counts[cat_dir] = counts.get(cat_dir, 0) + 1
+            except OSError:
+                skipped += 1
+        if moved == 0:
+            extra = f" {skipped} skipped." if skipped else ""
+            return f"I didn't move any files.{extra}"
+        summary = ", ".join(f"{k} ({v})" for k, v in sorted(counts.items()))
+        extra = f" {skipped} skipped." if skipped else ""
+        return f"Organized {moved} files in {_show(base)}: {summary}.{extra}"
     if action == "power":
         if _MAC:
             if args["action"] == "sleep":
