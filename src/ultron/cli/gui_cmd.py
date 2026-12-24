@@ -309,6 +309,11 @@ def stop_frontend(*, state: dict | None = None) -> int | None:
 def _port_free(port: int) -> bool:
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            # A previous Vite connection can leave the port in TIME_WAIT for a
+            # short time after a restart. POSIX allows rebinding over that
+            # state, while an active listener still makes bind fail.
+            if os.name != "nt":
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             probe.bind(("127.0.0.1", port))
     except OSError:
         return False
@@ -526,6 +531,17 @@ def gui(frontend_port: int, api_port: int, no_server: bool, no_browser: bool) ->
         )
         if server.returncode != 0:
             raise click.ClickException("Could not start the Ultron API server.")
+        # Start Vite only after the API answers, so an open HUD tab does not
+        # reload into connection errors during startup.
+        api_deadline = time.monotonic() + 90
+        while time.monotonic() < api_deadline and not _api_healthy(api_port):
+            time.sleep(0.3)
+        if not _api_healthy(api_port):
+            raise click.ClickException(
+                f"The Ultron API server did not become ready on port {api_port}. "
+                f"Check {DEFAULT_CONFIG_DIR / 'server.log'}, then run "
+                "'ultron gui' again."
+            )
 
     env = os.environ.copy()
     # Let browser requests use Vite's same-origin proxy at any frontend port.

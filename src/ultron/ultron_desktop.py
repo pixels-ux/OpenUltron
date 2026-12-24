@@ -223,6 +223,16 @@ def _is_ultron(port: int) -> bool:
         return False
 
 
+def _api_ready(port: int) -> bool:
+    try:
+        return (
+            httpx.get(f"http://127.0.0.1:{port}/health", timeout=2).status_code
+            == 200
+        )
+    except httpx.HTTPError:
+        return False
+
+
 def _is_hud(port: int) -> bool:
     try:
         return (
@@ -278,15 +288,19 @@ def ensure_services() -> None:
     if not _port_open(20128):
         omni = _omniroute_cmd()
         if omni:
-            log.info("Starting OmniRoute")
+            log.info("Starting OmniRoute on port 20128")
+            omni_env = os.environ.copy()
+            omni_env["PORT"] = "20128"
+            omni_env.setdefault("OMNIROUTE_SERVER_HOST", "127.0.0.1")
             try:
                 _CHILDREN.append(
                     subprocess.Popen(
-                        [omni, "--no-open"],  # nosemgrep
+                        [omni, "serve", "--port", "20128", "--no-open"],  # nosemgrep
                         cwd=Path.home(),
                         stdout=out,
                         stderr=out,
                         creationflags=NOWIN,
+                        env=omni_env,
                     )
                 )
             except OSError as exc:
@@ -883,27 +897,34 @@ def open_hud(listen: bool = False, settings: bool = False) -> None:
             params.append("settings=1")
         suffix = "?" + "&".join(params) if params else ""
         url = HUD + suffix
-        env = os.environ.get("ULTRON_HUD_PORT", "")
-        ports = [int(env)] if env.isdigit() else list(range(5173, 5183))
-        try:
-            api_port = int(API.rsplit(":", 1)[1].split("/")[0])
-        except (ValueError, IndexError):
-            api_port = None
-        if api_port is not None and api_port not in ports:
-            ports.append(api_port)
-        hud_port = globals().get("HUD_PORT")
-        if isinstance(hud_port, int) and hud_port in ports:
-            ports.remove(hud_port)
-            ports.insert(0, hud_port)
         found = None
         for _ in range(90):
-            found = next((p for p in ports if _is_hud(p)), None)
-            if found:
+            env = os.environ.get("ULTRON_HUD_PORT", "")
+            ports = [int(env)] if env.isdigit() else list(range(5173, 5183))
+            try:
+                api_port = int(API.rsplit(":", 1)[1].split("/")[0])
+            except (ValueError, IndexError):
+                api_port = None
+            if api_port is not None and api_port not in ports:
+                ports.append(api_port)
+            hud_port = globals().get("HUD_PORT")
+            if isinstance(hud_port, int) and hud_port in ports:
+                ports.remove(hud_port)
+                ports.insert(0, hud_port)
+            candidate = next((p for p in ports if _is_hud(p)), None)
+            if candidate and (
+                api_port is None
+                or candidate == api_port
+                or _api_ready(api_port)
+            ):
+                found = candidate
                 url = f"http://localhost:{found}/ultron{suffix}"
                 break
             time.sleep(1)
         if found is None:
-            log.warning("Ultron HUD did not answer; opening %s", url)
+            log.warning("Ultron HUD or server did not answer; opening %s", url)
+        if not listen and not settings and _focus_hud():
+            return
         if EDGE:  # fixed exe paths, arg lists, no shell (semgrep false positive)
             subprocess.Popen(
                 [str(EDGE), f"--app={url}", "--window-size=1280,820"],  # nosemgrep

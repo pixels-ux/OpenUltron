@@ -35,7 +35,13 @@ def test_gui_custom_ports_use_project_root_and_same_origin_proxy(
         ) as run,
         mock.patch.object(gui_cmd.subprocess, "Popen", return_value=process) as popen,
         mock.patch.object(gui_cmd, "_FrontendOwner") as owner_type,
-        mock.patch.object(gui_cmd, "_api_healthy", return_value=False),
+        mock.patch.object(
+            gui_cmd,
+            "_api_healthy",
+            # First call checks for an existing API; the next ones confirm the
+            # server is ready before Vite starts, then the watch loop breaks.
+            side_effect=[False] + [True] * 20,
+        ) as api_healthy,
         mock.patch.object(
             gui_cmd, "_wait_for_port", return_value=True
         ) as wait_for_port,
@@ -88,6 +94,7 @@ def test_gui_custom_ports_use_project_root_and_same_origin_proxy(
         timeout=90,
     )
     open_browser.assert_not_called()
+    assert api_healthy.call_count >= 2
     process.wait.assert_called_once_with(timeout=gui_cmd._API_POLL_SECONDS)
     owner_type.return_value.shutdown.assert_called_once_with()
 
