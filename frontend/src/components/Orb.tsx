@@ -6,11 +6,13 @@ import { OrbParams, demoFrame, resolveOrbState, type OrbState } from '../lib/orb
 import type { OrbMode } from '../lib/orbSettings';
 
 /** The bare orb canvas: neural dust orb (WebGL) or the classic synapse web (2D). */
-export function OrbVisual({ accentColor, mode, bare = false, white = false }: { accentColor: string; mode: OrbMode; bare?: boolean; white?: boolean }) {
+export function OrbVisual({ accentColor, mode, bare = false, white = false, musicPlaying = false }: { accentColor: string; mode: OrbMode; bare?: boolean; white?: boolean; musicPlaying?: boolean }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const orbState = useAppStore((s) => s.orbState);
   const stateRef = useRef(orbState);
   stateRef.current = orbState;
+  const musicRef = useRef(musicPlaying);
+  musicRef.current = musicPlaying;
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -63,7 +65,17 @@ export function OrbVisual({ accentColor, mode, bare = false, white = false }: { 
         canvas.width = canvas.height = Math.round(size * dpr);
       }
 
-      const level = tour ? tour.amp : isIdleBreath ? idleAmp : os.level;
+      const music = musicRef.current && !tour;
+      const beat = music
+        ? Math.pow(0.5 + 0.5 * Math.sin((t / 1000) * Math.PI * 2 * 1.9), 2)
+        : 0;
+      const groove = music
+        ? 0.5 + 0.5 * Math.sin((t / 1000) * Math.PI * 2 * 0.95 + 0.6)
+        : 0;
+      const baseLevel = tour ? tour.amp : isIdleBreath ? idleAmp : os.level;
+      const level = music
+        ? Math.min(1, Math.max(baseLevel, 0.2 + 0.58 * beat + 0.12 * groove))
+        : baseLevel;
       if (orb && !orb.contextLost) {
         orb.render({
           t: t / 1000,
@@ -89,7 +101,9 @@ export function OrbVisual({ accentColor, mode, bare = false, white = false }: { 
         fire(mesh, p === 'thinking' ? 14 : p === 'idle' ? 2 : 8, 6);
         lastPhase = p;
       }
-      const rate = p === 'thinking' ? 0.45 : p === 'idle' ? 0.012 : 0.03 + level * 0.9;
+      const rate = music
+        ? 0.22 + 0.7 * beat
+        : p === 'thinking' ? 0.45 : p === 'idle' ? 0.012 : 0.03 + level * 0.9;
       if (Math.random() < rate) fire(mesh, 1 + Math.floor(level * 3), 4);
       drawSphere(g, mesh, c, size * 0.26, t, Math.min(1, level), accentColor);
     };
@@ -105,7 +119,7 @@ export function OrbVisual({ accentColor, mode, bare = false, white = false }: { 
     <canvas
       key={mode}
       ref={canvasRef}
-      className="jv-canvas"
+      className={`jv-canvas${musicPlaying && !orbState.demo ? ' orb-vibing' : ''}`}
       style={{ position: 'absolute', inset: 0, width: '100%', height: '100%' }}
     />
   );

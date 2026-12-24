@@ -13,6 +13,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import math
 import os
 import threading
 import time
@@ -606,14 +607,39 @@ def _web_phase(name: str) -> str:
     return "idle"
 
 
+def _web_orb_base() -> str:
+    """Base URL for the orb page: the live HUD when running, else the API."""
+    explicit = os.environ.get("ULTRON_HUD_URL", "").strip()
+    if explicit:
+        return explicit.rstrip("/")
+    ports: list[int] = []
+    env_port = os.environ.get("ULTRON_HUD_PORT", "").strip()
+    if env_port.isdigit():
+        ports.append(int(env_port))
+    ports.extend(range(5173, 5183))
+    try:
+        import httpx
+    except Exception:
+        return _api_base()
+    for port in ports:
+        try:
+            r = httpx.get(f"http://127.0.0.1:{port}/", timeout=0.25)
+            if "<title>Ultron</title>" in r.text:
+                return f"http://127.0.0.1:{port}"
+        except Exception:
+            continue
+    return _api_base()
+
+
 def _web_orb_url(
     accent_color: str,
     orb_mode: str,
     white: bool,
     demo: bool,
     phase: str,
+    music: bool = False,
 ) -> str:
-    base = str(os.environ.get("ULTRON_HUD_URL") or _api_base()).rstrip("/")
+    base = _web_orb_base()
     query = urlencode(
         {
             "accent": accent_color,
@@ -621,6 +647,7 @@ def _web_orb_url(
             "white": "1" if white else "0",
             "demo": "1" if demo else "0",
             "phase": phase,
+            "music": "1" if music else "0",
         }
     )
     return f"{base}/orbit-orb?{query}"
@@ -1075,7 +1102,7 @@ class HoverPanel:
                 lambda title=label: self._activate(title),
             )
             btn.setAlignment_(NSTextAlignmentLeft)
-            btn.setFont_(NSFont.systemFontOfSize_(11))
+            btn.setFont_(NSFont.systemFontOfSize_(10.5 if len(label) > 15 else 11))
             sec.addSubview_(btn)
 
         # Orb look section: a tidy two-column grid
@@ -1087,7 +1114,7 @@ class HoverPanel:
             sec.addSubview_(
                 self._label(
                     col * (cell_w + 12),
-                    row_y + 28,
+                    row_y + 30,
                     cell_w,
                     14,
                     text,
@@ -1590,6 +1617,7 @@ class Orb:
                     white,
                     bool(orb["demo"]),
                     _web_phase(name),
+                    bool(state.get("music_playing")),
                 ),
                 NSMakeRect(0, 0, size_px, size_px),
             )
@@ -1669,7 +1697,14 @@ class Orb:
         if getattr(self, "fade_view", None) is not None:
             self.fade_view.setFrame_(frame)
 
-    def _sync_web(self, orb, mode: str, white: bool, shown_name: str) -> None:
+    def _sync_web(
+        self,
+        orb,
+        mode: str,
+        white: bool,
+        shown_name: str,
+        music: bool = False,
+    ) -> None:
         payload = {
             "accentColor": _web_accent(orb["accent"], mode, white),
             "mode": orb["mode"],
@@ -1677,6 +1712,7 @@ class Orb:
             "demo": bool(orb["demo"]),
             "phase": _web_phase(shown_name),
             "level": 0,
+            "musicPlaying": bool(music),
         }
         now = time.monotonic()
         if (
@@ -1747,6 +1783,7 @@ class Orb:
         self.edge.hide()
         dragging = bool(getattr(self.view, "_dragging", False))
         dropped = time.monotonic() - getattr(self.view, "_last_drop", 0.0) < 1.0
+        base_x, base_y = self._pos_top
         if not dragging:
             if orb["position"] != "free" and not dropped:
                 px, py = orb_position(
@@ -1763,15 +1800,18 @@ class Orb:
                 else:
                     px, py = self._pos_top
             self._place(px, py, size_px)
+            base_x, base_y = px, py
         elif size_px != self._size:
             self._place(self._pos_top[0], self._pos_top[1], size_px)
+            base_x, base_y = self._pos_top
         shown_name = demo_state(time.monotonic()) if orb["demo"] else name
+        music = bool(state.get("music_playing")) and not orb["demo"]
         if self.web is not None:
             if not self.visible:
                 self.visible = True
                 self.panel.orderFrontRegardless()
             self.state = name
-            self._sync_web(orb, mode, white, shown_name)
+            self._sync_web(orb, mode, white, shown_name, music)
             self._update_hover(orb)
             return
         key = orb_scene_key(
@@ -1806,8 +1846,25 @@ class Orb:
             self.visible = True
             self.panel.orderFrontRegardless()
         self.state = name
-        i = self.tick if shown_name in ORB_ACTIVE else self.tick // 2
+        i = (
+            self.tick
+            if (shown_name in ORB_ACTIVE or music)
+            else self.tick // 2
+        )
         self.view.setImage_(frames[i % len(frames)])
+        if music and not dragging:
+            phase = time.monotonic()
+            dx = math.sin(phase * 2 * math.pi * 0.95) * 3.0
+            dy = -abs(math.sin(phase * 2 * math.pi * 1.9)) * 4.0
+            self.panel.setFrameOrigin_(
+                NSMakePoint(base_x + dx, sh - (base_y + dy) - size_px)
+            )
+            self._music_bounce = True
+        elif not dragging and getattr(self, "_music_bounce", False):
+            self.panel.setFrameOrigin_(
+                NSMakePoint(base_x, sh - base_y - size_px)
+            )
+            self._music_bounce = False
         self._update_hover(orb)
 
     def _on_orb_press(self) -> None:

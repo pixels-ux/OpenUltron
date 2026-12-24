@@ -10,6 +10,7 @@ type OrbView = {
   demo: boolean;
   phase: 'idle' | 'listening' | 'thinking' | 'speaking';
   level: number;
+  musicPlaying: boolean;
 };
 
 declare global {
@@ -36,6 +37,7 @@ function readParams(): OrbView {
     demo: q.get('demo') === '1',
     phase,
     level: Number.isFinite(level) ? Math.min(1, Math.max(0, level)) : 0,
+    musicPlaying: q.get('music') === '1',
   };
 }
 
@@ -83,6 +85,7 @@ export function OrbitOrbPage() {
         mode={view.mode}
         bare
         white={view.white}
+        musicPlaying={view.musicPlaying}
       />
     </div>
   );

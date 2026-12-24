@@ -22,6 +22,7 @@ import collections
 import ctypes
 import json
 import logging
+import math
 import os
 import queue
 import re
@@ -1141,6 +1142,7 @@ class Widget:
         self.frames: dict[tuple[str, str], list] = {}
         self.edge_frames: dict[str, list] = {}
         self.tick, self.press, self.shown = 0, None, None
+        self._img_bounce = False
         self._mode_key: str | None = None
         self._fade_from: str | None = None
         self._fade_start = 0.0
@@ -2086,6 +2088,20 @@ class Widget:
             show_cb.grid(row=3, column=1, sticky="ew", padx=(6, 0), pady=(0, 2))
 
             win.update_idletasks()
+            content_w = max(
+                332,
+                *(
+                    sec.winfo_reqwidth()
+                    for sec in self.hover_sections.values()
+                ),
+                head.winfo_reqwidth(),
+                tab_row.winfo_reqwidth(),
+                write_row.winfo_reqwidth(),
+                reply.winfo_reqwidth(),
+            )
+            holder.configure(width=content_w)
+            reply.configure(wraplength=content_w)
+            win.update_idletasks()
             content_h = max(
                 sec.winfo_reqheight() for sec in self.hover_sections.values()
             )
@@ -2537,6 +2553,7 @@ class Widget:
             mode_key = self._mode_key
         demo = bool(orb["demo"])
         shown_state = demo_state(time.monotonic()) if demo else state
+        music = bool(getattr(self.app, "music_playing", False)) and not demo
         visible = self.app.s.get("widget", True)
         if visible != self.shown:
             (self.win.deiconify if visible else self.win.withdraw)()
@@ -2572,7 +2589,9 @@ class Widget:
             if frames:
                 self.tick += 1
                 i = (
-                    self.tick if shown_state in self.ACTIVE else self.tick // 2
+                    self.tick
+                    if (shown_state in self.ACTIVE or music)
+                    else self.tick // 2
                 )  # calm states turn slowly
                 blended = False
                 if self._fade_from is not None:
@@ -2601,6 +2620,19 @@ class Widget:
                             blended = True
                 if not blended:
                     self.canvas.itemconfigure(self.img, image=frames[i % len(frames)])
+                if music:
+                    phase = time.monotonic()
+                    dx = math.sin(phase * 2 * math.pi * 0.95) * max(
+                        1.0, self.size_px * 0.025
+                    )
+                    dy = -abs(math.sin(phase * 2 * math.pi * 1.9)) * max(
+                        1.0, self.size_px * 0.035
+                    )
+                    self.canvas.coords(self.img, round(dx, 2), round(dy, 2))
+                    self._img_bounce = True
+                elif getattr(self, "_img_bounce", False):
+                    self.canvas.coords(self.img, 0, 0)
+                    self._img_bounce = False
         else:
             # The orb is hidden: dock a small glowing handle at the right edge.
             # It slides out when the pointer comes close, and a click opens the HUD.
@@ -2676,6 +2708,7 @@ class UltronApp:
         self.done = False
         self.s["power_mode"] = normalize_choice(self.s.get("power_mode"))
         self.effective_mode = mode_for_choice(self.s["power_mode"])
+        self.music_playing = False
 
     def _image(self, rgb):
         from PIL import Image, ImageDraw
@@ -2724,6 +2757,7 @@ class UltronApp:
                     "power_choice": normalize_choice(self.s.get("power_mode")),
                     "transparent_orb": bool(self.s.get("transparent_orb")),
                     "meeting_mode": bool(self.s.get("meeting_mode")),
+                    "music_playing": bool(getattr(self, "music_playing", False)),
                     "orb": normalize_orb_settings(self.s.get("orb")),
                     "api": API,
                 },
@@ -2863,9 +2897,25 @@ class UltronApp:
         self.effective_mode = mode_for_choice(self.s.get("power_mode"))
         self._tray_state()
 
+    def _set_music_playing(self, playing: bool) -> None:
+        playing = bool(playing)
+        if bool(getattr(self, "music_playing", False)) == playing:
+            return
+        self.music_playing = playing
+        self._tray_state()
+
+    def _sync_music_state(self) -> None:
+        try:
+            r = httpx.get(f"{API}/v1/ultron/quick_controls", timeout=1.5)
+            if r.is_success:
+                self._set_music_playing(bool(r.json().get("music_playing")))
+        except Exception:
+            pass
+
     def _quick_sync(self) -> None:
         while not self.done:
             self._merge_shared_settings()
+            self._sync_music_state()
             time.sleep(0.8)
 
     def _power_watch(self) -> None:

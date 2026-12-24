@@ -25,6 +25,7 @@ interface QuickControls {
   listening: boolean;
   private_voice: boolean;
   power_mode: string;
+  music_playing?: boolean;
   power_modes: Array<{ value: string; label: string }>;
   actions: QuickAction[];
   enabled: string[];
@@ -36,33 +37,35 @@ const ORB_CSS = `
 .orbit-orbit canvas{position:relative;width:100%;height:100%;border-radius:50%;display:block}
 .orbit-quick{animation:orb-quick-in .2s cubic-bezier(.2,.8,.2,1);transform-origin:top right}
 @keyframes orb-quick-in{from{opacity:0;transform:translateY(-5px) scale(.97)}to{opacity:1;transform:none}}
-.orbit-quick-inner{position:relative;overflow-x:hidden;overflow-y:auto;max-height:min(calc(100vh - 20px),620px);width:280px;max-width:calc(100vw - 24px);padding:14px;border-radius:16px;background:linear-gradient(160deg,rgba(30,32,42,.97),rgba(12,13,18,.97));border:1px solid rgba(255,255,255,.10);box-shadow:0 24px 64px rgba(0,0,0,.65),inset 0 0 0 1px rgba(255,255,255,.04);backdrop-filter:blur(18px) saturate(140%);color:#f2f2f6;font:13px/1.45 "Segoe UI",system-ui,sans-serif;display:flex;flex-direction:column;gap:10px;scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.16) transparent}
+.orbit-quick-inner{position:relative;box-sizing:border-box;overflow-x:hidden;overflow-y:auto;max-height:min(calc(100vh - 20px),620px);width:280px;max-width:calc(100vw - 24px);padding:14px;border-radius:16px;background:linear-gradient(160deg,rgba(30,32,42,.97),rgba(12,13,18,.97));border:1px solid rgba(255,255,255,.10);box-shadow:0 24px 64px rgba(0,0,0,.65),inset 0 0 0 1px rgba(255,255,255,.04);backdrop-filter:blur(18px) saturate(140%);color:#f2f2f6;font:13px/1.45 "Segoe UI",system-ui,sans-serif;display:flex;flex-direction:column;gap:10px;scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.16) transparent}
 .orbit-quick-inner.accent::before{content:"";position:absolute;inset:0 0 auto 0;height:2px;background:linear-gradient(90deg,transparent,var(--orb-accent,#ff2a1f),transparent);opacity:.9}
-.orbit-quick-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:2px}
-.orbit-quick-head-actions{display:flex;align-items:center;gap:4px}
-.orbit-quick-title{display:flex;align-items:center;gap:8px;font-size:11.5px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:#d7d8e0}
+.orbit-quick-inner *{box-sizing:border-box}
+.orbit-quick-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:2px;min-width:0}
+.orbit-quick-head-actions{display:flex;flex:0 0 auto;align-items:center;gap:4px}
+.orbit-quick-title{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap;font-size:11.5px;font-weight:700;line-height:1.25;letter-spacing:.14em;text-transform:uppercase;color:#d7d8e0}
 .orbit-quick-dot{width:7px;height:7px;border-radius:50%;background:var(--orb-accent,#ff2a1f);box-shadow:0 0 10px var(--orb-accent,#ff2a1f)}
 .orbit-quick-close{display:grid;place-items:center;width:26px;height:26px;padding:0;border-radius:8px;border:1px solid transparent;background:transparent;color:#9a9ca8;font-size:18px;line-height:1;cursor:pointer;transition:background .15s,color .15s,border-color .15s}
 .orbit-quick-close:hover{background:rgba(255,255,255,.08);color:#fff;border-color:rgba(255,255,255,.10)}
 .orbit-quick-section{display:flex;flex-direction:column;gap:7px;padding-top:9px;border-top:1px solid rgba(255,255,255,.07)}
 .orbit-quick-section-title{font-size:10px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:#7f8291}
 .orbit-quick-actions{display:flex;flex-wrap:wrap;gap:6px}
-.orbit-quick-action{height:28px;padding:0 10px;border-radius:8px;border:1px solid rgba(255,255,255,.09);background:rgba(255,255,255,.045);color:#e6e7ee;font:inherit;font-size:11.5px;font-weight:500;white-space:nowrap;cursor:pointer;transition:background .15s,border-color .15s,color .15s}
+.orbit-quick-action{height:auto;min-height:28px;max-width:100%;padding:4px 10px;border-radius:8px;border:1px solid rgba(255,255,255,.09);background:rgba(255,255,255,.045);color:#e6e7ee;font:inherit;font-size:11.5px;font-weight:500;line-height:1.25;white-space:normal;overflow-wrap:anywhere;cursor:pointer;transition:background .15s,border-color .15s,color .15s}
 .orbit-quick-action:hover{background:color-mix(in srgb,var(--orb-accent,#ff2a1f) 16%,rgba(255,255,255,.05));border-color:color-mix(in srgb,var(--orb-accent,#ff2a1f) 50%,transparent);color:#fff}
-.orbit-quick-row{display:grid;grid-template-columns:66px minmax(0,1fr);align-items:center;gap:10px;min-height:34px}
-.orbit-quick-label{font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:#8f92a1}
+.orbit-quick-row{display:grid;grid-template-columns:72px minmax(0,1fr);align-items:center;gap:8px;min-height:34px;min-width:0}
+.orbit-quick-label{min-width:0;font-size:10.5px;font-weight:600;line-height:1.3;letter-spacing:.05em;text-transform:uppercase;color:#8f92a1;overflow-wrap:break-word}
 .orbit-quick-row select{width:100%;height:34px;padding:0 30px 0 10px;border-radius:10px;border:1px solid rgba(255,255,255,.10);background-color:rgba(255,255,255,.055);background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%239a9ca8' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 10px center;appearance:none;-webkit-appearance:none;color:#f2f2f6;font:inherit;font-size:12.5px;cursor:pointer;transition:border-color .15s,background-color .15s;outline:none}
 .orbit-quick-row select:hover:not(:disabled){background-color:rgba(255,255,255,.08);border-color:rgba(255,255,255,.16)}
 .orbit-quick-row select:disabled{opacity:.55;cursor:default}
 .orbit-quick-row select:focus-visible{border-color:var(--orb-accent,#ff2a1f);box-shadow:0 0 0 3px color-mix(in srgb,var(--orb-accent,#ff2a1f) 22%,transparent)}
 .orbit-quick-row select option{background:#171922;color:#f2f2f6}
-.orbit-quick-check{display:flex;align-items:center;gap:9px;min-height:34px;padding:0 10px;border-radius:10px;border:1px solid rgba(255,255,255,.08);background:rgba(255,255,255,.035);font-size:12.5px;color:#e6e6ec;cursor:pointer;user-select:none}
+.orbit-quick-check{display:flex;align-items:center;gap:9px;width:100%;min-width:0;min-height:34px;padding:6px 10px;border-radius:10px;border:1px solid rgba(255,255,255,.08);background:rgba(255,255,255,.035);font-size:12.5px;line-height:1.3;color:#e6e6ec;cursor:pointer;user-select:none;overflow-wrap:anywhere}
+.orbit-quick-check span{min-width:0;overflow-wrap:anywhere}
 .orbit-quick-check:hover{background:rgba(255,255,255,.06)}
-.orbit-quick-check input{width:16px;height:16px;margin:0;accent-color:var(--orb-accent,#ff2a1f);cursor:pointer}
-.orbit-quick-btn{display:flex;align-items:center;justify-content:center;height:34px;padding:0 12px;border-radius:10px;border:1px solid rgba(255,255,255,.10);background:rgba(255,255,255,.055);color:#eceef5;font:inherit;font-size:12.5px;font-weight:600;cursor:pointer;transition:background .15s,border-color .15s}
+.orbit-quick-check input{flex:0 0 16px;width:16px;height:16px;margin:0;accent-color:var(--orb-accent,#ff2a1f);cursor:pointer}
+.orbit-quick-btn{display:flex;align-items:center;justify-content:center;height:auto;min-height:34px;min-width:0;padding:6px 10px;border-radius:10px;border:1px solid rgba(255,255,255,.10);background:rgba(255,255,255,.055);color:#eceef5;font:inherit;font-size:12.5px;font-weight:600;line-height:1.25;white-space:normal;overflow-wrap:anywhere;cursor:pointer;transition:background .15s,border-color .15s}
 .orbit-quick-btn:hover{background:color-mix(in srgb,var(--orb-accent,#ff2a1f) 16%,rgba(255,255,255,.05));border-color:color-mix(in srgb,var(--orb-accent,#ff2a1f) 50%,transparent)}
-.orbit-quick-btn-row{display:flex;gap:6px}
-.orbit-quick-btn-row .orbit-quick-btn{flex:1}
+.orbit-quick-btn-row{display:flex;align-items:stretch;gap:6px}
+.orbit-quick-btn-row .orbit-quick-btn{flex:1 1 0;min-width:0}
 .orbit-quick-range{display:flex;align-items:center;gap:10px;min-width:0}
 .orbit-quick-range input[type=range]{flex:1;min-width:0;accent-color:var(--orb-accent,#ff2a1f);cursor:pointer}
 .orbit-quick-size{flex:0 0 74px;text-align:right;font-size:12px;font-weight:600;color:#d7d8e0;font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -208,7 +211,7 @@ export function Orbit() {
 
   useEffect(() => {
     loadControls();
-    const id = setInterval(loadControls, 5000);
+    const id = setInterval(loadControls, 1500);
     return () => clearInterval(id);
   }, []);
 
@@ -548,7 +551,12 @@ export function Orbit() {
             }
           }}
         >
-          <OrbVisual accentColor={accentColor} mode={mode} white={settings.white} />
+          <OrbVisual
+            accentColor={accentColor}
+            mode={mode}
+            white={settings.white}
+            musicPlaying={Boolean(controls?.music_playing)}
+          />
         </div>
         {panelVisible && (
           <div

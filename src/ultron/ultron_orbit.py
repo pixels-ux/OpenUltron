@@ -112,6 +112,7 @@ class OrbitController:
             "private_voice": False,
             "power_mode": "auto",
             "on_battery": False,
+            "music_playing": False,
         }
         self.done = threading.Event()
         self._lock = threading.Lock()
@@ -206,6 +207,7 @@ class OrbitController:
             "meeting_mode": meeting,
             "listening": listening,
             "private_voice": bool(controls.get("private_voice")),
+            "music_playing": bool(controls.get("music_playing")),
             "orb": orb,
             "api": self.api,
         }
