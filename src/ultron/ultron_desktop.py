@@ -1178,7 +1178,13 @@ class Widget:
         self.hover_visible = False
         self.hover_show_job = None
         self.hover_hide_job = None
+        self.hover_tab = "controls"
+        self._hover_tab_hover = None
+        self._hover_tab_jobs: list[str] = []
+        self._hover_tab_token = 0
         self._hover_hot: dict[object, str] = {}
+        self._hover_bg_jobs: dict[object, int] = {}
+        self._hover_bg_gen = 0
         self._hover_fade_token = 0
         self.canvas.bind("<Enter>", self._hover_enter, add="+")
         self.canvas.bind("<Leave>", self._hover_leave, add="+")
@@ -1256,17 +1262,19 @@ class Widget:
             hover_bg, _accent = self._accent_colors()
             self._hover_hot[widget] = base_bg
             try:
-                widget.configure(bg=hover_bg)
+                start = str(widget.cget("bg"))
             except Exception:
-                pass
+                start = base_bg
+            self._animate_hover_bg(widget, start, hover_bg)
             self._hover_enter()
 
         def leave(_e=None):
             self._hover_hot.pop(widget, None)
             try:
-                widget.configure(bg=base_bg)
+                start = str(widget.cget("bg"))
             except Exception:
-                pass
+                start = base_bg
+            self._animate_hover_bg(widget, start, base_bg)
             self._hover_leave()
 
         widget.bind("<Enter>", enter, add="+")
@@ -1386,6 +1394,208 @@ class Widget:
         except Exception:
             pass
 
+    def _hex_rgb(self, value):
+        s = str(value or "").strip().lstrip("#")
+        if len(s) == 3:
+            s = "".join(ch * 2 for ch in s)
+        if len(s) != 6:
+            return None
+        try:
+            return tuple(int(s[i : i + 2], 16) for i in (0, 2, 4))
+        except ValueError:
+            return None
+
+    def _mix_hex(self, start, end, ratio):
+        a = self._hex_rgb(start)
+        b = self._hex_rgb(end)
+        if a is None or b is None:
+            return end
+        t = max(0.0, min(1.0, ratio))
+        rgb = tuple(round(a[i] + (b[i] - a[i]) * t) for i in range(3))
+        return "#%02x%02x%02x" % rgb
+
+    def _animate_hover_bg(self, widget, start_bg, end_bg, steps=4):
+        if not hasattr(self, "_hover_bg_jobs"):
+            self._hover_bg_jobs = {}
+        if not hasattr(self, "_hover_bg_gen"):
+            self._hover_bg_gen = 0
+        if self._hex_rgb(start_bg) is None or self._hex_rgb(end_bg) is None:
+            try:
+                widget.configure(bg=end_bg)
+            except Exception:
+                pass
+            return
+        job = self._hover_bg_jobs.get(widget, 0) + 1
+        self._hover_bg_jobs[widget] = job
+        gen = self._hover_bg_gen
+        if str(start_bg).lower() == str(end_bg).lower():
+            try:
+                widget.configure(bg=end_bg)
+            except Exception:
+                pass
+            return
+
+        def step(i):
+            if self._hover_bg_gen != gen:
+                return
+            if self._hover_bg_jobs.get(widget) != job:
+                return
+            if self.hover is None or not self.hover.winfo_exists():
+                return
+            color = self._mix_hex(start_bg, end_bg, i / steps)
+            try:
+                widget.configure(bg=color)
+            except Exception:
+                return
+            if i < steps:
+                self.root.after(16, lambda: step(i + 1))
+
+        step(1)
+
+    def _style_hover_tabs(self):
+        tabs = getattr(self, "hover_tab_buttons", {})
+        if not tabs:
+            return
+        hover_bg, accent = self._accent_colors()
+        base = "#22242b"
+        active = getattr(self, "hover_tab", "controls")
+        hovered = getattr(self, "_hover_tab_hover", None)
+        for key, btn in tabs.items():
+            if key == active:
+                bg = self._mix_hex(base, accent, 0.40 if key == hovered else 0.25)
+                border = accent
+                fg = "#ffffff"
+            elif key == hovered:
+                bg = hover_bg
+                border = accent
+                fg = "#ffffff"
+            else:
+                bg = base
+                border = "#343640"
+                fg = "#c9c9d1"
+            try:
+                btn.configure(
+                    bg=bg,
+                    activebackground=bg,
+                    fg=fg,
+                    highlightbackground=border,
+                    highlightcolor=border,
+                )
+            except Exception:
+                pass
+
+    def _hover_tab_enter(self, key):
+        self._hover_tab_hover = key
+        self._style_hover_tabs()
+        self._hover_enter()
+
+    def _hover_tab_leave(self, key):
+        if getattr(self, "_hover_tab_hover", None) == key:
+            self._hover_tab_hover = None
+        self._style_hover_tabs()
+        self._hover_leave()
+
+    def _blur_hover_entry(self):
+        self.hover_typing = False
+        entry = getattr(self, "hover_entry", None)
+        try:
+            if entry is not None and self.root.focus_get() is entry:
+                self.root.focus_set()
+        except Exception:
+            pass
+
+    def _select_hover_tab(self, key, animate=True):
+        sections = getattr(self, "hover_sections", {})
+        if key not in sections:
+            return
+        self._blur_hover_entry()
+        old = getattr(self, "hover_tab", "controls")
+        self.hover_tab = key
+        self._hover_tab_hover = None
+        for job in list(getattr(self, "_hover_tab_jobs", [])):
+            try:
+                self.root.after_cancel(job)
+            except Exception:
+                pass
+        self._hover_tab_jobs = []
+        self._style_hover_tabs()
+        for name, sec in sections.items():
+            if name == key:
+                x = 8 if animate and name != old else 0
+                sec.place(x=x, y=0, relwidth=1, relheight=1)
+                sec.lift()
+            else:
+                sec.place_forget()
+        if not animate or key == old:
+            return
+        self._hover_tab_token = getattr(self, "_hover_tab_token", 0) + 1
+        token = self._hover_tab_token
+
+        def slide(step):
+            if token != getattr(self, "_hover_tab_token", 0):
+                return
+            if self.hover is None or not self.hover.winfo_exists():
+                return
+            if not getattr(self, "hover_visible", False):
+                return
+            if key not in getattr(self, "hover_sections", {}):
+                return
+            p = min(1.0, step / 4)
+            ease = 1.0 - (1.0 - p) ** 2
+            x = round(8 * (1.0 - ease))
+            try:
+                sections[key].place(x=x, y=0, relwidth=1, relheight=1)
+            except Exception:
+                return
+            if step < 4:
+                job = self.root.after(16, lambda: slide(step + 1))
+                self._hover_tab_jobs.append(job)
+
+        slide(1)
+
+    def _style_option(self, om):
+        bg = "#17181c"
+        om.configure(
+            bg="#22242b",
+            fg="#f2f2f4",
+            activebackground="#2b2d35",
+            activeforeground="#f2f2f4",
+            highlightthickness=1,
+            highlightbackground="#343640",
+            highlightcolor="#343640",
+            bd=0,
+            font=("Segoe UI", 9),
+            anchor="w",
+        )
+        om["menu"].configure(
+            bg=bg,
+            fg="#f2f2f4",
+            activebackground="#2b2d35",
+            activeforeground="#f2f2f4",
+        )
+
+    def _hover_in_step(self, step, token):
+        if token != getattr(self, "_hover_fade_token", 0):
+            return
+        if not getattr(self, "hover_visible", False) or self.hover is None:
+            return
+        box = getattr(self, "_hover_box", None)
+        if not box:
+            return
+        width, height, x, y = box
+        steps = 5
+        p = min(1.0, step / steps)
+        ease = 1.0 - (1.0 - p) ** 2
+        try:
+            self.hover.attributes("-alpha", 0.96 * ease)
+            self.hover.geometry(
+                f"{width}x{height}+{x + round(8 * (1.0 - ease))}+{y}"
+            )
+        except Exception:
+            return
+        if step < steps:
+            self.root.after(16, lambda: self._hover_in_step(step + 1, token))
+
     def _show_hover(self):
         import tkinter as tk
 
@@ -1398,51 +1608,75 @@ class Widget:
             self.hover = None
         if self.hover is None:
             self._hover_hot = {}
+            self._hover_bg_jobs = {}
+            self._hover_bg_gen = getattr(self, "_hover_bg_gen", 0) + 1
+            self._hover_tab_hover = None
+            if getattr(self, "hover_tab", "controls") not in (
+                "controls",
+                "actions",
+                "look",
+            ):
+                self.hover_tab = "controls"
             win = tk.Toplevel(self.root)
             win.withdraw()
             win.overrideredirect(True)
             win.attributes("-topmost", True, "-alpha", 0.96)
             bg = "#17181c"
             win.configure(bg=bg)
-            card = tk.Frame(win, bg=bg, padx=8, pady=8)
+            card = tk.Frame(win, bg=bg, padx=14, pady=14)
             card.pack()
             _hover_bg, accent = self._accent_colors()
             self.hover_typing = False
             self.hover_entry = None
             self.hover_reply = None
             self.hover_mute_btn = None
+            self.hover_dot = None
+            self.hover_tab_buttons = {}
+            self.hover_sections = {}
             self._sync_orb_vars(normalize_orb_settings(self.app.s.get("orb")))
-
-            def section(text):
-                tk.Label(
-                    card,
-                    text=text,
-                    bg=bg,
-                    fg="#8f92a1",
-                    font=("Segoe UI", 8, "bold"),
-                    anchor="w",
-                ).pack(fill="x", padx=4, pady=(8, 2))
 
             # Header
             head = tk.Frame(card, bg=bg)
             head.pack(fill="x")
+            dot = tk.Label(
+                head,
+                text="\u25cf",
+                bg=bg,
+                fg=accent,
+                font=("Segoe UI", 10),
+            )
+            dot.pack(side="left", padx=(0, 4))
+            self.hover_dot = dot
             tk.Label(
                 head,
-                text="Quick settings",
+                text="Orbit",
                 bg=bg,
-                fg="#d7d8e0",
+                fg="#f2f2f4",
                 font=("Segoe UI", 10, "bold"),
                 anchor="w",
-            ).pack(side="left", padx=4)
-            done_btn = self._tk_button(head, "Done", self._hide_hover)
-            done_btn.pack(side="right", padx=2)
-            hide_btn = self._tk_button(head, "Hide orb", self._hide_orb_click)
-            hide_btn.pack(side="right", padx=2)
+            ).pack(side="left")
+            tk.Label(
+                head,
+                text="quick settings",
+                bg=bg,
+                fg="#8f92a1",
+                font=("Segoe UI", 8),
+                anchor="w",
+            ).pack(side="left", padx=(6, 0))
+            done_btn = self._tk_button(
+                head, "Done", self._hide_hover, anchor="center"
+            )
+            done_btn.configure(padx=9)
+            done_btn.pack(side="right", padx=(4, 0))
+            hide_btn = self._tk_button(
+                head, "Hide orb", self._hide_orb_click, anchor="center"
+            )
+            hide_btn.configure(padx=9)
+            hide_btn.pack(side="right")
 
-            # Writing box with reply
-            section("Write to Ultron")
+            # Writing row and reply area
             write_row = tk.Frame(card, bg=bg)
-            write_row.pack(fill="x", padx=4, pady=(0, 2))
+            write_row.pack(fill="x", pady=(8, 2))
             entry = tk.Entry(
                 write_row,
                 bg="#0f1014",
@@ -1459,143 +1693,298 @@ class Widget:
                 write_row, "Send", self._submit_hover_write, anchor="center"
             )
             send_btn.configure(padx=10)
-            send_btn.pack(side="left", padx=(4, 0))
-            reply = tk.Label(
-                card,
-                text="Type a message and press Enter",
-                bg=bg,
-                fg="#9a9aa2",
-                font=("Segoe UI", 9),
-                justify="left",
-                anchor="w",
-                wraplength=252,
-            )
-            reply.pack(fill="x", padx=4, pady=(0, 2))
+            send_btn.pack(side="left", padx=(6, 0))
             entry.bind("<Return>", self._submit_hover_write)
             entry.bind("<FocusIn>", self._hover_focus_in)
             entry.bind("<FocusOut>", self._hover_focus_out)
             self.hover_entry = entry
+            reply = tk.Label(
+                card,
+                text="Type a message and press Enter",
+                bg=bg,
+                fg="#8f92a1",
+                font=("Segoe UI", 9),
+                justify="left",
+                anchor="w",
+                wraplength=332,
+            )
+            reply.pack(fill="x", pady=(0, 8))
             self.hover_reply = reply
             self._accent_hex = accent
 
-            # Quick actions
-            if actions:
-                section("Quick actions")
-                grid = tk.Frame(card, bg=bg)
-                grid.pack(fill="x", padx=4)
-                grid.grid_columnconfigure(0, weight=1)
-                grid.grid_columnconfigure(1, weight=1)
-                for i, (label, prompt) in enumerate(actions):
-                    btn = self._tk_button(
-                        grid, label, lambda p=prompt: self._hover_action(p)
-                    )
-                    btn.grid(
-                        row=i // 2, column=i % 2, sticky="ew", padx=2, pady=1
-                    )
+            # Tab strip
+            tab_row = tk.Frame(card, bg=bg)
+            tab_row.pack(fill="x", pady=(0, 8))
+            for i in range(3):
+                tab_row.grid_columnconfigure(i, weight=1)
+            tab_defs = (
+                ("controls", "Controls"),
+                ("actions", "Quick actions"),
+                ("look", "Orb look"),
+            )
+            for i, (key, label) in enumerate(tab_defs):
+                btn = tk.Button(
+                    tab_row,
+                    text=label,
+                    command=lambda k=key: self._select_hover_tab(k),
+                    bg="#22242b",
+                    fg="#c9c9d1",
+                    activebackground="#22242b",
+                    activeforeground="#ffffff",
+                    relief="flat",
+                    bd=0,
+                    highlightthickness=1,
+                    highlightbackground="#343640",
+                    highlightcolor="#343640",
+                    font=("Segoe UI", 9, "bold"),
+                    cursor="hand2",
+                    padx=6,
+                    pady=5,
+                )
+                btn.grid(
+                    row=0,
+                    column=i,
+                    sticky="ew",
+                    padx=(0 if i == 0 else 3, 0 if i == 2 else 3),
+                )
+                btn.bind(
+                    "<Enter>",
+                    lambda _e, k=key: self._hover_tab_enter(k),
+                    add="+",
+                )
+                btn.bind(
+                    "<Leave>",
+                    lambda _e, k=key: self._hover_tab_leave(k),
+                    add="+",
+                )
+                self.hover_tab_buttons[key] = btn
 
-            # Controls
-            section("Controls")
-            self._tk_check(
-                card,
-                "Meeting mode (text only)",
+            # Page holder and section views
+            holder = tk.Frame(card, bg=bg, width=332, height=10)
+            holder.pack(fill="x")
+            holder.pack_propagate(False)
+            for key, _label in tab_defs:
+                self.hover_sections[key] = tk.Frame(holder, bg=bg)
+
+            # Controls section
+            ctrl = self.hover_sections["controls"]
+            top = tk.Frame(ctrl, bg=bg)
+            top.pack(fill="x")
+            top.grid_columnconfigure(0, weight=1, uniform="ctrl")
+            top.grid_columnconfigure(1, weight=1, uniform="ctrl")
+            cb_meeting = self._tk_check(
+                top,
+                "Meeting mode",
                 self.meeting_var,
                 lambda: self.app.set_quick_control(
                     "meeting_mode", bool(self.meeting_var.get())
                 ),
-            ).pack(fill="x", padx=4)
-            self._tk_check(
-                card,
+            )
+            cb_meeting.grid(
+                row=0, column=0, sticky="ew", padx=(0, 3), pady=2
+            )
+            cb_white = self._tk_check(
+                top,
                 "White orb",
                 self.transparent_var,
                 lambda: self.app.set_quick_control(
                     "transparent_orb", bool(self.transparent_var.get())
                 ),
-            ).pack(fill="x", padx=4)
-            self._tk_check(
-                card,
+            )
+            cb_white.grid(row=0, column=1, sticky="ew", padx=(3, 0), pady=2)
+            cb_listen = self._tk_check(
+                top,
                 'Listen for "Ultron"',
                 self.listening_var,
                 lambda: self.app.set_quick_control(
                     "listening", bool(self.listening_var.get())
                 ),
-            ).pack(fill="x", padx=4)
-            power_by_label = {LABELS[c]: c for c in CHOICES}
-            self._tk_option(
-                card,
-                "Power",
-                self.hover_power_var,
-                [LABELS[c] for c in CHOICES],
-                lambda label: self.app.set_power_mode(power_by_label.get(label, "auto")),
             )
-            self._tk_button(
-                card, "Type a message", self._type_message_click
-            ).pack(fill="x", padx=4, pady=1)
-            btn_row = tk.Frame(card, bg=bg)
-            btn_row.pack(fill="x", padx=4, pady=1)
+            cb_listen.grid(
+                row=1, column=0, columnspan=2, sticky="ew", pady=2
+            )
+            power_row = tk.Frame(ctrl, bg=bg)
+            power_row.pack(fill="x", pady=(6, 2))
+            tk.Label(
+                power_row,
+                text="Power",
+                bg=bg,
+                fg="#c9c9d1",
+                font=("Segoe UI", 9),
+                width=6,
+                anchor="w",
+            ).pack(side="left")
+            power_by_label = {LABELS[c]: c for c in CHOICES}
+            power_opt = tk.OptionMenu(
+                power_row,
+                self.hover_power_var,
+                *[LABELS[c] for c in CHOICES],
+                command=lambda label: self.app.set_power_mode(
+                    power_by_label.get(label, "auto")
+                ),
+            )
+            self._style_option(power_opt)
+            self._hover_bind(power_opt, "#22242b")
+            power_opt.pack(side="left", fill="x", expand=True)
+            btn_row = tk.Frame(ctrl, bg=bg)
+            btn_row.pack(fill="x", pady=(8, 0))
+            for i, weight in enumerate((3, 2, 2)):
+                btn_row.grid_columnconfigure(i, weight=weight)
+            type_btn = self._tk_button(
+                btn_row, "Type a message", self._type_message_click, anchor="center"
+            )
+            type_btn.grid(row=0, column=0, sticky="ew", padx=(0, 1))
             mute_label = (
-                "Unmute Ultron" if self.app.s.get("meeting_mode") else "Mute Ultron"
+                "Unmute Ultron"
+                if self.app.s.get("meeting_mode")
+                else "Mute Ultron"
             )
             mute_btn = self._tk_button(
                 btn_row, mute_label, self._toggle_mute_click, anchor="center"
             )
-            mute_btn.pack(side="left", fill="x", expand=True, padx=(0, 2))
+            mute_btn.grid(row=0, column=1, sticky="ew", padx=1)
             open_btn = self._tk_button(
                 btn_row, "Open Ultron", self._open_ultron_click, anchor="center"
             )
-            open_btn.pack(side="left", fill="x", expand=True, padx=(2, 0))
+            open_btn.grid(row=0, column=2, sticky="ew", padx=(1, 0))
+            for compact_btn in (type_btn, mute_btn, open_btn):
+                compact_btn.configure(
+                    font=("Segoe UI", 8), padx=3, pady=3
+                )
             self.hover_mute_btn = mute_btn
 
-            # Orb look
-            section("Orb look")
+            # Quick actions section
+            act = self.hover_sections["actions"]
+            if actions:
+                grid = tk.Frame(act, bg=bg)
+                grid.pack(fill="x")
+                grid.grid_columnconfigure(0, weight=1, uniform="act")
+                grid.grid_columnconfigure(1, weight=1, uniform="act")
+                for i, (label, prompt) in enumerate(actions):
+                    btn = self._tk_button(
+                        grid, label, lambda p=prompt: self._hover_action(p)
+                    )
+                    btn.grid(
+                        row=i // 2,
+                        column=i % 2,
+                        sticky="ew",
+                        padx=(0 if i % 2 == 0 else 3, 3 if i % 2 == 0 else 0),
+                        pady=2,
+                    )
+            else:
+                tk.Label(
+                    act,
+                    text="No quick actions are enabled.",
+                    bg=bg,
+                    fg="#8f92a1",
+                    font=("Segoe UI", 9),
+                ).pack(pady=12)
+
+            # Orb look section: two-column grid
+            look = self.hover_sections["look"]
+            for i in range(2):
+                look.grid_columnconfigure(i, weight=1, uniform="look")
             accent_by_label = {v: k for k, v in ACCENT_LABELS.items()}
             mode_by_label = {v: k for k, v in ORB_MODE_LABELS.items()}
             pos_by_label = {v: k for k, v in ORB_POSITION_LABELS.items()}
-            self._tk_option(
-                card,
-                "Accent",
+
+            def look_label(row, col, text):
+                tk.Label(
+                    look,
+                    text=text,
+                    bg=bg,
+                    fg="#8f92a1",
+                    font=("Segoe UI", 8, "bold"),
+                    anchor="w",
+                ).grid(
+                    row=row,
+                    column=col,
+                    sticky="w",
+                    padx=(0 if col == 0 else 6, 6 if col == 0 else 0),
+                    pady=(4, 1),
+                )
+
+            def look_option(row, col, var, values, command):
+                om = tk.OptionMenu(look, var, *values, command=command)
+                self._style_option(om)
+                self._hover_bind(om, "#22242b")
+                om.grid(
+                    row=row,
+                    column=col,
+                    sticky="ew",
+                    padx=(0 if col == 0 else 6, 6 if col == 0 else 0),
+                    pady=(0, 4),
+                )
+
+            look_label(0, 0, "Accent")
+            look_option(
+                0,
+                0,
                 self.orb_accent_var,
                 list(ACCENT_LABELS.values()),
-                lambda label: self._orb_setting(accent=accent_by_label[label]),
+                lambda label: self._orb_setting(
+                    accent=accent_by_label[label]
+                ),
             )
-            self._tk_option(
-                card,
-                "Orb",
+            look_label(0, 1, "Orb style")
+            look_option(
+                0,
+                1,
                 self.orb_mode_var,
                 list(ORB_MODE_LABELS.values()),
                 lambda label: self._orb_setting(mode=mode_by_label[label]),
             )
-            self._tk_check(
-                card,
-                "Tour every state (demo)",
-                self.orb_demo_var,
-                lambda: self._orb_setting(demo=bool(self.orb_demo_var.get())),
-            ).pack(fill="x", padx=4)
-            self._tk_check(
-                card,
-                "Show orb",
-                self.orb_show_var,
-                lambda: self.app.set_orb_visible(bool(self.orb_show_var.get())),
-            ).pack(fill="x", padx=4)
-            self._tk_option(
-                card,
-                "Position",
+            look_label(1, 0, "Position")
+            look_option(
+                1,
+                0,
                 self.orb_position_var,
                 list(ORB_POSITION_LABELS.values()),
-                lambda label: self._orb_setting(position=pos_by_label[label]),
+                lambda label: self._orb_setting(
+                    position=pos_by_label[label]
+                ),
             )
-            self._tk_option(
-                card,
-                "Size",
+            look_label(1, 1, "Size")
+            look_option(
+                1,
+                1,
                 self.orb_size_var,
                 [name for _value, name in ORB_SIZE_CHOICES],
                 lambda label: self._orb_setting(size=size_value(label)),
             )
+            look_label(2, 0, "Demo")
+            demo_cb = self._tk_check(
+                look,
+                "Tour every state",
+                self.orb_demo_var,
+                lambda: self._orb_setting(
+                    demo=bool(self.orb_demo_var.get())
+                ),
+            )
+            demo_cb.grid(row=3, column=0, sticky="ew", padx=(0, 6), pady=(0, 2))
+            look_label(2, 1, "Visible")
+            show_cb = self._tk_check(
+                look,
+                "Show orb",
+                self.orb_show_var,
+                lambda: self.app.set_orb_visible(
+                    bool(self.orb_show_var.get())
+                ),
+            )
+            show_cb.grid(row=3, column=1, sticky="ew", padx=(6, 0), pady=(0, 2))
+
+            win.update_idletasks()
+            content_h = max(
+                sec.winfo_reqheight() for sec in self.hover_sections.values()
+            )
+            holder.configure(height=max(content_h, 120))
+            self._style_hover_tabs()
+            self._select_hover_tab(self.hover_tab, animate=False)
             win.bind("<Enter>", self._hover_enter)
             win.bind("<Leave>", self._hover_leave)
             self._bind_hover_children(win)
             self.hover = win
             self.hover_actions = actions
-        self.hover.update_idletasks()
         width = self.hover.winfo_reqwidth()
         height = self.hover.winfo_reqheight()
         wx, wy = self.win.winfo_x(), self.win.winfo_y()
@@ -1605,36 +1994,32 @@ class Widget:
             x = wx + self.size_px + 10
         x = min(max(0, x), max(0, sw - width))
         y = min(max(0, wy + (self.size_px - height) // 2), max(0, sh - height))
-        self.hover.geometry(f"{width}x{height}+{x}+{y}")
+        self._hover_box = (width, height, x, y)
+        self.hover.geometry(f"{width}x{height}+{x + 8}+{y}")
         try:
             self.hover.attributes("-alpha", 0.0)
         except Exception:
             pass
         self.hover.deiconify()
         self.hover_visible = True
-        self._hover_fade_token += 1
-        self._fade_hover(0.0, self._hover_fade_token)
-
-    def _fade_hover(self, alpha, token=None):
-        if token is not None and token != getattr(self, "_hover_fade_token", 0):
-            return
-        if not getattr(self, "hover_visible", False) or self.hover is None:
-            return
-        value = min(0.96, alpha)
-        try:
-            self.hover.attributes("-alpha", value)
-        except Exception:
-            return
-        if value < 0.96:
-            self.root.after(
-                16, lambda: self._fade_hover(value + 0.16, token)
-            )
+        self._hover_fade_token = getattr(self, "_hover_fade_token", 0) + 1
+        self._hover_in_step(0, self._hover_fade_token)
 
     def _hide_hover(self, *_args):
         self.hover_show_job = None
         self.hover_hide_job = None
         self.hover_typing = False
         self._hover_fade_token = getattr(self, "_hover_fade_token", 0) + 1
+        self._hover_tab_token = getattr(self, "_hover_tab_token", 0) + 1
+        self._hover_tab_hover = None
+        for job in list(getattr(self, "_hover_tab_jobs", [])):
+            try:
+                self.root.after_cancel(job)
+            except Exception:
+                pass
+        self._hover_tab_jobs = []
+        self._hover_bg_gen = getattr(self, "_hover_bg_gen", 0) + 1
+        self._hover_bg_jobs = {}
         for widget, base_bg in list(getattr(self, "_hover_hot", {}).items()):
             try:
                 widget.configure(bg=base_bg)
@@ -1642,6 +2027,7 @@ class Widget:
                 pass
         if hasattr(self, "_hover_hot"):
             self._hover_hot.clear()
+        self._style_hover_tabs()
         if self.hover is not None and self.hover_visible:
             self.hover.withdraw()
         self.hover_visible = False
@@ -1967,11 +2353,19 @@ class Widget:
                     self.text_entry.configure(highlightcolor=accent_hex)
                 except Exception:
                     pass
+            dot = getattr(self, "hover_dot", None)
+            if dot is not None:
+                try:
+                    dot.configure(fg=accent_hex)
+                except Exception:
+                    pass
+            self._style_hover_tabs()
             for widget in list(getattr(self, "_hover_hot", {})):
                 try:
-                    widget.configure(bg=hover_bg)
+                    current = str(widget.cget("bg"))
                 except Exception:
-                    self._hover_hot.pop(widget, None)
+                    current = hover_bg
+                self._animate_hover_bg(widget, current, hover_bg)
         orb = normalize_orb_settings(self.app.s.get("orb"))
         self._sync_orb_vars(orb)
         visible = bool(self.app.s.get("widget", True))
