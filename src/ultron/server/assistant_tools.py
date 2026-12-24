@@ -1158,7 +1158,9 @@ def _extract_document(path: Path, max_chars: int) -> str:
         ".htm",
     }:
         try:
-            text = path.read_text(encoding="utf-8", errors="replace")
+            # Read a bounded prefix only, so a huge download cannot fill memory.
+            with path.open("r", encoding="utf-8", errors="replace") as handle:
+                text = handle.read(max(max_chars * 5, 20_000))
         except OSError as exc:
             return f"Could not read the file: {exc}"
         if suffix in {".html", ".htm"}:
@@ -1504,6 +1506,8 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         if _SECRET_FILE.search(fname.lower()):
             return "I won't create a file with a secret-looking name."
         target = folder / fname
+        if target.is_symlink():
+            return f"I won't overwrite {fname} because it is a link."
         payload = {
             "title": title,
             "content": content,
@@ -1544,6 +1548,8 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         if err or folder is None:
             return err or "I couldn't use that folder."
         target = folder / filename
+        if target.is_symlink():
+            return f"I won't overwrite {filename} because it is a link."
         payload = {
             "filename": filename,
             "content": content,
@@ -1566,6 +1572,8 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             p = _LAST_FILES[int(args.get("number")) - 1]
         except (TypeError, ValueError, IndexError):
             return "Use a number from the last find_files result (search first)."
+        if p.is_symlink():
+            return f"I won't read {p.name} because it is a link."
         if not p.is_file():
             return f"{p.name} is no longer there."
         if _SECRET_FILE.search(p.name.lower()):
@@ -1690,6 +1698,8 @@ def execute(action: str, args: dict[str, Any]) -> str:
         if not fname or _SECRET_FILE.search(fname.lower()):
             return "That filename is not allowed."
         target = folder / fname
+        if target.is_symlink():
+            return "That file is a link; I won't overwrite it."
         if action == "create_docx":
             try:
                 _write_docx_file(
