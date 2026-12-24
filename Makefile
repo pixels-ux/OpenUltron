@@ -1,4 +1,4 @@
-.PHONY: setup build test lint format
+.PHONY: setup build test lint format run run-orb
 
 # Mirrors .github/workflows/ci.yml so `make test` matches CI locally.
 
@@ -17,3 +17,9 @@ lint:
 
 format:
 	uv run ruff format src/ tests/
+
+run:
+	./scripts/start.sh desktop
+
+run-orb:
+	./scripts/start.sh orb

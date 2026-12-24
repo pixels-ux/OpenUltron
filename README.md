@@ -198,13 +198,21 @@ default_model = "ultron-free"
 
 ## 6. Run it
 
+**Fastest way (macOS / Linux):**
+
+```bash
+./start.sh
+```
+
+Or double-click **`Start Ultron.command`**. It installs missing packages on the first run, starts the server and HUD, and shows the tray icon and orb. For the orb only, run `./start.sh orb` or double-click **`Start Ultron Orb.command`**.
+
 **Windows (desktop app with the orb):**
 
 ```powershell
 .venv\Scripts\pythonw.exe -m ultron.ultron_desktop --open
 ```
 
-or double-click **`Start Ultron.cmd`**. This starts OmniRoute and the Ultron server hidden, shows the tray icon and floating orb, and opens the HUD. Right-click the orb or tray icon for options (mute mic, private offline voice, quit). Press **Cmd+Shift+Space** on macOS or **Ctrl+Shift+Space** on Windows to turn the mic on and open voice mode.
+or double-click **`Start Ultron.cmd`**. This installs missing packages on the first run, starts the server hidden, shows the tray icon and floating orb, and opens the HUD. Right-click the orb or tray icon for options (mute mic, private offline voice, quit). Press **Cmd+Shift+Space** on macOS or **Ctrl+Shift+Space** on Windows to turn the mic on and open voice mode.
 
 **Any OS (server + HUD in the browser):**
 

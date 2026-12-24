@@ -25,6 +25,7 @@ import logging
 import os
 import queue
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -167,7 +168,26 @@ def load_env() -> None:
         "UV_NO_SYNC": "1",
     }.items():
         os.environ.setdefault(k, v)
-    os.environ["PATH"] += os.pathsep + r"C:\Program Files\eSpeak NG"
+    path_parts = [p for p in os.environ.get("PATH", "").split(os.pathsep) if p]
+
+    def add_path(entry: str | Path) -> None:
+        text = str(entry)
+        if text and Path(text).is_dir() and text not in path_parts:
+            path_parts.append(text)
+
+    add_path(Path.home() / ".local" / "bin")
+    if _MAC:
+        # Finder and launchd start apps with a minimal PATH; add the usual
+        # Homebrew, uv and Cargo locations so uv/npm/whisper helpers are found.
+        for entry in ("/opt/homebrew/bin", "/usr/local/bin"):
+            add_path(entry)
+        add_path(Path.home() / ".cargo" / "bin")
+    elif sys.platform == "win32":
+        add_path(r"C:\Program Files\eSpeak NG")
+        if os.environ.get("APPDATA"):
+            add_path(Path(os.environ["APPDATA"]) / "npm")
+    if path_parts:
+        os.environ["PATH"] = os.pathsep.join(path_parts)
     try:
         for line in KEYS.read_text(encoding="utf-8-sig").splitlines():
             line = line.strip()
@@ -234,66 +254,124 @@ def _venv_cmd(name: str) -> Path:
     return ROOT / ".venv" / "Scripts" / f"{name}.exe"
 
 
-def _omniroute_cmd() -> str:
+def _omniroute_cmd() -> str | None:
+    found = shutil.which("omniroute")
+    if found:
+        return found
     if _MAC:
-        import shutil
+        return None
+    candidate = Path(os.environ.get("APPDATA", "")) / "npm" / "omniroute.cmd"
+    return str(candidate) if candidate.is_file() else None
 
-        return shutil.which("omniroute") or "omniroute"
-    return str(Path(os.environ.get("APPDATA", "")) / "npm" / "omniroute.cmd")
+
+def _has_static_hud() -> bool:
+    return (
+        Path(__file__).resolve().parent / "server" / "static" / "index.html"
+    ).is_file()
 
 
 def ensure_services() -> None:
-    """Start OmniRoute and the Ultron server (hidden) unless already running."""
+    """Start the Ultron server and HUD (hidden) unless already running."""
     global API, HUD, HUD_PORT
+    HOME_DIR.mkdir(parents=True, exist_ok=True)
     out = open(HOME_DIR / "desktop-services.log", "ab")  # noqa: SIM115 -- lives as long as the children
     if not _port_open(20128):
         omni = _omniroute_cmd()
-        log.info("Starting OmniRoute")
-        _CHILDREN.append(
-            subprocess.Popen(
-                [str(omni), "--no-open"],  # nosemgrep
-                cwd=Path.home(),
-                stdout=out,
-                stderr=out,
-                creationflags=NOWIN,
-            )
-        )
+        if omni:
+            log.info("Starting OmniRoute")
+            try:
+                _CHILDREN.append(
+                    subprocess.Popen(
+                        [omni, "--no-open"],  # nosemgrep
+                        cwd=Path.home(),
+                        stdout=out,
+                        stderr=out,
+                        creationflags=NOWIN,
+                    )
+                )
+            except OSError as exc:
+                log.warning(
+                    "Could not start OmniRoute (%s); using the local fallback", exc
+                )
+        else:
+            log.info("OmniRoute is not installed; using the local fallback")
     port = _api_port()
     API = f"http://127.0.0.1:{port}"
-    HUD_PORT = _pick_port(5173, _is_hud, "ULTRON_HUD_PORT")
-    HUD = f"http://localhost:{HUD_PORT}/ultron"
-    if (port, HUD_PORT) != (8000, 5173):
-        log.info(
-            "Default ports are used by another app; Ultron uses API %d, HUD %d",
-            port,
-            HUD_PORT,
-        )
     api_up = _port_open(port)
-    if not api_up or not _is_hud(HUD_PORT):  # API up but HUD down: start the HUD only
-        log.info("Starting Ultron %s", "HUD" if api_up else "server")
-        _CHILDREN.append(
-            subprocess.Popen(
-                [
-                    str(_venv_cmd("ultron")),
-                    "gui",
-                    "--no-browser",
-                    "--api-port",
-                    str(port),
-                    "--frontend-port",
-                    str(HUD_PORT),
-                ]
-                + (["--no-server"] if api_up else []),
-                cwd=ROOT,
-                stdout=out,
-                stderr=out,
-                creationflags=NOWIN,
-            )
+    has_node = bool(shutil.which("node") and shutil.which("npm"))
+    use_static = (
+        _has_static_hud()
+        and (not api_up or _is_hud(port))
+        and (
+            not has_node
+            or os.environ.get("ULTRON_HUD_STATIC", "").strip() == "1"
         )
-    for _ in range(180):
-        if _port_open(20128) and _port_open(port):
+    )
+    service_proc = None
+    if use_static:
+        HUD_PORT = port
+        HUD = f"http://localhost:{port}/ultron"
+        if not api_up:
+            log.info("Starting Ultron server with the built HUD on port %d", port)
+            try:
+                service_proc = subprocess.Popen(
+                    [str(_venv_cmd("ultron")), "serve", "--port", str(port)],
+                    cwd=ROOT,
+                    stdout=out,
+                    stderr=out,
+                    creationflags=NOWIN,
+                )
+                _CHILDREN.append(service_proc)
+            except OSError:
+                log.exception("Could not start the Ultron server")
+                return
+    else:
+        HUD_PORT = _pick_port(5173, _is_hud, "ULTRON_HUD_PORT")
+        HUD = f"http://localhost:{HUD_PORT}/ultron"
+        if (port, HUD_PORT) != (8000, 5173):
+            log.info(
+                "Default ports are used by another app; Ultron uses API %d, HUD %d",
+                port,
+                HUD_PORT,
+            )
+        if not api_up or not _is_hud(HUD_PORT):  # API up but HUD down: start HUD only
+            log.info("Starting Ultron %s", "HUD" if api_up else "server")
+            try:
+                service_proc = subprocess.Popen(
+                    [
+                        str(_venv_cmd("ultron")),
+                        "gui",
+                        "--no-browser",
+                        "--api-port",
+                        str(port),
+                        "--frontend-port",
+                        str(HUD_PORT),
+                    ]
+                    + (["--no-server"] if api_up else []),
+                    cwd=ROOT,
+                    stdout=out,
+                    stderr=out,
+                    creationflags=NOWIN,
+                )
+                _CHILDREN.append(service_proc)
+            except OSError:
+                log.exception("Could not start the Ultron server and HUD")
+                return
+    for _ in range(120):
+        if _port_open(port):
+            return
+        if service_proc is not None and service_proc.poll() is not None:
+            log.warning(
+                "Ultron services exited during startup (code %s). See %s",
+                service_proc.returncode,
+                HOME_DIR / "desktop-services.log",
+            )
             return
         time.sleep(1)
-    log.warning("Services did not come up in time")
+    log.warning(
+        "Ultron server did not start in time. See %s",
+        HOME_DIR / "desktop-services.log",
+    )
 
 
 def stop_services() -> None:
@@ -805,14 +883,27 @@ def open_hud(listen: bool = False, settings: bool = False) -> None:
             params.append("settings=1")
         suffix = "?" + "&".join(params) if params else ""
         url = HUD + suffix
-        for _ in range(120):
-            env = os.environ.get("ULTRON_HUD_PORT", "")
-            ports = [int(env)] if env.isdigit() else range(5173, 5183)
-            port = next((p for p in ports if _is_hud(p)), None)
-            if port:
-                url = f"http://localhost:{port}/ultron{suffix}"
+        env = os.environ.get("ULTRON_HUD_PORT", "")
+        ports = [int(env)] if env.isdigit() else list(range(5173, 5183))
+        try:
+            api_port = int(API.rsplit(":", 1)[1].split("/")[0])
+        except (ValueError, IndexError):
+            api_port = None
+        if api_port is not None and api_port not in ports:
+            ports.append(api_port)
+        hud_port = globals().get("HUD_PORT")
+        if isinstance(hud_port, int) and hud_port in ports:
+            ports.remove(hud_port)
+            ports.insert(0, hud_port)
+        found = None
+        for _ in range(90):
+            found = next((p for p in ports if _is_hud(p)), None)
+            if found:
+                url = f"http://localhost:{found}/ultron{suffix}"
                 break
             time.sleep(1)
+        if found is None:
+            log.warning("Ultron HUD did not answer; opening %s", url)
         if EDGE:  # fixed exe paths, arg lists, no shell (semgrep false positive)
             subprocess.Popen(
                 [str(EDGE), f"--app={url}", "--window-size=1280,820"],  # nosemgrep

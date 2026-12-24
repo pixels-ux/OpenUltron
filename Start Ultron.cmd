@@ -1,5 +1,34 @@
 @echo off
-rem Opens Ultron in its own window. Starts the background app first if it is not running
-rem (tray icon near the clock + floating orb; right-click either for options).
+rem One-click launcher for Windows: tray icon, floating orb and HUD.
+rem Installs the missing Python packages on the first run.
+setlocal
 cd /d "%~dp0"
+
+set "NEED_INSTALL=0"
+if not exist ".venv\Scripts\python.exe" (
+  set "NEED_INSTALL=1"
+) else (
+  ".venv\Scripts\python.exe" -c "import ultron.ultron_desktop" >nul 2>nul
+  if errorlevel 1 set "NEED_INSTALL=1"
+)
+
+if "%NEED_INSTALL%"=="1" (
+  where uv >nul 2>nul
+  if errorlevel 1 (
+    echo Ultron is not installed yet.
+    echo Install uv from https://docs.astral.sh/uv/getting-started/installation/
+    echo Then run Start Ultron.cmd again.
+    pause
+    exit /b 1
+  )
+  echo Setting up Ultron for the first time...
+  call uv sync --no-dev --extra desktop --extra ultron-desktop
+  if errorlevel 1 (
+    echo Setup failed. Check the error above and try again.
+    pause
+    exit /b 1
+  )
+)
+
 start "" ".venv\Scripts\pythonw.exe" -m ultron.ultron_desktop --open
+endlocal
