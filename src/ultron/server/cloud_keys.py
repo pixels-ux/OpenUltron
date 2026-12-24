@@ -21,6 +21,7 @@ PROVIDERS = {
     "OPENROUTER_API_KEY": "OpenRouter",
     "ATLASCLOUD_API_KEY": "Atlas Cloud",
     "MINIMAX_API_KEY": "MiniMax",
+    "DEEPSEEK_API_KEY": "DeepSeek",
 }
 
 KEYS_FILE = get_config_dir() / "cloud-keys.env"

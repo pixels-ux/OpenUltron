@@ -6,9 +6,11 @@ import {
   deleteModel,
   fetchModels,
   preloadModel,
-  isTauri,
-  getCloudKeyStatus,
-  saveCloudKey,
+  getCloudKeys,
+  addCloudKey,
+  removeCloudKey,
+  reloadCloudEngine,
+  type CloudKeyProvider,
 } from '../lib/api';
 
 /** Popular models that users can download from the catalogue. */
@@ -80,6 +82,23 @@ const CLOUD_PROVIDERS: CloudProvider[] = [
       { id: 'atlascloud/Qwen/Qwen3-235B-A22B-Instruct-2507', desc: 'Qwen3 235B via Atlas Cloud' },
     ],
   },
+  {
+    name: 'MiniMax',
+    envKey: 'MINIMAX_API_KEY',
+    models: [
+      { id: 'MiniMax-M3', desc: 'MiniMax M3 — long context' },
+      { id: 'MiniMax-M2.7', desc: 'MiniMax M2.7 — balanced' },
+      { id: 'MiniMax-M2.5', desc: 'MiniMax M2.5 — fast' },
+    ],
+  },
+  {
+    name: 'DeepSeek',
+    envKey: 'DEEPSEEK_API_KEY',
+    models: [
+      { id: 'deepseek-v4-pro', desc: 'DeepSeek V4 Pro' },
+      { id: 'deepseek-v4-flash', desc: 'DeepSeek V4 Flash — fast' },
+    ],
+  },
 ];
 
 type Tab = 'installed' | 'catalogue' | 'cloud';
@@ -95,7 +114,7 @@ export function CommandPalette() {
   const [customModel, setCustomModel] = useState('');
   const [showKeys, setShowKeys] = useState<Record<string, boolean>>({});
   const [apiKeys, setApiKeys] = useState<Record<string, string>>({});
-  const [cloudKeyStatus, setCloudKeyStatus] = useState<Record<string, boolean>>({});
+  const [cloudKeys, setCloudKeys] = useState<CloudKeyProvider[]>([]);
   const [cloudKeyError, setCloudKeyError] = useState<string | null>(null);
   const [savingKey, setSavingKey] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -107,20 +126,16 @@ export function CommandPalette() {
   const setCommandPaletteOpen = useAppStore((s) => s.setCommandPaletteOpen);
 
   const installedIds = new Set(models.map((m) => m.id));
-  const desktopKeyStorage = isTauri();
 
-  const refreshCloudKeyStatus = useCallback(async () => {
-    if (!desktopKeyStorage) {
-      setCloudKeyStatus({});
-      return;
-    }
+  const refreshCloudKeys = useCallback(async () => {
     try {
-      setCloudKeyStatus(await getCloudKeyStatus());
+      const data = await getCloudKeys();
+      setCloudKeys(data.providers);
       setCloudKeyError(null);
     } catch (e: any) {
-      setCloudKeyError(e?.message || 'Failed to read cloud key status');
+      setCloudKeyError(e?.message || 'Failed to read cloud API keys');
     }
-  }, [desktopKeyStorage]);
+  }, []);
 
   const filtered = tab === 'installed'
     ? (query
@@ -138,8 +153,8 @@ export function CommandPalette() {
   }, []);
 
   useEffect(() => {
-    void refreshCloudKeyStatus();
-  }, [refreshCloudKeyStatus]);
+    void refreshCloudKeys();
+  }, [refreshCloudKeys]);
 
   useEffect(() => {
     setSelectedIdx(0);
@@ -227,30 +242,46 @@ export function CommandPalette() {
     setCustomModel('');
   };
 
-  const handleSaveKey = async (provider: CloudProvider, value: string) => {
-    const keyValue = value.trim();
+  const handleAddKey = async (provider: CloudProvider) => {
+    const keyValue = (apiKeys[provider.envKey] || '').trim();
+    if (!keyValue) return;
     setSavingKey(provider.envKey);
     setCloudKeyError(null);
 
     try {
-      await saveCloudKey(provider.envKey, keyValue);
+      const data = await addCloudKey(provider.envKey, keyValue);
+      setCloudKeys(data.providers);
       setApiKeys((prev) => ({ ...prev, [provider.envKey]: '' }));
-      await refreshCloudKeyStatus();
+      await reloadCloudEngine();
       useAppStore.getState().addLogEntry({
         timestamp: Date.now(), level: 'info', category: 'model',
-        message: `${provider.name} API key ${keyValue ? 'saved' : 'removed'}. Refreshing model list...`,
+        message: `${provider.name} API key added. Refreshing model list...`,
       });
       await refreshModels();
     } catch (e: any) {
-      setCloudKeyError(e?.message || `Failed to save ${provider.name} API key`);
+      setCloudKeyError(e?.message || `Failed to add ${provider.name} API key`);
     } finally {
       setSavingKey(null);
     }
   };
 
-  const handleKeyBlur = (provider: CloudProvider) => {
-    const draft = apiKeys[provider.envKey] || '';
-    if (draft.trim()) void handleSaveKey(provider, draft);
+  const handleRemoveKey = async (provider: CloudProvider, index: number) => {
+    setSavingKey(provider.envKey);
+    setCloudKeyError(null);
+    try {
+      const data = await removeCloudKey(provider.envKey, index);
+      setCloudKeys(data.providers);
+      await reloadCloudEngine();
+      useAppStore.getState().addLogEntry({
+        timestamp: Date.now(), level: 'info', category: 'model',
+        message: `Removed one ${provider.name} API key.`,
+      });
+      await refreshModels();
+    } catch (e: any) {
+      setCloudKeyError(e?.message || `Failed to remove ${provider.name} API key`);
+    } finally {
+      setSavingKey(null);
+    }
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -466,15 +497,18 @@ export function CommandPalette() {
             /* ── Cloud Models tab ── */
             <div className="px-4 py-2">
               <div className="text-[11px] mb-3" style={{ color: 'var(--color-text-tertiary)' }}>
-                {desktopKeyStorage
-                  ? 'Add your API keys to use cloud models. Keys are stored in secure desktop storage.'
-                  : 'Configure cloud provider keys in the server environment to use cloud models.'}
+                Add one or more API keys for each provider. Keys stay on this local server.
               </div>
+              {cloudKeyError && (
+                <div className="text-[11px] mb-2" style={{ color: 'var(--color-error)' }}>{cloudKeyError}</div>
+              )}
 
               {CLOUD_PROVIDERS.map((provider) => {
                 const key = apiKeys[provider.envKey] || '';
-                const hasSavedKey = !!cloudKeyStatus[provider.envKey];
-                const hasKey = hasSavedKey || !!key.trim();
+                const providerState = cloudKeys.find((p) => p.id === provider.envKey);
+                const entries = providerState?.keys ?? [];
+                const count = providerState?.count ?? 0;
+                const hasKey = count > 0;
                 const isVisible = showKeys[provider.envKey];
                 const isSaving = savingKey === provider.envKey;
 
@@ -485,10 +519,34 @@ export function CommandPalette() {
                       <span className="text-xs font-medium" style={{ color: 'var(--color-text)' }}>{provider.name}</span>
                       {hasKey && (
                         <span className="text-[10px] px-1.5 py-0.5 rounded-full" style={{ background: 'color-mix(in srgb, var(--color-success) 10%, transparent)', color: 'var(--color-success)' }}>
-                          Connected
+                          {count} {count === 1 ? 'key' : 'keys'}
                         </span>
                       )}
                     </div>
+
+                    {entries.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 mb-2 ml-5">
+                        {entries.map((entry) => (
+                          <span
+                            key={`${provider.envKey}-${entry.index}`}
+                            className="flex items-center gap-1 px-2 py-1 rounded-md text-[10px] font-mono"
+                            style={{ background: 'var(--color-bg-secondary)', color: 'var(--color-text-secondary)', border: '1px solid var(--color-border)' }}
+                          >
+                            ••••{entry.last4}
+                            <button
+                              type="button"
+                              onClick={() => void handleRemoveKey(provider, entry.index)}
+                              disabled={isSaving}
+                              title="Remove this key"
+                              className="cursor-pointer"
+                              style={{ color: 'var(--color-error)', opacity: isSaving ? 0.5 : 1 }}
+                            >
+                              <X size={9} />
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
 
                     {/* API key input */}
                     <div className="flex gap-1.5 mb-2">
@@ -498,11 +556,17 @@ export function CommandPalette() {
                           type={isVisible ? 'text' : 'password'}
                           value={key}
                           onChange={(e) => setApiKeys((prev) => ({ ...prev, [provider.envKey]: e.target.value }))}
-                          onBlur={() => handleKeyBlur(provider)}
-                          placeholder={hasSavedKey ? 'Saved in secure storage' : provider.envKey}
-                          disabled={!desktopKeyStorage || isSaving}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              void handleAddKey(provider);
+                            }
+                          }}
+                          placeholder={hasKey ? 'Add another key' : 'Paste API key'}
+                          disabled={isSaving}
                           className="flex-1 text-xs px-2 py-1.5 bg-transparent outline-none font-mono"
                           style={{ color: 'var(--color-text)' }}
+                          autoComplete="off"
                         />
                         <button
                           onClick={() => setShowKeys((prev) => ({ ...prev, [provider.envKey]: !prev[provider.envKey] }))}
@@ -511,16 +575,18 @@ export function CommandPalette() {
                           {isVisible ? <EyeOff size={12} /> : <Eye size={12} />}
                         </button>
                       </div>
-                      {hasSavedKey && (
-                        <button
-                          onClick={() => handleSaveKey(provider, '')}
-                          disabled={isSaving}
-                          className="px-2 py-1 rounded-lg text-[10px] cursor-pointer"
-                          style={{ color: 'var(--color-error)', border: '1px solid var(--color-error)', opacity: isSaving ? 0.5 : 1 }}
-                        >
-                          {isSaving ? 'Saving' : 'Remove'}
-                        </button>
-                      )}
+                      <button
+                        onClick={() => void handleAddKey(provider)}
+                        disabled={isSaving || !key.trim()}
+                        className="px-2 py-1 rounded-lg text-[10px] cursor-pointer"
+                        style={{
+                          color: 'var(--color-text)',
+                          border: '1px solid var(--color-border)',
+                          opacity: isSaving || !key.trim() ? 0.5 : 1,
+                        }}
+                      >
+                        {isSaving ? 'Saving' : 'Add'}
+                      </button>
                     </div>
 
                     {/* Models for this provider (only show if key is set) */}

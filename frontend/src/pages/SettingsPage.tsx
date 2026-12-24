@@ -29,10 +29,15 @@ import {
   setInferenceSource,
   getCloudKeyStatus,
   saveCloudKey,
+  getCloudKeys,
+  addCloudKey,
+  removeCloudKey,
+  reloadCloudEngine,
   fetchToolCredentialStatus,
   saveToolCredentials,
   deleteToolCredential,
   isTauri,
+  type CloudKeyProvider,
   type InferenceSource,
   type MemoryStats,
 } from '../lib/api';
@@ -168,37 +173,169 @@ function ApiKeyInput({
   );
 }
 
-function CloudProviderStatus({ label, keyName }: { label: string; keyName: string }) {
-  const [hasKey, setHasKey] = useState(false);
-  const desktopKeyStorage = isTauri();
+function CloudKeysManager() {
+  const [providers, setProviders] = useState<CloudKeyProvider[]>([]);
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
 
   const refresh = useCallback(async () => {
-    if (!desktopKeyStorage) {
-      setHasKey(false);
-      return;
-    }
     try {
-      const status = await getCloudKeyStatus();
-      setHasKey(!!status[keyName]);
-    } catch {
-      setHasKey(false);
+      const data = await getCloudKeys();
+      setProviders(data.providers);
+      setError('');
+    } catch (e: any) {
+      setError(e?.message || 'Could not read API keys');
+    } finally {
+      setLoading(false);
     }
-  }, [desktopKeyStorage, keyName]);
+  }, []);
 
   useEffect(() => {
     void refresh();
-    window.addEventListener(CLOUD_KEY_STATUS_CHANGED, refresh);
-    return () => window.removeEventListener(CLOUD_KEY_STATUS_CHANGED, refresh);
   }, [refresh]);
 
+  const flash = (message: string) => {
+    setNotice(message);
+    setTimeout(() => setNotice(''), 2000);
+  };
+
+  const save = async (provider: string) => {
+    const value = (drafts[provider] || '').trim();
+    if (!value) return;
+    setBusy(provider);
+    setError('');
+    try {
+      const data = await addCloudKey(provider, value);
+      setProviders(data.providers);
+      setDrafts((prev) => ({ ...prev, [provider]: '' }));
+      window.dispatchEvent(new Event(CLOUD_KEY_STATUS_CHANGED));
+      await reloadCloudEngine();
+      flash('Key added');
+    } catch (e: any) {
+      setError(e?.message || 'Could not add API key');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const remove = async (provider: string, index: number) => {
+    setBusy(provider);
+    setError('');
+    try {
+      const data = await removeCloudKey(provider, index);
+      setProviders(data.providers);
+      window.dispatchEvent(new Event(CLOUD_KEY_STATUS_CHANGED));
+      await reloadCloudEngine();
+      flash('Key removed');
+    } catch (e: any) {
+      setError(e?.message || 'Could not remove API key');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  if (loading) {
+    return <span className="text-xs" style={{ color: 'var(--color-text-tertiary)' }}>Loading API keys...</span>;
+  }
+
   return (
-    <span className="flex items-center gap-1 text-xs" style={{ color: 'var(--color-text-secondary)' }}>
-      <span style={{
-        width: 6, height: 6, borderRadius: '50%', display: 'inline-block',
-        background: hasKey ? 'var(--color-success)' : 'var(--color-text-tertiary)',
-      }} />
-      {label}
-    </span>
+    <div>
+      <div className="text-xs mb-3" style={{ color: 'var(--color-text-tertiary)' }}>
+        Add one or more keys for each provider. Keys stay on this local server.
+      </div>
+      {error && (
+        <div className="text-xs mb-2" style={{ color: 'var(--color-error)' }}>{error}</div>
+      )}
+      {notice && (
+        <div className="text-xs mb-2" style={{ color: 'var(--color-success)' }}>{notice}</div>
+      )}
+      {providers.map((provider) => {
+        const isBusy = busy === provider.id;
+        return (
+          <div
+            key={provider.id}
+            className="py-3"
+            style={{ borderBottom: '1px solid var(--color-border-subtle)' }}
+          >
+            <div className="flex items-center gap-2 mb-2">
+              <span style={{
+                width: 6, height: 6, borderRadius: '50%', display: 'inline-block',
+                background: provider.count > 0 ? 'var(--color-success)' : 'var(--color-text-tertiary)',
+              }} />
+              <span className="text-sm" style={{ color: 'var(--color-text)' }}>{provider.label}</span>
+              <span className="text-[10px] px-1.5 py-0.5 rounded-full"
+                style={{ background: 'var(--color-bg-tertiary)', color: 'var(--color-text-tertiary)' }}>
+                {provider.count} {provider.count === 1 ? 'key' : 'keys'}
+              </span>
+            </div>
+
+            {provider.keys.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 mb-2">
+                {provider.keys.map((entry) => (
+                  <span
+                    key={`${provider.id}-${entry.index}`}
+                    className="flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-mono"
+                    style={{ background: 'var(--color-bg-secondary)', color: 'var(--color-text-secondary)', border: '1px solid var(--color-border)' }}
+                  >
+                    ••••{entry.last4}
+                    <button
+                      type="button"
+                      onClick={() => void remove(provider.id, entry.index)}
+                      disabled={isBusy}
+                      title="Remove this key"
+                      className="cursor-pointer"
+                      style={{ color: 'var(--color-error)', opacity: isBusy ? 0.5 : 1 }}
+                    >
+                      <Trash2 size={10} />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            <div className="flex items-center gap-1.5">
+              <div className="flex-1 flex items-center rounded-lg"
+                style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}>
+                <Key size={12} className="ml-2.5 shrink-0" style={{ color: 'var(--color-text-tertiary)' }} />
+                <input
+                  type="password"
+                  value={drafts[provider.id] || ''}
+                  onChange={(e) => setDrafts((prev) => ({ ...prev, [provider.id]: e.target.value }))}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void save(provider.id);
+                    }
+                  }}
+                  placeholder={provider.count > 0 ? 'Add another key' : 'Paste API key'}
+                  disabled={isBusy}
+                  className="flex-1 text-xs px-2 py-1.5 bg-transparent outline-none font-mono"
+                  style={{ color: 'var(--color-text)' }}
+                  autoComplete="off"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => void save(provider.id)}
+                disabled={isBusy || !(drafts[provider.id] || '').trim()}
+                className="px-2.5 py-1.5 rounded-lg text-[11px] cursor-pointer"
+                style={{
+                  background: 'var(--color-bg-tertiary)',
+                  color: 'var(--color-text)',
+                  border: '1px solid var(--color-border)',
+                  opacity: isBusy || !(drafts[provider.id] || '').trim() ? 0.5 : 1,
+                }}
+              >
+                {isBusy ? 'Saving' : 'Add'}
+              </button>
+            </div>
+          </div>
+        );
+      })}
+    </div>
   );
 }
 
@@ -685,34 +822,14 @@ export function SettingsPage() {
             <div className="text-xs mt-2 px-1" style={{ color: 'var(--color-text-tertiary)' }}>
               Run <code className="px-1 py-0.5 rounded text-[11px]" style={{ background: 'var(--color-bg-tertiary)' }}>ollama pull &lt;model-name&gt;</code> in your terminal to add more models
             </div>
-            <SettingRow label="Cloud providers" description="Green dot means API key is configured">
-              <div className="flex flex-wrap gap-3">
-                <CloudProviderStatus label="OpenAI" keyName="OPENAI_API_KEY" />
-                <CloudProviderStatus label="Anthropic" keyName="ANTHROPIC_API_KEY" />
-                <CloudProviderStatus label="Google" keyName="GEMINI_API_KEY" />
-                <CloudProviderStatus label="OpenRouter" keyName="OPENROUTER_API_KEY" />
-                <CloudProviderStatus label="Atlas Cloud" keyName="ATLASCLOUD_API_KEY" />
-              </div>
-            </SettingRow>
+            <div className="text-xs mt-3 px-1" style={{ color: 'var(--color-text-tertiary)' }}>
+              Add cloud API keys in the API Keys section below. You can add more than one key for each provider.
+            </div>
           </Section>
 
           {/* API Keys */}
           <Section title="API Keys">
-            <SettingRow label="OpenAI" description="GPT-4, GPT-3.5, etc.">
-              <ApiKeyInput keyName="OPENAI_API_KEY" placeholder="sk-..." />
-            </SettingRow>
-            <SettingRow label="Anthropic" description="Claude models">
-              <ApiKeyInput keyName="ANTHROPIC_API_KEY" placeholder="sk-ant-..." />
-            </SettingRow>
-            <SettingRow label="Google" description="Gemini models">
-              <ApiKeyInput keyName="GEMINI_API_KEY" placeholder="AI..." />
-            </SettingRow>
-            <SettingRow label="OpenRouter" description="Multi-provider routing">
-              <ApiKeyInput keyName="OPENROUTER_API_KEY" placeholder="sk-or-..." />
-            </SettingRow>
-            <SettingRow label="Atlas Cloud" description="Models routed through Atlas Cloud">
-              <ApiKeyInput keyName="ATLASCLOUD_API_KEY" placeholder="Atlas Cloud API key" />
-            </SettingRow>
+            <CloudKeysManager />
           </Section>
 
           {/* Tools */}

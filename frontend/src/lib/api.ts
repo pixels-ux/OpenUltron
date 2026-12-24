@@ -176,6 +176,15 @@ export async function removeCloudKey(
   );
 }
 
+/** Rebuild the cloud engine so new keys appear without an app restart. */
+export async function reloadCloudEngine(): Promise<void> {
+  try {
+    await apiFetch('/v1/cloud/reload', { method: 'POST' });
+  } catch {
+    // A key was still saved; the next app start picks it up.
+  }
+}
+
 async function tauriInvoke<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
   const { invoke } = await import('@tauri-apps/api/core');
   const apiUrl = getBase();

@@ -44,6 +44,24 @@ def test_add_and_remove_multiple_keys(tmp_path, monkeypatch):
                 os.environ.pop(name, None)
 
 
+def test_deepseek_has_its_own_provider_and_keys(tmp_path, monkeypatch):
+    monkeypatch.setattr(cloud_keys, "KEYS_FILE", tmp_path / "cloud-keys.env")
+    for name in list(os.environ):
+        if name.startswith("DEEPSEEK_API_KEY"):
+            monkeypatch.delenv(name, raising=False)
+    try:
+        state = cloud_keys.add("DEEPSEEK_API_KEY", "sk-deep-3333")
+        provider = next(
+            p for p in state["providers"] if p["id"] == "DEEPSEEK_API_KEY"
+        )
+        assert provider["label"] == "DeepSeek"
+        assert [k["last4"] for k in provider["keys"]] == ["3333"]
+    finally:
+        for name in list(os.environ):
+            if name.startswith("DEEPSEEK_API_KEY"):
+                os.environ.pop(name, None)
+
+
 def test_rejects_unknown_provider(tmp_path, monkeypatch):
     monkeypatch.setattr(cloud_keys, "KEYS_FILE", tmp_path / "cloud-keys.env")
     with pytest.raises(ValueError):

@@ -714,6 +714,102 @@ def test_hover_quick_actions_can_be_changed(tmp_path, monkeypatch):
     assert quick_actions.load_enabled() == ["System check"]
 
 
+def test_browser_now_playing_uses_tabs_not_browser_name(monkeypatch):
+    from ultron import quick_controls
+
+    raw = json.dumps({
+        "kMRMediaRemoteNowPlayingInfoPlaybackRate": 1,
+        "kMRMediaRemoteNowPlayingInfoClientBundleIdentifier": "com.brave.Browser",
+        "kMRMediaRemoteNowPlayingInfoTitle": "Song A",
+        "kMRMediaRemoteNowPlayingInfoArtist": "Artist",
+    })
+    monkeypatch.setattr(quick_controls.shutil, "which", lambda _name: "nowplaying-cli")
+    monkeypatch.setattr(
+        quick_controls,
+        "_run_text",
+        lambda cmd, timeout=0.8: raw if cmd[1] == "get-raw" else "",
+    )
+    monkeypatch.setattr(
+        quick_controls,
+        "_browser_tab_entries",
+        lambda _app: (
+            ("https://studentweb.vidyamandir.com/myclasses", "VMC"),
+            [
+                (
+                    "https://open.spotify.com/track/123",
+                    "Song A - song and lyrics by Artist | Spotify",
+                ),
+                ("https://studentweb.vidyamandir.com/myclasses", "VMC"),
+            ],
+        ),
+    )
+    assert quick_controls._mac_music_playing() is True
+
+
+def test_browser_now_playing_uses_zero_rate_grace(monkeypatch):
+    """A zero rate right after playback keeps the orb on, a long pause stops it."""
+    from ultron import quick_controls
+
+    active: dict[str, float] = {}
+    monkeypatch.setattr(quick_controls, "_browser_active_at", active)
+    monkeypatch.setattr(quick_controls.shutil, "which", lambda _name: "nowplaying-cli")
+
+    raw = {"title": "Song A"}
+    monkeypatch.setattr(
+        quick_controls,
+        "_run_text",
+        lambda cmd, timeout=0.8: (
+            json.dumps({
+                "kMRMediaRemoteNowPlayingInfoPlaybackRate": raw["rate"],
+                "kMRMediaRemoteNowPlayingInfoClientBundleIdentifier": (
+                    "com.brave.Browser"
+                ),
+                "kMRMediaRemoteNowPlayingInfoTitle": raw["title"],
+                "kMRMediaRemoteNowPlayingInfoArtist": "Artist",
+            })
+            if cmd[1] == "get-raw"
+            else ""
+        ),
+    )
+    spotify_tabs = (
+        ("https://open.spotify.com/track/123", "Song A | Spotify"),
+        [
+            ("https://open.spotify.com/track/123", "Song A | Spotify"),
+            ("https://www.youtube.com/watch?v=abc", "Video B - YouTube"),
+        ],
+    )
+    monkeypatch.setattr(
+        quick_controls, "_browser_tab_entries", lambda _app: spotify_tabs
+    )
+
+    raw["rate"] = 1
+    assert quick_controls._mac_music_playing() is True
+
+    # A fresh track can report rate 0 for a moment. Keep playing.
+    raw["rate"] = 0
+    assert quick_controls._mac_music_playing() is True
+
+    # The same rate after a long pause means stopped.
+    active["com.brave.Browser"] = 0.0
+    assert quick_controls._mac_music_playing() is False
+
+    # A playing video is never music, whatever the rate says.
+    raw["rate"] = 1
+    raw["title"] = "Video B"
+    monkeypatch.setattr(
+        quick_controls,
+        "_browser_tab_entries",
+        lambda _app: (
+            ("https://www.youtube.com/watch?v=abc", "Video B - YouTube"),
+            [
+                ("https://open.spotify.com/track/123", "Song A | Spotify"),
+                ("https://www.youtube.com/watch?v=abc", "Video B - YouTube"),
+            ],
+        ),
+    )
+    assert quick_controls._mac_music_playing() is False
+
+
 def test_quick_controls_share_switches_and_power_mode(tmp_path, monkeypatch):
     from ultron import power_mode, quick_actions, quick_controls
 
@@ -745,7 +841,13 @@ def test_quick_controls_share_switches_and_power_mode(tmp_path, monkeypatch):
 
 
 def test_shared_accent_syncs_main_orb_and_quick_controls(tmp_path, monkeypatch):
-    from ultron import orb_render, power_mode, quick_actions, quick_controls, ultron_orbit
+    from ultron import (
+        orb_render,
+        power_mode,
+        quick_actions,
+        quick_controls,
+        ultron_orbit,
+    )
 
     desktop_file = tmp_path / "desktop.json"
     monkeypatch.setattr(quick_controls, "SETTINGS", desktop_file)
@@ -1670,3 +1772,32 @@ def test_brightness_down_step_failure_leaves_screen_alone(monkeypatch):
 
 def test_screen_permission_message_names_the_setting():
     assert "Privacy & Security" in assistant_tools._screen_permission_message()
+
+
+def test_browser_music_detection_allows_spotify_tab_and_rejects_youtube():
+    from ultron import quick_controls
+
+    spotify = (
+        "https://open.spotify.com/track/123",
+        "Song A - song and lyrics by Artist | Spotify",
+    )
+    vmc = ("https://studentweb.vidyamandir.com/myclasses", "VMC Student App")
+    youtube = ("https://www.youtube.com/watch?v=abc", "JSW Combat - Review - YouTube")
+
+    assert quick_controls._browser_tab_decision(
+        [spotify, vmc], vmc[0], "Song A", "Artist"
+    ) is True
+    assert quick_controls._browser_tab_decision(
+        [youtube, vmc], vmc[0], "JSW Combat - Review", "Faisal Khan"
+    ) is False
+    assert quick_controls._browser_tab_decision(
+        [spotify], "", "Unknown title", ""
+    ) is True
+    assert quick_controls._is_music_service_url(
+        "https://music.youtube.com/watch?v=abc"
+    ) is True
+    assert quick_controls._is_video_service_url(
+        "https://music.youtube.com/watch?v=abc"
+    ) is False
+    assert quick_controls._browser_app_name("com.brave.Browser") == "Brave Browser"
+    assert quick_controls._browser_app_name("com.spotify.client") is None
