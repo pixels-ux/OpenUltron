@@ -8,7 +8,7 @@ set "NEED_INSTALL=0"
 if not exist ".venv\Scripts\python.exe" (
   set "NEED_INSTALL=1"
 ) else (
-  ".venv\Scripts\python.exe" -c "import ultron.ultron_desktop" >nul 2>nul
+  ".venv\Scripts\python.exe" -c "import ultron.ultron_desktop, playwright, docx, pdfplumber, reportlab, openpyxl, pptx" >nul 2>nul
   if errorlevel 1 set "NEED_INSTALL=1"
 )
 
@@ -22,7 +22,7 @@ if "%NEED_INSTALL%"=="1" (
     exit /b 1
   )
   echo Setting up Ultron for the first time...
-  call uv sync --no-dev --extra desktop --extra ultron-desktop
+  call uv sync --no-dev --extra desktop --extra ultron-desktop --extra browser
   if errorlevel 1 (
     echo Setup failed. Check the error above and try again.
     pause

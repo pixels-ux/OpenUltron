@@ -186,6 +186,31 @@ TOOLS = [
         ["title", "content", "filename"],
     ),
     _fn(
+        "create_pdf",
+        "Create a real PDF file in a folder inside the user's home folder. Use for reports, "
+        "letters and printable documents. Content can use simple Markdown: '# ' heading, "
+        "'- ' bullet, numbered lines, and blank lines. filename = exact name the user asked for "
+        "(add .pdf if missing).",
+        {"title": _S, "content": _S, "filename": _S, "folder": _S},
+        ["title", "content", "filename"],
+    ),
+    _fn(
+        "create_xlsx",
+        "Create a real Excel .xlsx spreadsheet in a folder inside the user's home folder. "
+        "content = CSV or tab-separated rows; the first row can be headers. "
+        "filename = exact name the user asked for (add .xlsx if missing).",
+        {"filename": _S, "content": _S, "folder": _S, "title": _S},
+        ["filename", "content"],
+    ),
+    _fn(
+        "create_pptx",
+        "Create a real PowerPoint .pptx presentation in a folder inside the user's home folder. "
+        "Use '# Slide title' to start each slide and '- point' for bullets. "
+        "filename = exact name the user asked for (add .pptx if missing).",
+        {"title": _S, "content": _S, "filename": _S, "folder": _S},
+        ["title", "content", "filename"],
+    ),
+    _fn(
         "write_file",
         "Create or overwrite a text or code file in a folder inside the user's home folder. "
         "Asks before replacing an existing file.",
@@ -194,10 +219,57 @@ TOOLS = [
     ),
     _fn(
         "read_document",
-        "Read the text of a document from the last find_files result by its number. "
-        "Supports Word .docx, PDF, and text/markdown/csv files. Use to review downloaded documents.",
+        "Read a document from the last find_files result by its number. Supports Word .docx, "
+        "PDF (with OCR for scans on macOS), Excel .xlsx, PowerPoint .pptx, text files, and "
+        "images (OCR on macOS). Use to review downloaded documents.",
         {"number": _I, "max_chars": _I},
         ["number"],
+    ),
+    _fn(
+        "edit_file",
+        "Edit an existing text/code file or Word .docx. Give a number from find_files, or "
+        "filename and folder. action = replace (needs find) or append. Asks for confirmation.",
+        {
+            "number": _I,
+            "filename": _S,
+            "folder": _S,
+            "action": _S,
+            "find": _S,
+            "content": _S,
+        },
+        ["action", "content"],
+    ),
+    _fn(
+        "rename_file",
+        "Rename a file inside its current folder. Give a number from find_files, or filename "
+        "and folder, plus new_name. Asks for confirmation.",
+        {"number": _I, "filename": _S, "folder": _S, "new_name": _S},
+        ["new_name"],
+    ),
+    _fn(
+        "delete_file",
+        "Move a file to the Trash. Give a number from find_files, or filename and folder. "
+        "Asks for confirmation.",
+        {"number": _I, "filename": _S, "folder": _S},
+    ),
+    _fn(
+        "search_documents",
+        "Search inside documents (docx, pdf, xlsx, pptx, text) in Downloads or another folder. "
+        "Returns matching files with short text snippets. Use to review many documents.",
+        {"query": _S, "folder": _S, "kind": _S, "max_files": _I},
+        ["query"],
+    ),
+    _fn(
+        "compare_documents",
+        "Read two documents from the last find_files result by number so you can compare them.",
+        {"first": _I, "second": _I},
+        ["first", "second"],
+    ),
+    _fn(
+        "review_downloads",
+        "Read the newest documents in Downloads (or another folder) together. Returns short "
+        "text previews to summarize or compare.",
+        {"folder": _S, "kind": _S, "limit": _I},
     ),
     _fn(
         "organize_files",
@@ -205,6 +277,10 @@ TOOLS = [
         "(Documents, Images, Videos, Audio, Archives, Installers, Code, Other). "
         "Shows the plan and asks the user to confirm before moving files.",
         {"folder": _S},
+    ),
+    _fn(
+        "undo_file_action",
+        "Undo the last organize, move, rename or delete action done by these tools.",
     ),
     _fn(
         "read_clipboard",
@@ -640,8 +716,17 @@ def _tap(vk: int, times: int = 1) -> None:
         ctypes.windll.user32.keybd_event(vk, 0, 2, 0)
 
 
-# -- macOS ---------------------------------------------------------------------------
+# -- platform helpers -----------------------------------------------------------------
 _MAC = sys.platform == "darwin"
+_WIN = sys.platform == "win32"
+_WINDOWS_RESERVED = {
+    "CON",
+    "PRN",
+    "AUX",
+    "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+}
 
 
 def _osa(script: str, timeout: int = 15) -> subprocess.CompletedProcess:
@@ -923,15 +1008,34 @@ _LAST_FILES: list[Path] = []
 
 
 def _roots(folder: str | None) -> list[Path]:
-    names = [
-        f for f in _FOLDERS if folder and f.lower() == folder.strip().lower()
-    ] or _FOLDERS
-    roots = [_HOME / n for n in names]
-    roots += [p / n for p in _HOME.glob("OneDrive*") for n in names]
+    raw = (folder or "").strip().strip("\"'")
+    if raw:
+        for name in _FOLDERS:
+            if name.lower() == raw.lower():
+                root = _HOME / name
+                return [root] if root.is_dir() else []
+        path = Path(raw).expanduser()
+        if not path.is_absolute():
+            path = _HOME / path
+        try:
+            path = path.resolve()
+            home = _HOME.resolve()
+        except OSError:
+            return []
+        if path == home or home not in path.parents:
+            return []
+        rel = path.relative_to(home)
+        if any(part.startswith(".") or part in {"Library", "AppData"} for part in rel.parts):
+            return []
+        return [path] if path.is_dir() else []
+    roots = [_HOME / n for n in _FOLDERS]
+    roots += [p / n for p in _HOME.glob("OneDrive*") for n in _FOLDERS]
     return [r for r in roots if r.is_dir()]
 
 
-def find_files(name: str = "", kind: str = "", folder: str = "") -> list[Path]:
+def find_files(
+    name: str = "", kind: str = "", folder: str = "", limit: int = 10
+) -> list[Path]:
     words = [w for w in re.split(r"\W+", (name or "").lower()) if w]
     ext = "." + kind.strip(". ").lower() if kind and kind.strip(". ") else ""
     hits: list[tuple[float, Path]] = []
@@ -957,13 +1061,16 @@ def find_files(name: str = "", kind: str = "", folder: str = "") -> list[Path]:
                     continue
                 p = Path(dirpath) / f
                 try:
+                    if p.is_symlink():
+                        continue
                     hits.append((p.stat().st_mtime, p))
                 except OSError:
                     pass
             if scanned > 60000:  # ponytail: scan cap keeps it ~1-2 s on a big disk
                 break
     hits.sort(reverse=True)
-    return [p for _, p in hits[:10]]
+    cap = max(1, min(int(limit or 10), 60))
+    return [p for _, p in hits[:cap]]
 
 
 def _show(p: Path) -> str:
@@ -1032,8 +1139,8 @@ def _resolve_folder(
     if path != home and home not in path.parents:
         return None, "I can only use folders inside your home folder."
     rel = path.relative_to(home) if path != home else Path()
-    if any(part.startswith(".") or part == "Library" for part in rel.parts):
-        return None, "I can't use hidden folders or Library."
+    if any(part.startswith(".") or part in {"Library", "AppData"} for part in rel.parts):
+        return None, "I can't use hidden or system folders."
     if path.exists() and not path.is_dir():
         return None, f"{_show(path)} is not a folder."
     if not path.exists():
@@ -1046,23 +1153,91 @@ def _resolve_folder(
     return path, None
 
 
-_DOCX_NAME_RE = re.compile(
-    r"(?:file\s*name|named|called|save\s+as)\s*(?:exactly\s+)?[\"\u201c']?"
-    r"(?P<name>[A-Za-z0-9][A-Za-z0-9 _.-]{0,90}?\.docx)\b",
-    re.I,
-)
 _RECENT_DOCX: dict[str, tuple[str, str, float]] = {}
+_UNDO_FILE = get_config_dir() / "file_undo.json"
+_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".heic", ".tif", ".tiff", ".bmp", ".webp"}
+_READ_EXTS = _IMAGE_EXTS | {
+    ".docx",
+    ".pdf",
+    ".xlsx",
+    ".xlsm",
+    ".pptx",
+    ".txt",
+    ".md",
+    ".markdown",
+    ".csv",
+    ".json",
+    ".log",
+    ".xml",
+    ".yaml",
+    ".yml",
+    ".html",
+    ".htm",
+}
+_TEXT_EXTS = {
+    ".txt",
+    ".md",
+    ".markdown",
+    ".csv",
+    ".json",
+    ".log",
+    ".xml",
+    ".yaml",
+    ".yml",
+    ".html",
+    ".htm",
+    ".py",
+    ".js",
+    ".ts",
+    ".tsx",
+    ".css",
+    ".sh",
+    ".sql",
+    ".java",
+    ".c",
+    ".cpp",
+    ".go",
+    ".rs",
+    ".toml",
+    ".ini",
+    ".cfg",
+    ".conf",
+    ".rst",
+    ".tex",
+}
+_READ_ERROR_PREFIXES = (
+    "Could not read",
+    "PDF reading is not installed",
+    "Excel reading is not installed",
+    "PowerPoint reading is not installed",
+    "The PDF has no selectable",
+    "The image has no readable",
+    "The document has no readable",
+    "I can't read",
+)
 
 
-def _requested_docx_name(said: str) -> str:
-    """Use the exact .docx name the user asked for when the model omits it."""
-    matches = list(_DOCX_NAME_RE.finditer(said or ""))
+def _requested_document_name(said: str, extension: str) -> str:
+    """Use the exact file name the user asked for when the model omits it."""
+    ext = extension.lower()
+    pattern = re.compile(
+        rf"(?:file\s*name|named|called|save\s+as)\s*(?:exactly\s+)?[\"\u201c']?"
+        rf"(?P<name>[A-Za-z0-9][A-Za-z0-9 _.-]{{0,90}}?{re.escape(ext)})\b",
+        re.I,
+    )
+    matches = list(pattern.finditer(said or ""))
     if matches:
         return matches[-1].group("name").strip()
     quoted = re.search(
-        r"[\"\u201c']([^\"\u201d'\n]{1,100}\.docx)[\"\u201d']", said or "", re.I
+        rf"[\"\u201c']([^\"\u201d'\n]{{1,100}}{re.escape(ext)})[\"\u201d']",
+        said or "",
+        re.I,
     )
     return quoted.group(1).strip() if quoted else ""
+
+
+def _requested_docx_name(said: str) -> str:
+    return _requested_document_name(said, ".docx")
 
 
 def _clean_filename(raw: Any, extension: str | None = None) -> str:
@@ -1072,6 +1247,8 @@ def _clean_filename(raw: Any, extension: str | None = None) -> str:
     if len(name) > 120:
         suffix = Path(name).suffix
         name = name[: max(1, 120 - len(suffix))].rstrip(" .") + suffix
+    if name.split(".")[0].upper() in _WINDOWS_RESERVED:
+        name = "_" + name
     return name
 
 
@@ -1102,6 +1279,404 @@ def _write_docx_file(path: Path, title: str, content: str) -> None:
     doc.save(str(path))
 
 
+def _write_pdf_file(path: Path, title: str, content: str) -> None:
+    """Write a real text-based PDF with headings, bullets and paragraphs."""
+    from xml.sax.saxutils import escape
+
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+    from reportlab.lib.units import mm
+    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
+
+    doc = SimpleDocTemplate(
+        str(path),
+        pagesize=A4,
+        leftMargin=20 * mm,
+        rightMargin=20 * mm,
+        topMargin=18 * mm,
+        bottomMargin=18 * mm,
+        title=str(title or path.stem),
+    )
+    styles = getSampleStyleSheet()
+    title_style = ParagraphStyle(
+        "UltronTitle", parent=styles["Title"], fontSize=22, leading=27, spaceAfter=12
+    )
+    h1_style = ParagraphStyle(
+        "UltronH1",
+        parent=styles["Heading1"],
+        fontSize=15,
+        leading=19,
+        spaceBefore=10,
+        spaceAfter=5,
+    )
+    h2_style = ParagraphStyle(
+        "UltronH2",
+        parent=styles["Heading2"],
+        fontSize=13,
+        leading=17,
+        spaceBefore=8,
+        spaceAfter=4,
+    )
+    body_style = ParagraphStyle(
+        "UltronBody", parent=styles["BodyText"], fontSize=10.5, leading=15, spaceAfter=4
+    )
+    bullet_style = ParagraphStyle(
+        "UltronBullet", parent=body_style, leftIndent=14, firstLineIndent=-8
+    )
+    story: list[Any] = [Paragraph(escape(str(title or path.stem)), title_style)]
+    for raw_line in str(content or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            story.append(Spacer(1, 5))
+            continue
+        heading = re.match(r"^(#{1,4})\s+(.*)$", line)
+        if heading:
+            style = h1_style if len(heading.group(1)) <= 2 else h2_style
+            story.append(Paragraph(escape(heading.group(2).strip()), style))
+            continue
+        bullet = re.match(r"^[-*\u2022]\s+(.*)$", line)
+        if bullet:
+            story.append(Paragraph("\u2022 " + escape(bullet.group(1).strip()), bullet_style))
+            continue
+        numbered = re.match(r"^(\d+)[.)]\s+(.*)$", line)
+        if numbered:
+            text = f"{numbered.group(1)}. " + escape(numbered.group(2).strip())
+            story.append(Paragraph(text, bullet_style))
+            continue
+        story.append(Paragraph(escape(line), body_style))
+    doc.build(story)
+
+
+def _write_xlsx_file(path: Path, title: str, content: str) -> None:
+    """Write a real Excel .xlsx file from CSV or tab-separated rows."""
+    import csv
+
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    text = str(content or "").replace("\r\n", "\n").strip("\n")
+    if not text.strip():
+        raise ValueError("The spreadsheet has no rows.")
+    first = text.splitlines()[0]
+    if "\t" in first:
+        delimiter = "\t"
+    elif ";" in first and "," not in first:
+        delimiter = ";"
+    elif "," in first:
+        delimiter = ","
+    else:
+        delimiter = None
+    if delimiter:
+        rows = list(csv.reader(io.StringIO(text), delimiter=delimiter))
+    else:
+        rows = [[line.strip()] for line in text.splitlines()]
+    if len(rows) > 5000:
+        raise ValueError("The spreadsheet has too many rows (max 5000).")
+    if max((len(row) for row in rows), default=0) > 100:
+        raise ValueError("The spreadsheet has too many columns (max 100).")
+    safe_title = re.sub(r"[\\/*?:\[\]]", " ", str(title or "").strip())[:31].strip()
+    wb = Workbook()
+    ws = wb.active
+    ws.title = safe_title or "Sheet1"
+    for r_idx, row in enumerate(rows, 1):
+        for c_idx, value in enumerate(row, 1):
+            ws.cell(row=r_idx, column=c_idx, value=str(value) if value != "" else None)
+    if len(rows) > 1:
+        for cell in ws[1]:
+            cell.font = Font(bold=True)
+            cell.fill = PatternFill("solid", fgColor="DCE6F1")
+    ws.freeze_panes = "A2"
+    for c_idx in range(1, max((len(row) for row in rows), default=1) + 1):
+        width = max(
+            (
+                len(str(ws.cell(row=r_idx, column=c_idx).value or ""))
+                for r_idx in range(1, min(len(rows), 200) + 1)
+            ),
+            default=8,
+        )
+        ws.column_dimensions[get_column_letter(c_idx)].width = min(
+            max(width + 2, 10), 60
+        )
+    wb.save(str(path))
+
+
+def _write_pptx_file(path: Path, title: str, content: str) -> None:
+    """Write a real PowerPoint .pptx from '# Slide title' and '- bullet' lines."""
+    from pptx import Presentation
+    from pptx.util import Inches, Pt
+
+    deck_title = str(title or "").strip() or path.stem
+    sections: list[tuple[str, list[str]]] = []
+    current: list[str] | None = None
+    owners: list[str] = []
+    for raw_line in str(content or "").splitlines():
+        line = raw_line.strip()
+        if not line or re.match(r"^[-*_]{3,}$", line):
+            continue
+        heading = re.match(r"^#{1,3}\s+(.*)$", line)
+        if heading:
+            owners.append(heading.group(1).strip()[:120] or "Slide")
+            sections.append((owners[-1], []))
+            current = sections[-1][1]
+            continue
+        if current is None:
+            owners.append("Overview")
+            sections.append(("Overview", []))
+            current = sections[-1][1]
+        text = re.sub(r"^([-*\u2022]|\d+[.)])\s+", "", line)
+        text = text.replace("**", "").replace("__", "").strip()
+        if text:
+            current.append(text[:500])
+    if not sections:
+        sections = [("Overview", [deck_title])]
+    prs = Presentation()
+    prs.slide_width = Inches(13.333)
+    prs.slide_height = Inches(7.5)
+    title_slide = prs.slides.add_slide(prs.slide_layouts[0])
+    title_slide.shapes.title.text = deck_title
+    if len(title_slide.placeholders) > 1:
+        title_slide.placeholders[1].text = ""
+    for sec_title, bullets in sections[:40]:
+        slide = prs.slides.add_slide(prs.slide_layouts[1])
+        slide.shapes.title.text = sec_title
+        frame = slide.placeholders[1].text_frame
+        frame.clear()
+        texts = bullets or [""]
+        frame.text = texts[0][:1000]
+        for bullet_text in texts[1:]:
+            paragraph = frame.add_paragraph()
+            paragraph.text = bullet_text[:1000]
+        size = Pt(24 if len(bullets) <= 6 else (20 if len(bullets) <= 10 else 16))
+        for paragraph in frame.paragraphs:
+            paragraph.font.size = size
+    prs.save(str(path))
+
+
+def _read_xlsx_text(path: Path, max_chars: int) -> str:
+    from openpyxl import load_workbook
+
+    wb = load_workbook(str(path), read_only=True, data_only=True)
+    parts: list[str] = []
+    try:
+        for ws in wb.worksheets:
+            lines = [f"[Sheet: {ws.title}]"]
+            for row in ws.iter_rows(values_only=True):
+                values = [str(v).strip() for v in row if v is not None and str(v).strip()]
+                if values:
+                    lines.append(" | ".join(values))
+                if sum(len(x) for x in lines) >= max_chars:
+                    break
+            parts.append("\n".join(lines))
+            if sum(len(p) for p in parts) >= max_chars:
+                break
+    finally:
+        wb.close()
+    return "\n\n".join(parts)
+
+
+def _read_pptx_text(path: Path, max_chars: int) -> str:
+    from pptx import Presentation
+
+    prs = Presentation(str(path))
+    parts: list[str] = []
+    total = 0
+    for idx, slide in enumerate(prs.slides, 1):
+        lines: list[str] = []
+        if slide.shapes.title is not None and slide.shapes.title.has_text_frame:
+            title = slide.shapes.title.text.strip()
+            if title:
+                lines.append(title)
+        for shape in slide.shapes:
+            if getattr(shape, "has_text_frame", False):
+                for paragraph in shape.text_frame.paragraphs:
+                    text = paragraph.text.strip()
+                    if text and text not in lines:
+                        lines.append(text)
+            if getattr(shape, "has_table", False):
+                for row in shape.table.rows:
+                    cells = [c.text.strip() for c in row.cells]
+                    if any(cells):
+                        lines.append(" | ".join(cells))
+        if lines:
+            chunk = f"--- Slide {idx} ---\n" + "\n".join(lines)
+            parts.append(chunk)
+            total += len(chunk)
+        if total >= max_chars:
+            break
+    return "\n\n".join(parts)
+
+
+_WINDOWS_OCR_SCRIPT = r"""
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+    $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and
+    $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+})[0]
+function Await($op, $type) {
+    $task = $asTaskGeneric.MakeGenericMethod($type).Invoke($null, @($op))
+    $task.Wait(-1) | Out-Null
+    $task.Result
+}
+[Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime] | Out-Null
+[Windows.Storage.Streams.IRandomAccessStream, Windows.Storage.Streams, ContentType=WindowsRuntime] | Out-Null
+[Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType=WindowsRuntime] | Out-Null
+[Windows.Graphics.Imaging.SoftwareBitmap, Windows.Graphics.Imaging, ContentType=WindowsRuntime] | Out-Null
+[Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime] | Out-Null
+[Windows.Media.Ocr.OcrResult, Windows.Foundation, ContentType=WindowsRuntime] | Out-Null
+[Windows.Globalization.Language, Windows.Globalization, ContentType=WindowsRuntime] | Out-Null
+$path = '__PATH__'
+$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($path)) ([Windows.Storage.StorageFile])
+$stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+$decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+$bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+$engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+if ($null -eq $engine) {
+    $language = New-Object Windows.Globalization.Language 'en-US'
+    $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($language)
+}
+if ($null -eq $engine) { throw 'Windows OCR engine is not available.' }
+$result = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
+$result.Lines | ForEach-Object { $_.Text }
+"""
+
+
+def _ocr_image_windows(path: Path) -> str:
+    """Read image text with the OCR engine built into Windows 10/11."""
+    safe_path = str(path.resolve()).replace("'", "''")
+    script = _WINDOWS_OCR_SCRIPT.replace("__PATH__", safe_path)
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    try:
+        result = subprocess.run(
+            [
+                "powershell",
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-EncodedCommand",
+                encoded,
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=90,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except FileNotFoundError as exc:
+        raise RuntimeError("Windows PowerShell is needed for OCR.") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("Windows OCR took too long.") from exc
+    if result.returncode != 0:
+        lines = (result.stderr or result.stdout or "").strip().splitlines()
+        detail = lines[-1] if lines else "unknown error"
+        raise RuntimeError(f"Windows OCR failed: {detail}")
+    return (result.stdout or "").replace("\ufeff", "").strip()
+
+
+def _ocr_image_file(path: Path) -> str:
+    """Read text from an image with macOS Vision or Windows built-in OCR."""
+    if _WIN:
+        return _ocr_image_windows(path)
+    if not _MAC:
+        raise RuntimeError("OCR is only available on macOS and Windows right now.")
+    try:
+        from Foundation import NSURL
+        from Quartz import CGImageSourceCreateImageAtIndex, CGImageSourceCreateWithURL
+        from Vision import VNImageRequestHandler, VNRecognizeTextRequest
+    except Exception as exc:
+        raise RuntimeError("OCR is not installed. Run ./start.sh to install it.") from exc
+    source = CGImageSourceCreateWithURL(NSURL.fileURLWithPath_(str(path)), None)
+    if source is None:
+        raise RuntimeError("Could not open the image.")
+    image = CGImageSourceCreateImageAtIndex(source, 0, None)
+    if image is None:
+        raise RuntimeError("Could not decode the image.")
+    request = VNRecognizeTextRequest.alloc().init()
+    request.setRecognitionLevel_(0)
+    request.setUsesLanguageCorrection_(True)
+    handler = VNImageRequestHandler.alloc().initWithCGImage_options_(image, None)
+    handler.performRequests_error_([request], None)
+    lines = []
+    for observation in request.results() or []:
+        candidates = observation.topCandidates_(1)
+        if candidates:
+            lines.append(str(candidates[0].string()))
+    return "\n".join(lines).strip()
+
+
+def _ocr_pdf_file(path: Path, max_chars: int) -> str:
+    """OCR selected PDF pages by rendering them with pypdfium2."""
+    import tempfile
+
+    import pypdfium2 as pdfium
+
+    pdf = pdfium.PdfDocument(str(path))
+    chunks: list[str] = []
+    try:
+        pages = list(pdf)
+        for idx, page in enumerate(pages[:15], 1):
+            if sum(len(c) for c in chunks) >= max_chars:
+                break
+            image = page.render(scale=2.0).to_pil()
+            handle, raw_path = tempfile.mkstemp(suffix=".png")
+            os.close(handle)
+            temp_path = Path(raw_path)
+            try:
+                image.save(temp_path, format="PNG")
+                page_text = _ocr_image_file(temp_path)
+            finally:
+                temp_path.unlink(missing_ok=True)
+            if page_text:
+                chunks.append(f"--- Page {idx} ---\n{page_text}")
+    finally:
+        pdf.close()
+    return "\n\n".join(chunks)
+
+
+def _prepare_document(
+    args: dict[str, Any], said: str, extension: str, default_title: str
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Validate path, name and overwrite state for a new document."""
+    title = str(args.get("title") or "").strip()[:200]
+    content = "" if args.get("content") is None else str(args.get("content"))
+    if not title and not content.strip():
+        return None, "I need a title or some content for the document."
+    if not title:
+        title = default_title
+    if len(content) > 500_000:
+        return None, "That document is too large (max 500,000 characters)."
+    folder, err = _resolve_folder(args.get("folder"), "Documents", create=True)
+    if err or folder is None:
+        return None, err or "I couldn't use that folder."
+    wanted = _requested_document_name(said, extension) or args.get("filename") or title
+    fname = _clean_filename(wanted, extension)
+    if not fname or fname == extension:
+        fname = _clean_filename(title, extension)
+    if _SECRET_FILE.search(fname.lower()):
+        return None, "I won't create a file with a secret-looking name."
+    target = folder / fname
+    if target.is_symlink():
+        return None, f"I won't overwrite {fname} because it is a link."
+    payload = {
+        "title": title,
+        "content": content,
+        "folder": str(folder),
+        "filename": fname,
+    }
+    return {
+        "title": title,
+        "content": content,
+        "folder": folder,
+        "filename": fname,
+        "target": target,
+        "payload": payload,
+    }, None
+
+
 def _read_docx_text(path: Path) -> str:
     from docx import Document
 
@@ -1122,6 +1697,31 @@ def _extract_document(path: Path, max_chars: int) -> str:
             text = _read_docx_text(path)
         except Exception as exc:
             return f"Could not read the Word document: {exc}"
+    elif suffix in {".xlsx", ".xlsm"}:
+        try:
+            from openpyxl import load_workbook  # noqa: F401
+        except ImportError:
+            return "Excel reading is not installed. Run ./start.sh to install it."
+        try:
+            text = _read_xlsx_text(path, max_chars)
+        except Exception as exc:
+            return f"Could not read the Excel file: {exc}"
+    elif suffix == ".pptx":
+        try:
+            from pptx import Presentation  # noqa: F401
+        except ImportError:
+            return "PowerPoint reading is not installed. Run ./start.sh to install it."
+        try:
+            text = _read_pptx_text(path, max_chars)
+        except Exception as exc:
+            return f"Could not read the PowerPoint file: {exc}"
+    elif suffix in _IMAGE_EXTS:
+        try:
+            text = _ocr_image_file(path)
+        except Exception as exc:
+            return f"Could not read the image: {exc}"
+        if not text.strip():
+            return "The image has no readable text."
     elif suffix == ".pdf":
         try:
             import pdfplumber
@@ -1139,9 +1739,18 @@ def _extract_document(path: Path, max_chars: int) -> str:
                         total += len(page_text)
                     if total >= max_chars:
                         break
-            text = f"[PDF, {page_count} pages]\n" + "\n\n".join(chunks)
+            ocr_note = ""
+            if not chunks and (_MAC or _WIN):
+                try:
+                    ocr_text = _ocr_pdf_file(path, max_chars).strip()
+                except Exception as exc:
+                    return f"Could not read the PDF: {exc}"
+                if ocr_text:
+                    chunks.append("[OCR text]\n" + ocr_text)
+                    ocr_note = ", OCR"
             if not chunks:
                 return "The PDF has no selectable text (it may be scanned images)."
+            text = f"[PDF, {page_count} pages{ocr_note}]\n" + "\n\n".join(chunks)
         except Exception as exc:
             return f"Could not read the PDF: {exc}"
     elif suffix in {
@@ -1164,15 +1773,17 @@ def _extract_document(path: Path, max_chars: int) -> str:
         except OSError as exc:
             return f"Could not read the file: {exc}"
         if suffix in {".html", ".htm"}:
+            import html as _html
+
             text = re.sub(
                 r"<(script|style)[^>]*>.*?</\1>", " ", text, flags=re.S | re.I
             )
-            text = re.sub(r"<[^>]+>", " ", text)
+            text = _html.unescape(re.sub(r"<[^>]+>", " ", text))
         text = re.sub(r"[ \t]+\n", "\n", text).strip()
     else:
         return (
-            f"I can't read {suffix or 'that file type'} yet. "
-            "I can read .docx, .pdf, and text files (txt, md, csv, json)."
+            f"I can't read {suffix or 'that file type'} yet. I can read .docx, "
+            ".pdf, .xlsx, .pptx, text files and images (OCR on macOS)."
         )
     if not text.strip():
         return "The document has no readable text."
@@ -1222,6 +1833,225 @@ def _unique_dest(dest_dir: Path, name: str) -> Path:
         if not candidate.exists():
             return candidate
     raise OSError(f"Could not find a free name for {name}")
+
+
+def _resolve_target(args: dict[str, Any]) -> tuple[Path | None, str | None]:
+    """Resolve a file from a find_files number or an explicit filename/folder."""
+    raw_number = args.get("number")
+    if raw_number not in (None, ""):
+        try:
+            path = _LAST_FILES[int(raw_number) - 1]
+        except (TypeError, ValueError, IndexError):
+            return None, "Use a number from the last find_files result (search first)."
+    else:
+        filename = _clean_filename(args.get("filename"))
+        if not filename:
+            return None, "Tell me which file: use a number from find_files, or a filename and folder."
+        folder, err = _resolve_folder(args.get("folder"), "Documents", create=False)
+        if err or folder is None:
+            return None, err or "I couldn't use that folder."
+        path = folder / filename
+    if path.is_symlink():
+        return None, f"I won't change {path.name} because it is a link."
+    if not path.exists():
+        return None, f"{path.name} is no longer there."
+    if not path.is_file():
+        return None, f"{path.name} is not a normal file."
+    try:
+        home = _HOME.resolve()
+        resolved = path.resolve()
+    except OSError:
+        return None, "That file path is not valid."
+    if home not in resolved.parents:
+        return None, "I can only use files inside your home folder."
+    return path, None
+
+
+def _trash_file(src: Path) -> Path | None:
+    """Move a file to Trash so the last delete can be undone."""
+    home = _HOME.resolve()
+    if _MAC:
+        trash = home / ".Trash"
+    elif sys.platform.startswith("linux"):
+        trash = home / ".local" / "share" / "Trash" / "files"
+    else:
+        # Windows: keep files in Ultron's own Trash so undo can restore them.
+        trash = _UNDO_FILE.parent / "trash"
+    trash.mkdir(parents=True, exist_ok=True)
+    dest = _unique_dest(trash, src.name)
+    shutil.move(str(src), str(dest))
+    return dest
+
+
+def _load_undo() -> list[dict[str, Any]]:
+    try:
+        data = json.loads(_UNDO_FILE.read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def _save_undo(stack: list[dict[str, Any]]) -> None:
+    try:
+        _UNDO_FILE.parent.mkdir(parents=True, exist_ok=True)
+        _UNDO_FILE.write_text(json.dumps(stack[-20:]), encoding="utf-8")
+    except OSError:
+        logger.warning("Could not save file undo history", exc_info=True)
+
+
+def _record_undo(kind: str, moves: list[dict[str, str]]) -> None:
+    clean = [m for m in moves if m.get("from") and m.get("to")]
+    if not clean:
+        return
+    stack = _load_undo()
+    stack.append({"kind": kind, "moves": clean, "ts": time.time()})
+    _save_undo(stack)
+
+
+def _undo_last_action() -> str:
+    stack = _load_undo()
+    if not stack:
+        return "There is nothing to undo."
+    entry = stack.pop()
+    _save_undo(stack)
+    moves = entry.get("moves") if isinstance(entry, dict) else None
+    if not isinstance(moves, list):
+        return "The last action has no saved moves."
+    restored = skipped = 0
+    for move in reversed(moves):
+        try:
+            current = Path(str(move.get("to") or ""))
+            original = Path(str(move.get("from") or ""))
+            if (
+                not str(current)
+                or not str(original)
+                or current.is_symlink()
+                or not current.is_file()
+                or original.exists()
+                or original.is_symlink()
+            ):
+                skipped += 1
+                continue
+            original.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(current), str(original))
+            restored += 1
+        except OSError:
+            skipped += 1
+    if restored == 0:
+        return "I could not undo the last action; the files may have moved or changed."
+    extra = f" {skipped} skipped." if skipped else ""
+    return f"Undid the last {entry.get('kind', 'file')} action: restored {restored} file(s).{extra}"
+
+
+def _create_document(
+    name: str,
+    args: dict[str, Any],
+    said: str,
+    extension: str,
+    default_title: str,
+    writer: Any,
+    label: str,
+) -> Any:
+    prep, err = _prepare_document(args, said, extension, default_title)
+    if err or prep is None:
+        return err or "I couldn't prepare that document."
+    target: Path = prep["target"]
+    title: str = prep["title"]
+    content: str = prep["content"]
+    fname: str = prep["filename"]
+    payload: dict[str, str] = prep["payload"]
+    if target.exists():
+        recent = _RECENT_DOCX.get(str(target))
+        if (
+            recent
+            and recent[0] == title
+            and recent[1] == content
+            and time.time() - recent[2] < 120
+        ):
+            return f"{fname} was already created at {_show(target)}."
+        return {
+            "confirm": f"{fname} already exists in {_show(prep['folder'])}. Say yes to replace it, or cancel.",
+            "action": name,
+            "args": payload,
+        }
+    try:
+        writer(target, title, content)
+    except Exception as exc:
+        return f"Could not create the {label}: {exc}"
+    _RECENT_DOCX[str(target)] = (title, content, time.time())
+    return f"Created {label} {_show(target)}."
+
+
+def _approved_file_path(raw: Any) -> tuple[Path | None, str | None]:
+    """Re-check an approved file path before changing or deleting it."""
+    path = Path(str(raw or ""))
+    if not str(raw or "") or path.is_symlink():
+        return None, "That file is missing or is a link."
+    if not path.exists() or not path.is_file():
+        return None, "That file is no longer there."
+    if _SECRET_FILE.search(path.name.lower()):
+        return None, "That file name is not allowed."
+    try:
+        home = _HOME.resolve()
+        resolved = path.resolve()
+    except OSError:
+        return None, "That file path is not valid."
+    if home not in resolved.parents:
+        return None, "I can only use files inside your home folder."
+    return path, None
+
+
+def _apply_edit(path: Path, action: str, find: str, content: str) -> str:
+    suffix = path.suffix.lower()
+    if suffix == ".docx":
+        from docx import Document
+
+        try:
+            doc = Document(str(path))
+        except Exception as exc:
+            return f"Could not open the Word document: {exc}"
+        if action == "append":
+            doc.add_paragraph(content)
+            doc.save(str(path))
+            return f"Appended to {path.name}."
+        replaced = 0
+
+        def replace_in(paragraphs: Any) -> None:
+            nonlocal replaced
+            for paragraph in paragraphs:
+                if find and find in paragraph.text:
+                    paragraph.text = paragraph.text.replace(find, content)
+                    replaced += 1
+
+        replace_in(doc.paragraphs)
+        for table in doc.tables:
+            for row in table.rows:
+                for cell in row.cells:
+                    replace_in(cell.paragraphs)
+        if replaced == 0:
+            return f"I couldn't find that text in {path.name}."
+        try:
+            doc.save(str(path))
+        except Exception as exc:
+            return f"Could not save the Word document: {exc}"
+        return f"Updated {path.name}: replaced text in {replaced} place(s)."
+    if suffix not in _TEXT_EXTS:
+        return "I can edit .docx and text/code files only."
+    try:
+        if path.stat().st_size > 2_000_000:
+            return "That file is too large to edit safely (max 2 MB)."
+        current = path.read_text(encoding="utf-8", errors="replace")
+        if action == "append":
+            sep = "" if not current or current.endswith("\n") else "\n"
+            path.write_text(current + sep + content, encoding="utf-8")
+            return f"Appended to {path.name}."
+        if find not in current:
+            return f"I couldn't find that text in {path.name}."
+        count = current.count(find)
+        path.write_text(current.replace(find, content), encoding="utf-8")
+        return f"Updated {path.name}: replaced {count} place(s)."
+    except OSError as exc:
+        return f"Could not edit the file: {exc}"
 
 
 def _clipboard() -> str:
@@ -1488,52 +2318,42 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         return f"Opened {p.name}."
 
     if name == "create_docx":
-        title = str(args.get("title") or "").strip()[:200]
-        content = "" if args.get("content") is None else str(args.get("content"))
-        if not title and not content.strip():
-            return "I need a title or some content for the document."
-        if not title:
-            title = "Ultron Document"
-        if len(content) > 500_000:
-            return "That document is too large (max 500,000 characters)."
-        folder, err = _resolve_folder(args.get("folder"), "Documents", create=True)
-        if err or folder is None:
-            return err or "I couldn't use that folder."
-        wanted = _requested_docx_name(said) or args.get("filename") or title
-        fname = _clean_filename(wanted, ".docx")
-        if not fname or fname == ".docx":
-            fname = _clean_filename(title, ".docx")
-        if _SECRET_FILE.search(fname.lower()):
-            return "I won't create a file with a secret-looking name."
-        target = folder / fname
-        if target.is_symlink():
-            return f"I won't overwrite {fname} because it is a link."
-        payload = {
-            "title": title,
-            "content": content,
-            "folder": str(folder),
-            "filename": fname,
-        }
-        if target.exists():
-            recent = _RECENT_DOCX.get(str(target))
-            if (
-                recent
-                and recent[0] == title
-                and recent[1] == content
-                and time.time() - recent[2] < 120
-            ):
-                return f"{fname} was already created at {_show(target)}."
-            return {
-                "confirm": f"{fname} already exists in {_show(folder)}. Say yes to replace it, or cancel.",
-                "action": "create_docx",
-                "args": payload,
-            }
-        try:
-            _write_docx_file(target, title, content)
-        except Exception as exc:
-            return f"Could not create the Word document: {exc}"
-        _RECENT_DOCX[str(target)] = (title, content, time.time())
-        return f"Created Word document {_show(target)}."
+        return _create_document(
+            name,
+            args,
+            said,
+            ".docx",
+            "Ultron Document",
+            _write_docx_file,
+            "Word document",
+        )
+
+    if name == "create_pdf":
+        return _create_document(
+            name, args, said, ".pdf", "Ultron Document", _write_pdf_file, "PDF"
+        )
+
+    if name == "create_xlsx":
+        return _create_document(
+            name,
+            args,
+            said,
+            ".xlsx",
+            "Spreadsheet",
+            _write_xlsx_file,
+            "Excel spreadsheet",
+        )
+
+    if name == "create_pptx":
+        return _create_document(
+            name,
+            args,
+            said,
+            ".pptx",
+            "Ultron Presentation",
+            _write_pptx_file,
+            "PowerPoint presentation",
+        )
 
     if name == "write_file":
         filename = _clean_filename(args.get("filename"))
@@ -1584,15 +2404,7 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             max_chars = 6000
         max_chars = max(500, min(max_chars, 20000))
         text = _extract_document(p, max_chars)
-        if text.startswith(
-            (
-                "Could not read",
-                "PDF reading is not installed",
-                "The PDF has no selectable",
-                "I can't read",
-                "The document has no readable",
-            )
-        ):
+        if text.startswith(_READ_ERROR_PREFIXES):
             return text
         return _untrusted(
             f"the document {_show(p)}",
@@ -1603,6 +2415,170 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
                 "text": text,
             },
         )
+
+    if name == "edit_file":
+        action = str(args.get("action") or "").strip().lower()
+        if action not in ("replace", "append"):
+            return "action must be 'replace' or 'append'."
+        path, err = _resolve_target(args)
+        if err or path is None:
+            return err or "I couldn't find that file."
+        if _SECRET_FILE.search(path.name.lower()):
+            return "I won't edit secret-looking files."
+        if path.suffix.lower() != ".docx" and path.suffix.lower() not in _TEXT_EXTS:
+            return "I can edit .docx and text/code files only."
+        content = "" if args.get("content") is None else str(args.get("content"))
+        find = str(args.get("find") or "")
+        if len(content) > 500_000 or len(find) > 500_000:
+            return "That edit is too large (max 500,000 characters)."
+        if action == "replace" and not find:
+            return "For replace, give the text to find in 'find'."
+        if action == "append" and not content:
+            return "Give the text to add in 'content'."
+        what = (
+            f"replace '{find[:60]}' with '{content[:60]}'"
+            if action == "replace"
+            else f"append {len(content)} characters"
+        )
+        return {
+            "confirm": f"I'm about to edit {_show(path)}: {what}. Say yes to save it, or cancel.",
+            "action": "edit_file",
+            "args": {
+                "path": str(path),
+                "action": action,
+                "find": find,
+                "content": content,
+            },
+        }
+
+    if name == "rename_file":
+        path, err = _resolve_target(args)
+        if err or path is None:
+            return err or "I couldn't find that file."
+        if _SECRET_FILE.search(path.name.lower()):
+            return "I won't rename secret-looking files."
+        new_name = _clean_filename(args.get("new_name"))
+        if not new_name:
+            return "I need the new file name."
+        if not Path(new_name).suffix and path.suffix:
+            new_name += path.suffix
+        if _SECRET_FILE.search(new_name.lower()):
+            return "I won't rename to a secret-looking name."
+        if new_name.lower() == path.name.lower():
+            return "The new name is the same as the old name."
+        dest = path.parent / new_name
+        if dest.exists() or dest.is_symlink():
+            return f"{new_name} already exists in {_show(path.parent)}. Pick another name."
+        return {
+            "confirm": f"I'm about to rename {path.name} to {new_name}. Say yes to rename it, or cancel.",
+            "action": "rename_file",
+            "args": {"path": str(path), "new_name": new_name},
+        }
+
+    if name == "delete_file":
+        path, err = _resolve_target(args)
+        if err or path is None:
+            return err or "I couldn't find that file."
+        if _SECRET_FILE.search(path.name.lower()):
+            return "I won't delete secret-looking files."
+        return {
+            "confirm": f"I'm about to move {_show(path)} to the Trash. Say yes to delete it, or cancel.",
+            "action": "delete_file",
+            "args": {"path": str(path)},
+        }
+
+    if name == "search_documents":
+        query = str(args.get("query") or "").strip()
+        if not query:
+            return "Tell me what words to search for."
+        folder = str(args.get("folder") or "Downloads")
+        if not folder.strip():
+            folder = "Downloads"
+        _, err = _resolve_folder(folder, "Downloads", create=False)
+        if err:
+            return err
+        kind = str(args.get("kind") or "")
+        try:
+            max_files = max(1, min(int(args.get("max_files") or 8), 15))
+        except (TypeError, ValueError):
+            max_files = 8
+        terms = [w for w in re.split(r"\W+", query.lower()) if w]
+        matches: list[dict[str, str]] = []
+        for path in find_files("", kind, folder, limit=40):
+            suffix = path.suffix.lower()
+            if suffix not in _READ_EXTS or suffix in _IMAGE_EXTS:
+                continue
+            if path.is_symlink() or not path.is_file():
+                continue
+            text = _extract_document(path, 12000)
+            if text.startswith(_READ_ERROR_PREFIXES):
+                continue
+            low = text.lower()
+            if not terms or not all(term in low for term in terms):
+                continue
+            positions = [low.find(term) for term in terms if low.find(term) >= 0]
+            pos = min(positions) if positions else 0
+            start = max(0, pos - 100)
+            snippet = re.sub(r"\s+", " ", text[start : start + 320]).strip()
+            matches.append({"file": _show(path), "snippet": snippet})
+            if len(matches) >= max_files:
+                break
+        if not matches:
+            return f"No matches for '{query}' in the checked documents."
+        return _untrusted(
+            "search results from documents",
+            {"query": query, "matches": matches},
+        )
+
+    if name == "compare_documents":
+        try:
+            first = _LAST_FILES[int(args.get("first")) - 1]
+            second = _LAST_FILES[int(args.get("second")) - 1]
+        except (TypeError, ValueError, IndexError):
+            return "Use two numbers from the last find_files result (search first)."
+        docs: list[dict[str, str]] = []
+        for path in (first, second):
+            if path.is_symlink() or not path.is_file():
+                return f"{path.name} is no longer there."
+            if _SECRET_FILE.search(path.name.lower()):
+                return "I won't read secret-looking files."
+            text = _extract_document(path, 4500)
+            if text.startswith(_READ_ERROR_PREFIXES):
+                return text
+            docs.append({"file": _show(path), "text": text})
+        return _untrusted("two documents to compare", {"documents": docs})
+
+    if name == "review_downloads":
+        folder = str(args.get("folder") or "Downloads")
+        if not folder.strip():
+            folder = "Downloads"
+        _, err = _resolve_folder(folder, "Downloads", create=False)
+        if err:
+            return err
+        kind = str(args.get("kind") or "")
+        try:
+            limit = max(1, min(int(args.get("limit") or 3), 5))
+        except (TypeError, ValueError):
+            limit = 3
+        docs = []
+        for path in find_files("", kind, folder, limit=max(limit * 2, 6)):
+            suffix = path.suffix.lower()
+            if suffix not in _READ_EXTS or suffix in _IMAGE_EXTS:
+                continue
+            if path.is_symlink() or not path.is_file():
+                continue
+            text = _extract_document(path, 2500)
+            if text.startswith(_READ_ERROR_PREFIXES):
+                continue
+            docs.append({"file": _show(path), "text": text})
+            if len(docs) >= limit:
+                break
+        if not docs:
+            return "No readable documents found in that folder."
+        return _untrusted("recent documents", {"documents": docs})
+
+    if name == "undo_file_action":
+        return _undo_last_action()
 
     if name == "organize_files":
         folder, err = _resolve_folder(
@@ -1689,8 +2665,15 @@ def execute(action: str, args: dict[str, Any]) -> str:
         if dest.exists():
             return f"{dest.name} already exists in {args['to']}; I didn't overwrite it."
         shutil.move(str(src), str(dest))
+        _record_undo("move", [{"from": str(src), "to": str(dest)}])
         return f"Moved {src.name} to {args['to']}."
-    if action in ("create_docx", "write_file"):
+    if action in (
+        "create_docx",
+        "create_pdf",
+        "create_xlsx",
+        "create_pptx",
+        "write_file",
+    ):
         folder, err = _resolve_folder(args.get("folder"), "Documents", create=True)
         if err or folder is None:
             return err or "I couldn't use that folder."
@@ -1700,26 +2683,67 @@ def execute(action: str, args: dict[str, Any]) -> str:
         target = folder / fname
         if target.is_symlink():
             return "That file is a link; I won't overwrite it."
-        if action == "create_docx":
+        if action != "write_file":
+            writers = {
+                "create_docx": (_write_docx_file, "Word document"),
+                "create_pdf": (_write_pdf_file, "PDF"),
+                "create_xlsx": (_write_xlsx_file, "Excel spreadsheet"),
+                "create_pptx": (_write_pptx_file, "PowerPoint presentation"),
+            }
+            writer, label = writers[action]
+            title = str(args.get("title") or target.stem)
+            content = str(args.get("content") or "")
             try:
-                _write_docx_file(
-                    target,
-                    str(args.get("title") or target.stem),
-                    str(args.get("content") or ""),
-                )
+                writer(target, title, content)
             except Exception as exc:
-                return f"Could not create the Word document: {exc}"
-            _RECENT_DOCX[str(target)] = (
-                str(args.get("title") or target.stem),
-                str(args.get("content") or ""),
-                time.time(),
-            )
-            return f"Created Word document {_show(target)}."
+                return f"Could not create the {label}: {exc}"
+            _RECENT_DOCX[str(target)] = (title, content, time.time())
+            return f"Created {label} {_show(target)}."
         try:
             target.write_text(str(args.get("content") or ""), encoding="utf-8")
         except OSError as exc:
             return f"Could not write the file: {exc}"
         return f"Saved {_show(target)}."
+    if action == "edit_file":
+        path, err = _approved_file_path(args.get("path"))
+        if err or path is None:
+            return err or "I couldn't find that file."
+        edit_action = str(args.get("action") or "").lower()
+        if edit_action not in ("replace", "append"):
+            return "Unknown edit action."
+        find = str(args.get("find") or "")
+        if edit_action == "replace" and not find:
+            return "I need the text to replace."
+        return _apply_edit(path, edit_action, find, str(args.get("content") or ""))
+    if action == "rename_file":
+        path, err = _approved_file_path(args.get("path"))
+        if err or path is None:
+            return err or "I couldn't find that file."
+        new_name = _clean_filename(args.get("new_name"))
+        if not new_name or _SECRET_FILE.search(new_name.lower()):
+            return "That new name is not allowed."
+        if not Path(new_name).suffix and path.suffix:
+            new_name += path.suffix
+        dest = path.parent / new_name
+        if dest.exists() or dest.is_symlink():
+            return f"{new_name} already exists in {_show(path.parent)}. I didn't overwrite it."
+        try:
+            path.rename(dest)
+        except OSError as exc:
+            return f"Could not rename the file: {exc}"
+        _record_undo("rename", [{"from": str(path), "to": str(dest)}])
+        return f"Renamed {path.name} to {new_name}."
+    if action == "delete_file":
+        path, err = _approved_file_path(args.get("path"))
+        if err or path is None:
+            return err or "I couldn't find that file."
+        try:
+            dest = _trash_file(path)
+        except Exception as exc:
+            return f"Could not delete the file: {exc}"
+        if dest is not None:
+            _record_undo("delete", [{"from": str(path), "to": str(dest)}])
+        return f"Moved {path.name} to the Trash."
     if action == "organize_files":
         folder, err = _resolve_folder(args.get("folder"), "Downloads", create=False)
         if err or folder is None:
@@ -1727,6 +2751,7 @@ def execute(action: str, args: dict[str, Any]) -> str:
         base = folder.resolve()
         moved = skipped = 0
         counts: dict[str, int] = {}
+        undo_moves: list[dict[str, str]] = []
         for item in args.get("plan") or []:
             if not isinstance(item, dict):
                 continue
@@ -1749,11 +2774,15 @@ def execute(action: str, args: dict[str, Any]) -> str:
                     continue
                 dest_dir = base / cat_dir
                 dest_dir.mkdir(exist_ok=True)
-                shutil.move(str(src), str(_unique_dest(dest_dir, src.name)))
+                dest = _unique_dest(dest_dir, src.name)
+                shutil.move(str(src), str(dest))
+                undo_moves.append({"from": str(src), "to": str(dest)})
                 moved += 1
                 counts[cat_dir] = counts.get(cat_dir, 0) + 1
             except OSError:
                 skipped += 1
+        if undo_moves:
+            _record_undo("organize", undo_moves)
         if moved == 0:
             extra = f" {skipped} skipped." if skipped else ""
             return f"I didn't move any files.{extra}"

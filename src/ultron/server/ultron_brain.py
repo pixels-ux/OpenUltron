@@ -13,6 +13,7 @@ import email
 import imaplib
 import json
 import logging
+import mimetypes
 import os
 import re
 import smtplib
@@ -21,6 +22,7 @@ from datetime import datetime
 from email.header import decode_header, make_header
 from email.message import EmailMessage
 from email.utils import parseaddr
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -52,7 +54,12 @@ _PLACEHOLDER = re.compile(
 
 # conversation id -> pending draft. ponytail: in-memory, lost on restart
 # (a lost draft is just never sent, which is the safe failure).
-_DRAFTS: dict[str, dict[str, str]] = {}
+_DRAFTS: dict[str, dict[str, Any]] = {}
+_MAIL_SECRET = re.compile(
+    r"(password|passwd|secret|token|api[-_]?key|private|id_rsa|id_ed25519|"
+    r"cloud-keys|\.env)",
+    re.I,
+)
 _FINAL: dict[str, str] = {}  # conversation id -> private local answer to show as-is
 
 TOOLS = [
@@ -132,6 +139,15 @@ TOOLS = [
                     "to": {"type": "string"},
                     "subject": {"type": "string"},
                     "body": {"type": "string"},
+                    "attachments": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": (
+                            "Optional file paths inside the user's home folder, for example "
+                            "Documents/Report.pdf. Use real paths from create_docx, create_pdf, "
+                            "create_xlsx, create_pptx or find_files."
+                        ),
+                    },
                 },
                 "required": ["to", "subject", "body"],
             },
@@ -190,11 +206,65 @@ def check_email(limit: int = 5) -> dict[str, Any]:
     return {"unread_total": len(ids), "messages": out}
 
 
-def send_email(to: str, subject: str, body: str) -> None:
+def _resolve_attachments(
+    raw: Any, home: Path | None = None
+) -> tuple[list[Path], str | None]:
+    """Validate mail attachments: inside home, real files, no secrets, max 20 MB."""
+    if raw in (None, ""):
+        return [], None
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, list):
+        return [], "attachments must be a list of file paths."
+    home = (home or Path.home()).resolve()
+    paths: list[Path] = []
+    total = 0
+    for item in raw[:10]:
+        text = str(item or "").strip().strip("\"'")
+        if not text:
+            continue
+        path = Path(text).expanduser()
+        if not path.is_absolute():
+            path = home / path
+        if path.is_symlink():
+            return [], f"Attachment {path.name} is a link, not a normal file."
+        try:
+            resolved = path.resolve()
+        except OSError:
+            return [], f"Invalid attachment path: {text}"
+        if resolved != home and home not in resolved.parents:
+            return [], "I can only attach files inside your home folder."
+        rel = resolved.relative_to(home) if resolved != home else Path()
+        if any(part.startswith(".") or part in {"Library", "AppData"} for part in rel.parts):
+            return [], "I can't attach hidden or system files."
+        if not resolved.is_file():
+            return [], f"Attachment {Path(text).name} is not an available file."
+        if _MAIL_SECRET.search(resolved.name.lower()):
+            return [], "I won't attach secret-looking files."
+        size = resolved.stat().st_size
+        total += size
+        if size > 20 * 1024 * 1024 or total > 20 * 1024 * 1024:
+            return [], "Attachments are too large (max 20 MB total)."
+        paths.append(resolved)
+    return paths, None
+
+
+def send_email(
+    to: str, subject: str, body: str, attachments: list[Any] | None = None
+) -> None:
     addr, pw = _creds()
     msg = EmailMessage()
     msg["From"], msg["To"], msg["Subject"] = addr, to, subject
     msg.set_content(body)
+    for raw_path in attachments or []:
+        path = Path(str(raw_path))
+        ctype, _ = mimetypes.guess_type(path.name)
+        maintype, subtype = (
+            ctype.split("/", 1) if ctype and "/" in ctype else ("application", "octet-stream")
+        )
+        msg.add_attachment(
+            path.read_bytes(), maintype=maintype, subtype=subtype, filename=path.name
+        )
     with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30) as smtp:
         smtp.login(addr, pw)
         smtp.send_message(msg)
@@ -339,10 +409,16 @@ _GUARD = (
     "You also have memory (remember, recall, forget), reminders (set_reminder, list_reminders, cancel_reminder), "
     "Google Calendar (calendar_events, add_calendar_event), morning_brief, read_screen (private, local), "
     "media_control, set_brightness, files (find_files, open_file, move_file, read_document, create_docx, "
-    "write_file, organize_files), read_clipboard, lock_pc and power. For a Word document, call create_docx "
-    "with the folder the user chose and filename exactly as the user named it (add .docx if missing). "
-    "To review downloaded files, call find_files(folder='Downloads') then read_document for each number; "
-    "to tidy a folder, call organize_files. "
+    "create_pdf, create_xlsx, create_pptx, write_file, edit_file, rename_file, delete_file, organize_files, "
+    "undo_file_action, search_documents, compare_documents, review_downloads), read_clipboard, lock_pc and power. "
+    "For documents, call create_docx/create_pdf/create_xlsx/create_pptx with the folder and filename the user "
+    "asked for. Use create_xlsx with CSV content for spreadsheets. Use create_pptx with '# Slide title' and "
+    "'- bullet' lines. read_document reads docx, pdf (with OCR for scans on macOS), xlsx, pptx, text and "
+    "images. To review downloaded files, call find_files(folder='Downloads') then read_document, or use "
+    "review_downloads, search_documents and compare_documents. edit_file, rename_file and delete_file ask "
+    "for confirmation; undo_file_action reverses the last organize, move, rename or delete. "
+    "To email a file, call draft_email with an attachments list of real paths such as 'Documents/Report.pdf'; "
+    "sending always needs the user's yes. "
     "For authorized bug-bounty work you have bugbounty_scope (start/show a session for a program the user is "
     "allowed to test), bugbounty_recon (scoped recon on one in-scope host; deep=true for an active scan, which "
     "asks the user first), bugbounty_findings and bugbounty_report. Only ever test hosts the user put in scope; "
@@ -876,14 +952,20 @@ def _run_tool_raw(conv: str, name: str, args: dict[str, Any], said: str = "") ->
                     "No real email address was given (placeholder or missing). Do not guess: "
                     "ask the user who it should go to, or use 'me' if they mean themself."
                 )
+            attachments, attachment_err = _resolve_attachments(args.get("attachments"))
+            if attachment_err:
+                return attachment_err
             _DRAFTS[conv] = {
                 "to": to,
                 "subject": str(args.get("subject", "")).strip(),
                 "body": str(args.get("body", "")).strip(),
+                "attachments": [str(p) for p in attachments],
             }
+            extra = f" with {len(attachments)} attachment(s)" if attachments else ""
             return (
-                "Draft saved but NOT sent. Tell the user the recipient, the subject and the full body, "
-                "then ask them to say 'send' to send it or 'cancel' to discard it."
+                f"Draft saved{extra} but NOT sent. Tell the user the recipient, the subject, "
+                "the full body and any attachment names, then ask them to say 'send' to send it "
+                "or 'cancel' to discard it."
             )
         return f"Unknown tool {name}"
     except Exception as exc:
@@ -932,8 +1014,10 @@ def _who(addr: str) -> str:
 def _announce(d: dict[str, Any]) -> str:
     if d.get("kind") == "pc":
         return d["say"]
+    names = [Path(a).name for a in d.get("attachments") or []]
+    extra = f" Attachments: {', '.join(names)}." if names else ""
     return (
-        f"Here's the draft to {_who(d['to'])}. Subject: {d['subject']}. Message: {d['body']} "
+        f"Here's the draft to {_who(d['to'])}. Subject: {d['subject']}. Message: {d['body']}.{extra} "
         "Say send to send it, or cancel to discard it."
     )
 
@@ -958,14 +1042,20 @@ def _approved(conv: str, draft: dict[str, Any], last: str) -> str | None:
             return "Okay, cancelled."
     elif _YES.match(last):
         try:
-            send_email(draft["to"], draft["subject"], draft["body"])
+            attachments = draft.get("attachments") or []
+            send_email(draft["to"], draft["subject"], draft["body"], attachments)
             log_action(
                 conv,
                 "approved:send_email",
-                {"to": draft["to"], "subject": draft["subject"]},
+                {
+                    "to": draft["to"],
+                    "subject": draft["subject"],
+                    "attachments": [Path(a).name for a in attachments],
+                },
                 "sent",
             )
-            return f"Done. Your email to {_who(draft['to'])} has been sent."
+            extra = f" with {len(attachments)} attachment(s)" if attachments else ""
+            return f"Done. Your email to {_who(draft['to'])} has been sent{extra}."
         except Exception as exc:
             logger.warning("Sending email failed: %s", exc)
             return f"I couldn't send that email: {exc}"

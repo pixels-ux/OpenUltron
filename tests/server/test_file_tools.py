@@ -11,6 +11,11 @@ from docx import Document
 from ultron.server import assistant_tools
 
 
+@pytest.fixture(autouse=True)
+def _isolated_undo(tmp_path, monkeypatch):
+    monkeypatch.setattr(assistant_tools, "_UNDO_FILE", tmp_path / "file_undo.json")
+
+
 def _docx_text(path: Path) -> str:
     doc = Document(str(path))
     return "\n".join(p.text for p in doc.paragraphs)
@@ -207,6 +212,12 @@ def test_organize_files_previews_then_moves_by_category(tmp_path, monkeypatch):
     assert (base / ".hidden").exists()
     assert (base / "secret_password.txt").exists()
 
+    undone = assistant_tools.run("undo_file_action", {}, "undo")
+    assert "restored 6 file(s)" in str(undone)
+    assert (base / "a.pdf").exists()
+    assert (base / "misc.xyz").exists()
+    assert not (base / "Documents" / "a.pdf").exists()
+
 
 def test_file_tools_refuse_symlinks(tmp_path, monkeypatch):
     monkeypatch.setattr(assistant_tools, "_HOME", tmp_path)
@@ -262,3 +273,283 @@ def test_file_tools_stay_inside_home(tmp_path, monkeypatch):
     )
     assert "inside your home folder" in str(result)
     assert not (outside / "Bad.docx").exists()
+
+
+def test_create_pdf_and_read_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(assistant_tools, "_HOME", tmp_path)
+    result = assistant_tools.run(
+        "create_pdf",
+        {
+            "title": "Test Report",
+            "content": "# Summary\nHello PDF world\n- point one",
+            "filename": "Report.pdf",
+            "folder": "Downloads",
+        },
+        "save Report.pdf",
+    )
+    assert "Created PDF" in str(result)
+    path = tmp_path / "Downloads" / "Report.pdf"
+    assert path.is_file()
+    assert path.read_bytes().startswith(b"%PDF")
+    found = assistant_tools.run(
+        "find_files", {"folder": "Downloads", "kind": "pdf"}, "review"
+    )
+    assert found["data"][0]["file"] == "Downloads/Report.pdf"
+    read = assistant_tools.run("read_document", {"number": 1}, "review")
+    text = read["data"]["text"]
+    assert "Summary" in text
+    assert "Hello PDF world" in text
+    assert "point one" in text
+
+
+def test_create_xlsx_and_read_it(tmp_path, monkeypatch):
+    from openpyxl import load_workbook
+
+    monkeypatch.setattr(assistant_tools, "_HOME", tmp_path)
+    result = assistant_tools.run(
+        "create_xlsx",
+        {
+            "filename": "Scores.xlsx",
+            "folder": "Downloads",
+            "title": "Scores",
+            "content": "Name,Score\nAlice,10\nBob,20\n",
+        },
+        "save Scores.xlsx",
+    )
+    assert "Created Excel spreadsheet" in str(result)
+    path = tmp_path / "Downloads" / "Scores.xlsx"
+    wb = load_workbook(str(path))
+    try:
+        assert wb.sheetnames == ["Scores"]
+        assert wb["Scores"]["A2"].value == "Alice"
+        assert wb["Scores"]["B3"].value == "20"
+    finally:
+        wb.close()
+    found = assistant_tools.run(
+        "find_files", {"folder": "Downloads", "kind": "xlsx"}, "review"
+    )
+    assert found["data"][0]["file"] == "Downloads/Scores.xlsx"
+    read = assistant_tools.run("read_document", {"number": 1}, "review")
+    text = read["data"]["text"]
+    assert "[Sheet: Scores]" in text
+    assert "Alice | 10" in text
+
+
+def test_create_pptx_and_read_it(tmp_path, monkeypatch):
+    from pptx import Presentation
+
+    monkeypatch.setattr(assistant_tools, "_HOME", tmp_path)
+    result = assistant_tools.run(
+        "create_pptx",
+        {
+            "title": "Quarterly Plan",
+            "content": "# Goals\n- Grow sales\n- Hire team\n# Next Steps\n- Launch",
+            "filename": "Plan.pptx",
+            "folder": "Downloads",
+        },
+        "save Plan.pptx",
+    )
+    assert "Created PowerPoint presentation" in str(result)
+    path = tmp_path / "Downloads" / "Plan.pptx"
+    assert len(Presentation(str(path)).slides) == 3
+    found = assistant_tools.run(
+        "find_files", {"folder": "Downloads", "kind": "pptx"}, "review"
+    )
+    assert found["data"][0]["file"] == "Downloads/Plan.pptx"
+    read = assistant_tools.run("read_document", {"number": 1}, "review")
+    text = read["data"]["text"]
+    assert "Goals" in text
+    assert "Grow sales" in text
+    assert "Next Steps" in text
+
+
+def test_edit_rename_delete_and_undo(tmp_path, monkeypatch):
+    monkeypatch.setattr(assistant_tools, "_HOME", tmp_path)
+    docs = tmp_path / "Documents"
+    docs.mkdir()
+    path = docs / "notes.txt"
+    path.write_text("hello world", encoding="utf-8")
+
+    pending = assistant_tools.run(
+        "edit_file",
+        {
+            "filename": "notes.txt",
+            "folder": "Documents",
+            "action": "replace",
+            "find": "world",
+            "content": "Ultron",
+        },
+        "edit notes.txt",
+    )
+    assert pending["action"] == "edit_file"
+    result = assistant_tools.execute(pending["action"], pending["args"])
+    assert "Updated notes.txt" in result
+    assert path.read_text(encoding="utf-8") == "hello Ultron"
+
+    pending = assistant_tools.run(
+        "edit_file",
+        {
+            "filename": "notes.txt",
+            "folder": "Documents",
+            "action": "append",
+            "content": "line two",
+        },
+        "add line two",
+    )
+    assistant_tools.execute(pending["action"], pending["args"])
+    assert path.read_text(encoding="utf-8") == "hello Ultron\nline two"
+
+    pending = assistant_tools.run(
+        "rename_file",
+        {
+            "filename": "notes.txt",
+            "folder": "Documents",
+            "new_name": "renamed.txt",
+        },
+        "rename notes.txt",
+    )
+    result = assistant_tools.execute(pending["action"], pending["args"])
+    assert "Renamed" in result
+    renamed = docs / "renamed.txt"
+    assert renamed.is_file() and not path.exists()
+
+    undo = assistant_tools.run("undo_file_action", {}, "undo")
+    assert "restored 1 file" in str(undo)
+    assert path.is_file() and not renamed.exists()
+
+    pending = assistant_tools.run(
+        "delete_file", {"filename": "notes.txt", "folder": "Documents"}, "delete it"
+    )
+    result = assistant_tools.execute(pending["action"], pending["args"])
+    assert "Trash" in result
+    assert not path.exists()
+
+    undo = assistant_tools.run("undo_file_action", {}, "undo")
+    assert "restored 1 file" in str(undo)
+    assert path.is_file()
+    assert "hello Ultron" in path.read_text(encoding="utf-8")
+
+
+def test_search_review_and_compare_documents(tmp_path, monkeypatch):
+    monkeypatch.setattr(assistant_tools, "_HOME", tmp_path)
+    downloads = tmp_path / "Downloads"
+    downloads.mkdir()
+    first = downloads / "alpha.txt"
+    second = downloads / "beta.txt"
+    first.write_text("Project alpha budget is 500 dollars", encoding="utf-8")
+    second.write_text("Project beta launch is Friday", encoding="utf-8")
+
+    search = assistant_tools.run(
+        "search_documents", {"query": "budget", "folder": "Downloads"}, "review"
+    )
+    matches = search["data"]["matches"]
+    assert matches[0]["file"] == "Downloads/alpha.txt"
+    assert "budget" in matches[0]["snippet"].lower()
+
+    review = assistant_tools.run(
+        "review_downloads", {"folder": "Downloads"}, "review"
+    )
+    files = {doc["file"] for doc in review["data"]["documents"]}
+    assert {"Downloads/alpha.txt", "Downloads/beta.txt"} <= files
+
+    assistant_tools._LAST_FILES[:] = [first, second]
+    compared = assistant_tools.run(
+        "compare_documents", {"first": 1, "second": 2}, "compare"
+    )
+    docs = compared["data"]["documents"]
+    assert "Project alpha budget" in docs[0]["text"]
+    assert "Friday" in docs[1]["text"]
+
+
+def test_read_image_uses_ocr(tmp_path, monkeypatch):
+    monkeypatch.setattr(assistant_tools, "_HOME", tmp_path)
+    downloads = tmp_path / "Downloads"
+    downloads.mkdir()
+    (downloads / "scan.png").write_bytes(b"not a real image")
+    monkeypatch.setattr(
+        assistant_tools, "_ocr_image_file", lambda path: "Scanned words 123"
+    )
+    found = assistant_tools.run(
+        "find_files", {"folder": "Downloads", "kind": "png"}, "review"
+    )
+    assert found["data"][0]["file"] == "Downloads/scan.png"
+    read = assistant_tools.run("read_document", {"number": 1}, "review")
+    assert "Scanned words 123" in read["data"]["text"]
+
+
+def test_read_scanned_pdf_falls_back_to_ocr(tmp_path, monkeypatch):
+    monkeypatch.setattr(assistant_tools, "_HOME", tmp_path)
+    downloads = tmp_path / "Downloads"
+    downloads.mkdir()
+    _write_simple_pdf(downloads / "scan.pdf", "")
+    monkeypatch.setattr(assistant_tools, "_MAC", True)
+    monkeypatch.setattr(
+        assistant_tools, "_ocr_pdf_file", lambda path, max_chars: "OCR page words"
+    )
+    assistant_tools.run(
+        "find_files", {"folder": "Downloads", "kind": "pdf"}, "review"
+    )
+    read = assistant_tools.run("read_document", {"number": 1}, "review")
+    text = read["data"]["text"]
+    assert "OCR" in text
+    assert "OCR page words" in text
+
+
+def test_windows_ocr_uses_powershell(tmp_path, monkeypatch):
+    import base64
+
+    class _Result:
+        returncode = 0
+        stderr = ""
+        stdout = "Windows OCR text\n"
+
+    path = tmp_path / "scan.png"
+    path.write_bytes(b"not a real image")
+    calls = {}
+
+    def fake_run(cmd, **kwargs):
+        calls["cmd"] = cmd
+        return _Result()
+
+    monkeypatch.setattr(assistant_tools, "_WIN", True)
+    monkeypatch.setattr(assistant_tools, "_MAC", False)
+    monkeypatch.setattr(assistant_tools.subprocess, "run", fake_run)
+
+    result = assistant_tools._ocr_image_file(path)
+    assert result == "Windows OCR text"
+    cmd = calls["cmd"]
+    assert cmd[0] == "powershell"
+    index = cmd.index("-EncodedCommand")
+    script = base64.b64decode(cmd[index + 1]).decode("utf-16-le")
+    assert "Windows.Media.Ocr.OcrEngine" in script
+    assert str(path.resolve()) in script
+
+
+def test_windows_trash_and_undo(tmp_path, monkeypatch):
+    monkeypatch.setattr(assistant_tools, "_HOME", tmp_path)
+    monkeypatch.setattr(assistant_tools, "_MAC", False)
+    monkeypatch.setattr(assistant_tools, "_WIN", True)
+    monkeypatch.setattr(assistant_tools.sys, "platform", "win32")
+    docs = tmp_path / "Documents"
+    docs.mkdir()
+    path = docs / "note.txt"
+    path.write_text("windows note", encoding="utf-8")
+
+    pending = assistant_tools.run(
+        "delete_file", {"filename": "note.txt", "folder": "Documents"}, "delete it"
+    )
+    result = assistant_tools.execute(pending["action"], pending["args"])
+    assert "Trash" in result
+    assert not path.exists()
+    trashed = list((tmp_path / "trash").iterdir())
+    assert len(trashed) == 1
+    assert trashed[0].read_text(encoding="utf-8") == "windows note"
+
+    undo = assistant_tools.run("undo_file_action", {}, "undo")
+    assert "restored 1 file" in str(undo)
+    assert path.read_text(encoding="utf-8") == "windows note"
+
+
+def test_clean_filename_handles_windows_reserved_names():
+    assert assistant_tools._clean_filename("CON") == "_CON"
+    assert assistant_tools._clean_filename("nul", ".txt") == "_nul.txt"

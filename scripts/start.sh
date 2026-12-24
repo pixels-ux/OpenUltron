@@ -29,7 +29,7 @@ export_needed() {
   if [ ! -x .venv/bin/python ]; then
     return 0
   fi
-  if ! .venv/bin/python -c "import ultron.ultron_desktop, playwright, docx, pdfplumber" >/dev/null 2>&1; then
+  if ! .venv/bin/python -c "import ultron.ultron_desktop, playwright, docx, pdfplumber, reportlab, openpyxl, pptx" >/dev/null 2>&1; then
     return 0
   fi
   return 1
