@@ -35,6 +35,85 @@ _MUSIC_TTL = 1.5
 _music_lock = threading.Lock()
 _music_cache: dict[str, Any] = {"at": 0.0, "playing": False}
 
+_MUSIC_APP_IDS = {
+    "com.spotify.client",
+    "com.apple.music",
+    "com.apple.itunes",
+    "com.amazon.music",
+    "com.amazon.amazonmusic",
+    "com.tidal.desktop",
+    "com.deezer.deezer-desktop",
+    "com.soundcloud.desktop",
+    "com.qobuz.qobuz",
+    "com.pandora.pandora",
+    "com.roon.roon",
+    "com.plexamp.plexamp",
+}
+_MUSIC_APP_HINTS = (
+    "spotify",
+    "music",
+    "itunes",
+    "tidal",
+    "deezer",
+    "soundcloud",
+    "pandora",
+    "qobuz",
+    "plexamp",
+    "roon",
+    "strawberry",
+    "audacious",
+    "rhythmbox",
+    "clementine",
+    "cmus",
+    "elisa",
+    "lollypop",
+    "amberol",
+    "tauon",
+    "deadbeef",
+    "mpd",
+    "moc",
+    "cantata",
+)
+_BROWSER_APP_HINTS = (
+    "browser",
+    "brave",
+    "chrome",
+    "chromium",
+    "safari",
+    "firefox",
+    "edge",
+    "opera",
+    "vivaldi",
+    "yandex",
+    "arc",
+)
+_VIDEO_APP_HINTS = (
+    "youtube",
+    "netflix",
+    "prime",
+    "twitch",
+    "vlc",
+    "iina",
+    "quicktime",
+    "mpv",
+    "video",
+)
+
+
+def _is_music_app(source: str) -> bool:
+    """True for music players and music services, never browsers or video apps."""
+    app = str(source or "").strip().lower()
+    if not app:
+        return False
+    if any(hint in app for hint in _BROWSER_APP_HINTS):
+        return False
+    if any(hint in app for hint in _VIDEO_APP_HINTS):
+        return False
+    if app in _MUSIC_APP_IDS:
+        return True
+    return any(hint in app for hint in _MUSIC_APP_HINTS)
+
+
 _WIN_MUSIC_PS = "\n".join(
     (
         "$ErrorActionPreference = 'SilentlyContinue'",
@@ -60,10 +139,12 @@ _WIN_MUSIC_PS = "\n".join(
         "GlobalSystemMediaTransportControlsSessionManager])",
         "$session = $mgr.GetCurrentSession()",
         "$status = ''",
+        "$source = ''",
         "if ($null -ne $session) {",
         "    $status = $session.GetPlaybackInfo().PlaybackStatus.ToString()",
+        "    $source = [string]$session.SourceAppUserModelId",
         "}",
-        "if ($status -eq 'Playing') { '1' } else { '0' }",
+        "if ($status -eq 'Playing') { '1|' + $source } else { '0' }",
     )
 )
 
@@ -85,15 +166,21 @@ def _run_text(cmd: list[str], timeout: float = 0.8) -> str:
 def _mac_music_playing() -> bool:
     cli = shutil.which("nowplaying-cli")
     if cli:
-        raw = _run_text(
-            [cli, "get", "--json", "title", "artist", "playbackRate"], 0.7
-        )
+        raw = _run_text([cli, "get-raw"], 1.0)
         if raw:
             try:
                 data = json.loads(raw)
-                rate = data.get("playbackRate")
-                if abs(float(rate) - 1.0) < 0.01:
-                    return True
+                rate = data.get("kMRMediaRemoteNowPlayingInfoPlaybackRate")
+                if rate is not None:
+                    if abs(float(rate) - 1.0) >= 0.01:
+                        return False
+                    source = str(
+                        data.get(
+                            "kMRMediaRemoteNowPlayingInfoClientBundleIdentifier"
+                        )
+                        or ""
+                    )
+                    return _is_music_app(source)
             except (TypeError, ValueError):
                 pass
     script = """
@@ -128,17 +215,35 @@ def _windows_music_playing() -> bool:
         ],
         1.2,
     )
-    return out.strip().splitlines()[-1:] == ["1"]
+    lines = [line for line in out.strip().splitlines() if line.strip()]
+    last = lines[-1] if lines else ""
+    if not last.startswith("1|"):
+        return False
+    return _is_music_app(last[2:])
 
 
 def _linux_music_playing() -> bool:
     cli = shutil.which("playerctl")
     if not cli:
         return False
-    return any(
-        line.strip().lower() == "playing"
-        for line in _run_text([cli, "status"], 0.6).splitlines()
-    )
+    for args in (
+        [
+            "--all-players",
+            "metadata",
+            "--format",
+            "{{status}}|{{playerName}}",
+        ],
+        ["metadata", "--format", "{{status}}|{{playerName}}"],
+    ):
+        out = _run_text([cli, *args], 0.7)
+        for line in out.splitlines():
+            status, sep, player = line.partition("|")
+            if sep and status.strip().lower() == "playing":
+                if _is_music_app(player):
+                    return True
+        if out:
+            return False
+    return False
 
 
 def _detect_music() -> bool:
@@ -150,7 +255,7 @@ def _detect_music() -> bool:
 
 
 def music_playing() -> bool:
-    """True while the user has music or other media playing (cached briefly)."""
+    """True while a music app or music service is playing (cached briefly)."""
     with _music_lock:
         now = time.monotonic()
         if now - float(_music_cache.get("at", 0.0)) < _MUSIC_TTL:
