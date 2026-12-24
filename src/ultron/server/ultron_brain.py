@@ -431,11 +431,27 @@ def _messages_tokens(messages: list[dict[str, Any]]) -> int:
     return sum(_message_tokens(m) for m in messages)
 
 
-def _clean_local_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Keep only plain chat roles that the local model can read."""
+def _clean_local_messages(
+    messages: list[dict[str, Any]], include_tools: bool = False
+) -> list[dict[str, Any]]:
+    """Keep only chat roles that the local model can read."""
     out: list[dict[str, Any]] = []
     for m in messages:
         role = m.get("role")
+        if role == "tool" and include_tools:
+            content = m.get("content")
+            if content is None:
+                content = ""
+            if not isinstance(content, str):
+                content = json.dumps(content, ensure_ascii=False)
+            out.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": str(m.get("tool_call_id") or ""),
+                    "content": content,
+                }
+            )
+            continue
         if role not in ("system", "user", "assistant"):
             continue
         content = m.get("content")
@@ -443,21 +459,46 @@ def _clean_local_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]
             content = ""
         if not isinstance(content, str):
             content = json.dumps(content, ensure_ascii=False)
-        if not content.strip() and role != "system":
+        calls = m.get("tool_calls") if role == "assistant" and include_tools else None
+        if not content.strip() and role != "system" and not calls:
             continue
-        out.append({"role": role, "content": content})
+        item: dict[str, Any] = {"role": role, "content": content}
+        if calls:
+            item["tool_calls"] = calls
+        out.append(item)
     return out
 
 
+def _local_message_units(
+    messages: list[dict[str, Any]],
+) -> list[list[dict[str, Any]]]:
+    """Keep an assistant tool call and its tool results in one trim unit."""
+    units: list[list[dict[str, Any]]] = []
+    i = 0
+    while i < len(messages):
+        m = messages[i]
+        if m["role"] == "assistant" and m.get("tool_calls"):
+            unit = [m]
+            i += 1
+            while i < len(messages) and messages[i]["role"] == "tool":
+                unit.append(messages[i])
+                i += 1
+            units.append(unit)
+        else:
+            units.append([m])
+            i += 1
+    return units
+
+
 def _fit_local_messages(
-    messages: list[dict[str, Any]], max_tokens: int
+    messages: list[dict[str, Any]], max_tokens: int, include_tools: bool = False
 ) -> list[dict[str, Any]]:
     """Fit a conversation into the local model's context window.
 
     System instructions and the latest user message stay. Oldest turns are
     dropped first, so the conversation never fails only because it got long.
     """
-    clean = _clean_local_messages(messages)
+    clean = _clean_local_messages(messages, include_tools=include_tools)
     budget = max(256, max_tokens)
     if _messages_tokens(clean) <= budget:
         return clean
@@ -477,41 +518,89 @@ def _fit_local_messages(
             fitted_systems.append({"role": "system", "content": content})
             used += _message_tokens(fitted_systems[-1])
 
-    last_user = max((i for i, m in enumerate(rest) if m["role"] == "user"), default=-1)
-    selected: list[dict[str, Any]] = []
-    for i in range(len(rest) - 1, -1, -1):
-        m = rest[i]
+    if not include_tools:
+        last_user = max(
+            (i for i, m in enumerate(rest) if m["role"] == "user"), default=-1
+        )
+        selected: list[dict[str, Any]] = []
+        for i in range(len(rest) - 1, -1, -1):
+            m = rest[i]
+            remaining = budget - used
+            if remaining <= 8:
+                break
+            cost = _message_tokens(m)
+            if cost <= remaining:
+                selected.append(m)
+                used += cost
+            elif i == last_user:
+                max_chars = max(0, (remaining - 4) * 4)
+                selected.append({"role": "user", "content": m["content"][:max_chars]})
+                used += _message_tokens(selected[-1])
+                break
+        return fitted_systems + list(reversed(selected))
+
+    units = _local_message_units(rest)
+    last_user_unit = max(
+        (
+            idx
+            for idx, unit in enumerate(units)
+            for m in unit
+            if m["role"] == "user"
+        ),
+        default=-1,
+    )
+    selected_units: list[list[dict[str, Any]]] = []
+    for idx in range(len(units) - 1, -1, -1):
+        unit = units[idx]
         remaining = budget - used
         if remaining <= 8:
             break
-        cost = _message_tokens(m)
+        cost = sum(_message_tokens(m) for m in unit)
         if cost <= remaining:
-            selected.append(m)
+            selected_units.append(unit)
             used += cost
-        elif i == last_user:
-            max_chars = max(0, (remaining - 4) * 4)
-            selected.append({"role": "user", "content": m["content"][:max_chars]})
-            used += _message_tokens(selected[-1])
+        elif idx == last_user_unit:
+            for m in reversed(unit):
+                if m["role"] == "user":
+                    max_chars = max(0, (remaining - 4) * 4)
+                    clipped = {"role": "user", "content": m["content"][:max_chars]}
+                    selected_units.append([clipped])
+                    used += _message_tokens(clipped)
+                    break
             break
-    return fitted_systems + list(reversed(selected))
+    fitted = [m for unit in reversed(selected_units) for m in unit]
+    return fitted_systems + fitted
 
 
-def _local(messages: list[dict[str, Any]], max_tokens: int = 700) -> dict[str, Any]:
+def _local_model_name(model: str | None = None) -> str:
+    return str(model or LOCAL_MODEL).strip() or LOCAL_MODEL
+
+
+def _local(
+    messages: list[dict[str, Any]],
+    max_tokens: int = 700,
+    tools: bool = False,
+    model: str | None = None,
+) -> dict[str, Any]:
     """Ask the local model, trimming old turns to fit its context window."""
+    model_name = _local_model_name(model)
     limit = _local_context_limit()
     while True:
-        fitted = _fit_local_messages(messages, limit - max_tokens)
+        fitted = _fit_local_messages(
+            messages, limit - max_tokens, include_tools=tools
+        )
+        body: dict[str, Any] = {
+            "model": model_name,
+            "messages": fitted,
+            "max_tokens": max_tokens,
+            # Thinking models otherwise spend the whole token budget on reasoning
+            # and return empty content to the orb and HUD.
+            "reasoning_effort": "none",
+        }
+        if tools:
+            body["tools"] = _tools()
         r = httpx.post(
-            f"{LOCAL_URL}/v1/chat/completions",
-            json={
-                "model": LOCAL_MODEL,
-                "messages": fitted,
-                "max_tokens": max_tokens,
-                # Thinking models otherwise spend the whole token budget on reasoning
-                # and return empty content to the orb and HUD.
-                "reasoning_effort": "none",
-            },
-            timeout=120,
+            f"{LOCAL_URL}/v1/chat/completions", json=body, timeout=120
         )
         if r.status_code == 400 and limit > 512:
             from ultron.engine._base import looks_like_context_length_error
@@ -527,8 +616,85 @@ def _local(messages: list[dict[str, Any]], max_tokens: int = 700) -> dict[str, A
         return r.json()["choices"][0]["message"]
 
 
-def _chat(messages: list[dict[str, Any]], tools: bool) -> dict[str, Any]:
+def _local_stream(
+    messages: list[dict[str, Any]],
+    max_tokens: int = 700,
+    model: str | None = None,
+):  # -> Generator[str, None, dict]
+    """Stream a tool-aware reply from local Ollama, yielding text deltas."""
+    model_name = _local_model_name(model)
+    limit = _local_context_limit()
+    while True:
+        fitted = _fit_local_messages(
+            messages, limit - max_tokens, include_tools=True
+        )
+        body = {
+            "model": model_name,
+            "messages": fitted,
+            "max_tokens": max_tokens,
+            "reasoning_effort": "none",
+            "stream": True,
+            "tools": _tools(),
+        }
+        content, calls = "", {}
+        retry = False
+        with httpx.stream(
+            "POST", f"{LOCAL_URL}/v1/chat/completions", json=body, timeout=120
+        ) as r:
+            if r.status_code == 400 and limit > 512:
+                from ultron.engine._base import looks_like_context_length_error
+
+                r.read()
+                if looks_like_context_length_error(r.text):
+                    limit = max(512, limit // 2)
+                    logger.warning(
+                        "Local context window was too small; retrying with %d tokens",
+                        limit,
+                    )
+                    retry = True
+            if not retry:
+                r.raise_for_status()
+                for line in r.iter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        break
+                    choice = (json.loads(data).get("choices") or [{}])[0]
+                    delta = choice.get("delta") or choice.get("message") or {}
+                    if delta.get("content"):
+                        content += delta["content"]
+                        yield delta["content"]
+                    for tc in delta.get("tool_calls") or []:
+                        slot = calls.setdefault(
+                            tc.get("index", len(calls)),
+                            {
+                                "id": "",
+                                "type": "function",
+                                "function": {"name": "", "arguments": ""},
+                            },
+                        )
+                        fn = tc.get("function") or {}
+                        slot["id"] = tc.get("id") or slot["id"]
+                        slot["function"]["name"] = (
+                            slot["function"]["name"] or fn.get("name") or ""
+                        )
+                        slot["function"]["arguments"] += fn.get("arguments") or ""
+        if retry:
+            continue
+        return {
+            "role": "assistant",
+            "content": content,
+            "tool_calls": [calls[k] for k in sorted(calls)] or None,
+        }
+
+
+def _chat(
+    messages: list[dict[str, Any]], tools: bool, model: str | None = None
+) -> dict[str, Any]:
     """One non-streamed completion: cloud combo first, local model as backup."""
+    if model and model != CLOUD_MODEL:
+        return _local(messages, tools=tools, model=model)
     body: dict[str, Any] = {
         "model": CLOUD_MODEL,
         "messages": messages,
@@ -543,14 +709,26 @@ def _chat(messages: list[dict[str, Any]], tools: bool) -> dict[str, Any]:
         return r.json()["choices"][0]["message"]
     except Exception as exc:
         logger.warning(
-            "Cloud brain failed (%s); using local %s without tools", exc, LOCAL_MODEL
+            "Cloud brain failed (%s); using local %s%s",
+            exc,
+            LOCAL_MODEL,
+            " with tools" if tools else "",
         )
-        return _local(messages)
+        return _local(messages, tools=tools)
 
 
-def _chat_stream(messages: list[dict[str, Any]]):  # -> Generator[str, None, dict]
+def _chat_stream(
+    messages: list[dict[str, Any]], model: str | None = None
+):  # -> Generator[str, None, dict]
     """Streamed completion with tools: yields text deltas, returns the full
-    message (content + tool_calls). Local model if the cloud fails first."""
+    message (content + tool_calls).
+
+    A selected Ollama model runs locally with the same tools. For the cloud
+    combo, a failure before the first token falls back to local Ollama with
+    tools so hands-on tasks still work offline.
+    """
+    if model and model != CLOUD_MODEL:
+        return (yield from _local_stream(messages, model=model))
     body = {
         "model": CLOUD_MODEL,
         "messages": messages,
@@ -595,11 +773,11 @@ def _chat_stream(messages: list[dict[str, Any]]):  # -> Generator[str, None, dic
         if content or calls:
             raise
         logger.warning(
-            "Cloud brain stream failed (%s); using local %s without tools",
+            "Cloud brain stream failed (%s); using local %s with tools",
             exc,
             LOCAL_MODEL,
         )
-        msg = _local(messages)
+        msg = _local(messages, tools=True)
         if msg.get("content"):
             yield msg["content"]
         return msg
@@ -987,21 +1165,27 @@ def _prefetch(conv: str, said: str) -> str | None:
     return None
 
 
-def reply_stream(conv: str, messages: list[dict[str, Any]]):
+def reply_stream(conv: str, messages: list[dict[str, Any]], model: str | None = None):
     """Answer the conversation, yielding text as it is generated."""
-    for item in reply_events(conv, messages):
+    for item in reply_events(conv, messages, model=model):
         if isinstance(item, str):
             yield item
 
 
-def reply_events(conv: str, messages: list[dict[str, Any]]):
+def reply_events(
+    conv: str, messages: list[dict[str, Any]], model: str | None = None
+):
     """Like reply_stream, but also yields small status dicts for the HUD orb.
 
     Text comes as str. Status comes as dicts:
     {"type": "effort", "level": "easy" | "normal" | "hard", "round": n} as the
     work grows (no tools = easy, 1-2 tool rounds = normal, 3+ = hard), and
     {"type": "tool", "name": ..., "phase": "start" | "end"} around each tool.
+
+    model selects local Ollama when it is not the cloud combo name; the local
+    model gets the same tool loop (browser, desktop, files, web search).
     """
+    local_model = model if model and model != CLOUD_MODEL else None
     messages = [
         {**m, "content": _fix_heard(m["content"])}
         if m.get("role") == "user" and isinstance(m.get("content"), str)
@@ -1063,7 +1247,11 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
     for _ in range(
         12
     ):  # bounded tool rounds (the model often does one click per round)
-        gen = _chat_stream(convo)
+        gen = (
+            _chat_stream(convo, model=local_model)
+            if local_model
+            else _chat_stream(convo)
+        )
         buf, live, muted = "", False, False
         while True:
             try:
@@ -1152,7 +1340,11 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
         if conv in _FINAL:
             yield (" " if shown else "") + _FINAL.pop(conv)
             return
-    msg = _chat(convo, tools=False)
+    msg = (
+        _chat(convo, tools=False, model=local_model)
+        if local_model
+        else _chat(convo, tools=False)
+    )
     # Out of rounds: never show raw "<tool_call>" text to the user.
     text = re.sub(
         r"<tool_call>.*?(</tool_call>|$)", "", msg.get("content") or "", flags=re.S
@@ -1188,9 +1380,11 @@ def _save_exchange(conv: str, messages: list[dict[str, Any]], answer: str) -> No
         logger.debug("Could not save conversation history", exc_info=True)
 
 
-def reply(conv: str, messages: list[dict[str, Any]]) -> tuple[str, bool]:
+def reply(
+    conv: str, messages: list[dict[str, Any]], model: str | None = None
+) -> tuple[str, bool]:
     """Answer the conversation. Returns (text, draft_pending)."""
-    text = "".join(reply_stream(conv, messages)).strip()
+    text = "".join(reply_stream(conv, messages, model=model)).strip()
     _save_exchange(conv, messages, text)
     return text, conv in _DRAFTS
 
@@ -1203,6 +1397,8 @@ class _ReplyRequest(BaseModel):
     messages: list[dict[str, Any]]
     # The HUD asks for status frames (effort, tool use) mixed into the stream.
     events: bool = False
+    # A local Ollama model name runs locally with the same tool loop.
+    model: str = CLOUD_MODEL
 
 
 # A status frame in the reply stream: ASCII record separator, one JSON line.
@@ -1272,7 +1468,7 @@ def ultron_apps(request: Request, day: str = "today") -> dict[str, Any]:
 @ultron_router.post("/v1/ultron/reply")
 def ultron_reply(req: _ReplyRequest, request: Request) -> dict[str, Any]:
     _check(request, json_body=True)
-    text, pending = reply(req.conversation_id, req.messages)
+    text, pending = reply(req.conversation_id, req.messages, model=req.model)
     return {"text": text, "draft_pending": pending}
 
 
@@ -1288,7 +1484,9 @@ def ultron_reply_stream(req: _ReplyRequest, request: Request) -> StreamingRespon
     def body():
         parts: list[str] = []
         try:
-            for item in reply_events(req.conversation_id, req.messages):
+            for item in reply_events(
+                req.conversation_id, req.messages, model=req.model
+            ):
                 if isinstance(item, str):
                     parts.append(item)
                     yield item

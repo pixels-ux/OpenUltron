@@ -270,10 +270,132 @@ def test_cloud_failure_uses_local_model_with_fitted_context(monkeypatch):
     parts = list(ultron_brain._chat_stream(messages))
     assert "".join(parts) == "fallback answer"
     assert sent[0]["reasoning_effort"] == "none"
+    assert sent[0]["tools"]  # local fallback keeps the tool loop
     fitted = sent[0]["messages"]
     assert fitted[0]["content"] == "guard"
     assert fitted[-1] == {"role": "user", "content": "still here?"}
     assert ultron_brain._messages_tokens(fitted) <= 2048 - sent[0]["max_tokens"]
+
+
+def test_local_model_streams_tool_calls(monkeypatch):
+    seen = []
+
+    class Resp:
+        status_code = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def raise_for_status(self):
+            pass
+
+        def iter_lines(self):
+            yield (
+                'data: {"choices":[{"delta":{"tool_calls":[{"index":0,'
+                '"id":"c1","type":"function","function":'
+                '{"name":"system_status","arguments":"{}"}}]}}]}'
+            )
+            yield 'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}'
+            yield "data: [DONE]"
+
+    def fake_stream(_method, url, **kwargs):
+        seen.append((url, kwargs["json"]))
+        return Resp()
+
+    monkeypatch.setattr(ultron_brain.httpx, "stream", fake_stream)
+    gen = ultron_brain._chat_stream(
+        [{"role": "user", "content": "check my Mac"}], model="qwen3.5:2b"
+    )
+    parts = []
+    while True:
+        try:
+            parts.append(next(gen))
+        except StopIteration as stop:
+            msg = stop.value
+            break
+    assert parts == []
+    assert msg["tool_calls"][0]["function"]["name"] == "system_status"
+    url, payload = seen[0]
+    assert url.endswith("11434/v1/chat/completions")
+    assert payload["model"] == "qwen3.5:2b"
+    assert payload["tools"]
+
+
+def test_reply_events_uses_local_model_with_tool_loop(brain, monkeypatch):
+    seen = []
+    state = {"n": 0}
+
+    def local_chat(_convo, model=None):
+        seen.append(model)
+        state["n"] += 1
+        if state["n"] == 1:
+            yield from ()
+            return {
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "c1",
+                        "function": {"name": "system_status", "arguments": "{}"},
+                    }
+                ],
+            }
+        yield "Local answer."
+        return {"content": "Local answer."}
+
+    monkeypatch.setattr(brain, "_chat_stream", local_chat)
+    items = list(brain.reply_events("t", MSGS, model="qwen3.5:2b"))
+    assert seen == ["qwen3.5:2b", "qwen3.5:2b"]
+    assert {"type": "tool", "name": "system_status", "phase": "start"} in items
+    assert "".join(i for i in items if isinstance(i, str)).strip() == "Local answer."
+
+
+def test_route_forwards_local_model(brain, monkeypatch):
+    seen = []
+
+    def local_chat(_convo, model=None):
+        seen.append(model)
+        yield "ok"
+        return {"content": "ok"}
+
+    monkeypatch.setattr(brain, "_chat_stream", local_chat)
+    resp = _client().post(
+        "/v1/ultron/reply/stream",
+        json={"messages": MSGS, "model": "qwen3.5:2b"},
+    )
+    assert resp.status_code == 200
+    assert resp.text.strip() == "ok"
+    assert seen == ["qwen3.5:2b"]
+
+
+def test_local_fit_keeps_tool_call_pair():
+    messages = [
+        {"role": "system", "content": "guard"},
+        {"role": "user", "content": "old " + "x" * 4000},
+        {"role": "assistant", "content": "old answer " + "y" * 4000},
+        {"role": "user", "content": "check now"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "c1",
+                    "type": "function",
+                    "function": {"name": "system_status", "arguments": "{}"},
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "c1", "content": "ok"},
+    ]
+    fitted = ultron_brain._fit_local_messages(
+        messages, 300, include_tools=True
+    )
+    assert fitted[0] == {"role": "system", "content": "guard"}
+    assert fitted[-1] == {"role": "tool", "tool_call_id": "c1", "content": "ok"}
+    assert fitted[-2]["tool_calls"][0]["id"] == "c1"
+    assert not any("x" * 100 in str(m.get("content", "")) for m in fitted)
 
 
 def test_local_fallback_retries_smaller_context(monkeypatch):

@@ -853,8 +853,8 @@ export function UltronPage() {
       };
 
       const body = { model: s.model, messages, temperature: 0.6, max_tokens: s.replyStyle === 'short' ? 300 : 900 };
-      const routes: Array<[string, object, HeadersInit]> =
-        localModels.includes(s.model) || isLocalOllamaModel(s.model)
+      const useLocalModel = localModels.includes(s.model) || isLocalOllamaModel(s.model);
+      const routes: Array<[string, object, HeadersInit]> = useLocalModel
           ? [['/v1/chat/completions', body, authHeaders()]]
           : [
               // reasoning_effort none: Nemotron otherwise "thinks" silently first
@@ -886,19 +886,19 @@ export function UltronPage() {
         }
       };
       // The brain adds live data, Gmail, PC control, memory and reminders,
-      // streamed so speech starts on the first sentence. If it fails before
-      // answering, we fall back to plain streaming chat below.
-      if (s.model !== LOCAL_MODEL) {
-        try {
+      // streamed so speech starts on the first sentence. A selected Ollama
+      // model uses the same tool loop locally. If the brain fails before
+      // answering, fall back to plain streaming chat below.
+      try {
           const r = await fetch('/v1/ultron/reply/stream', {
             method: 'POST',
             headers: authHeaders({ 'Content-Type': 'application/json' }),
             // events: status frames (effort, tool use) for the orb, mixed into the text
-            body: JSON.stringify({ conversation_id: 'voice', messages, events: true }),
+            body: JSON.stringify({ conversation_id: 'voice', model: s.model, messages, events: true }),
             signal: abort.signal,
           });
           if (!r.ok || !r.body) throw new Error(`brain ${r.status}`);
-          setStats((st) => ({ ...st, served: 'Ultron brain · cloud + live data' }));
+          setStats((st) => ({ ...st, served: useLocalModel ? 'Ultron brain · local Ollama + tools' : 'Ultron brain · cloud + live data' }));
           const reader = r.body.getReader();
           const dec = new TextDecoder();
           let partial = '';
@@ -927,7 +927,6 @@ export function UltronPage() {
         } finally {
           orbRef.current.tools = 0;
         }
-      }
       for (const [url, req, headers] of full ? [] : routes) {
         try {
           for await (const { delta, model } of streamTokens(url, req, abort.signal, headers)) {

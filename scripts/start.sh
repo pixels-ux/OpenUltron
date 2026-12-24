@@ -29,7 +29,7 @@ export_needed() {
   if [ ! -x .venv/bin/python ]; then
     return 0
   fi
-  if ! .venv/bin/python -c "import ultron.ultron_desktop" >/dev/null 2>&1; then
+  if ! .venv/bin/python -c "import ultron.ultron_desktop, playwright" >/dev/null 2>&1; then
     return 0
   fi
   return 1
@@ -43,7 +43,7 @@ if export_needed; then
     exit 1
   fi
   echo "Setting up Ultron for the first time..."
-  uv sync --no-dev --extra desktop --extra ultron-desktop
+  uv sync --no-dev --extra desktop --extra ultron-desktop --extra browser
 fi
 
 if [ "$MODE" = "desktop" ] && { ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; }; then
