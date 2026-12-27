@@ -37,9 +37,15 @@ import {
   saveToolCredentials,
   deleteToolCredential,
   isTauri,
+  getCallAssistant,
+  getCallRecording,
+  saveCallAssistantSettings,
   type CloudKeyProvider,
   type InferenceSource,
   type MemoryStats,
+  type CallAssistantState,
+  type CallAssistantSettings,
+  type CallMessage,
 } from '../lib/api';
 import { isAutoUpdateDisabled, setAutoUpdateDisabled } from '../components/Desktop/UpdateChecker';
 
@@ -364,6 +370,354 @@ function SettingRow({ label, description, children }: { label: string; descripti
       </div>
       <div>{children}</div>
     </div>
+  );
+}
+
+function formatCallTime(at: string): string {
+  const d = new Date(at);
+  return Number.isNaN(d.getTime()) ? at : d.toLocaleString();
+}
+
+function CallAssistantSection() {
+  const [state, setState] = useState<CallAssistantState | null>(null);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [busy, setBusy] = useState('');
+  const [modelDraft, setModelDraft] = useState('');
+  const [publicUrlDraft, setPublicUrlDraft] = useState('');
+  const [models, setModels] = useState<string[]>([]);
+  const [contactName, setContactName] = useState('');
+  const [contactPhone, setContactPhone] = useState('');
+  const [playingId, setPlayingId] = useState('');
+
+  const load = useCallback(async (syncDrafts = false) => {
+    try {
+      const next = await getCallAssistant();
+      setState(next);
+      setError('');
+      if (syncDrafts) {
+        setModelDraft(next.settings.model || '');
+        setPublicUrlDraft(next.settings.public_url || '');
+      }
+    } catch (e: any) {
+      setError(e?.message || 'Could not load call assistant');
+    }
+  }, []);
+
+  useEffect(() => {
+    void load(true);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void load(false);
+    }, 12000);
+    return () => window.clearInterval(timer);
+  }, [load]);
+
+  useEffect(() => {
+    fetch('http://localhost:11434/api/tags')
+      .then((r) => r.json())
+      .then((data) => setModels((data.models || []).map((m: any) => String(m.name || '')).filter(Boolean)))
+      .catch(() => setModels([]));
+  }, []);
+
+  const patch = async (
+    key: string,
+    body: Partial<CallAssistantSettings>,
+  ): Promise<boolean> => {
+    setBusy(key);
+    setError('');
+    setNotice('');
+    try {
+      const saved = await saveCallAssistantSettings(body);
+      setState((prev) => (prev ? { ...prev, settings: saved } : prev));
+      setModelDraft(saved.model || '');
+      setPublicUrlDraft(saved.public_url || '');
+      setNotice('Saved');
+      window.setTimeout(() => setNotice(''), 2000);
+      return true;
+    } catch (e: any) {
+      setError(e?.message || 'Could not save call assistant settings');
+      return false;
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const contacts = state?.settings.contacts || {};
+  const messages = state?.messages || [];
+  const contactEntries = Object.entries(contacts);
+  const enabled = !!state?.settings.enabled;
+
+  const addContact = async () => {
+    const name = contactName.trim();
+    const phone = contactPhone.trim();
+    if (!name || !phone) return;
+    const ok = await patch('contacts', { contacts: { ...contacts, [name]: phone } });
+    if (ok) {
+      setContactName('');
+      setContactPhone('');
+    }
+  };
+
+  const removeContact = (name: string) => {
+    const next = { ...contacts };
+    delete next[name];
+    void patch('contacts', { contacts: next });
+  };
+
+  const playRecording = async (message: CallMessage) => {
+    if (!message.call_sid) return;
+    setError('');
+    setPlayingId(message.id);
+    try {
+      const blob = await getCallRecording(message.call_sid);
+      const url = URL.createObjectURL(blob);
+      const audio = new Audio(url);
+      const done = () => {
+        URL.revokeObjectURL(url);
+        setPlayingId('');
+      };
+      audio.onended = done;
+      audio.onerror = () => {
+        done();
+        setError('Could not play the recording');
+      };
+      await audio.play();
+    } catch (e: any) {
+      setPlayingId('');
+      setError(e?.message || 'Could not play the recording');
+    }
+  };
+
+  const inputCls = 'text-xs px-2 py-1.5 rounded-lg outline-none';
+  const inputStyle: React.CSSProperties = {
+    background: 'var(--color-bg-secondary)',
+    color: 'var(--color-text)',
+    border: '1px solid var(--color-border)',
+  };
+  const btnCls = 'px-2.5 py-1.5 rounded-lg text-[11px] cursor-pointer disabled:opacity-50';
+  const btnStyle: React.CSSProperties = {
+    background: 'var(--color-bg-tertiary)',
+    color: 'var(--color-text)',
+    border: '1px solid var(--color-border)',
+  };
+
+  return (
+    <>
+      {(error || notice) && (
+        <div className="text-xs mb-2" style={{ color: error ? 'var(--color-error)' : 'var(--color-success)' }}>
+          {error || notice}
+        </div>
+      )}
+      <SettingRow
+        label="Answer calls"
+        description="Ultron answers calls through Twilio Voice. Off: calls are not answered (or forwarded if a number is set)."
+      >
+        <div className="flex items-center gap-3">
+          <span className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
+            {state ? (enabled ? 'On' : 'Off') : 'Loading...'}
+          </span>
+          <button
+            type="button"
+            role="switch"
+            aria-label="Answer calls"
+            aria-checked={enabled}
+            disabled={!state || busy === 'enabled'}
+            onClick={() => { if (state) void patch('enabled', { enabled: !enabled }); }}
+            className="relative inline-flex h-6 w-11 items-center rounded-full transition-colors cursor-pointer disabled:opacity-50"
+            style={{ background: enabled ? 'var(--color-accent)' : 'var(--color-bg-tertiary)' }}
+          >
+            <span
+              className="inline-block h-5 w-5 rounded-full bg-white transition-transform"
+              style={{ transform: enabled ? 'translateX(22px)' : 'translateX(2px)' }}
+            />
+          </button>
+        </div>
+      </SettingRow>
+
+      <SettingRow
+        label="Call model"
+        description="Cloud first falls back to local Ollama. Pick a local Ollama model to answer calls on this PC. Slow answers go to voicemail before Twilio times out."
+      >
+        <select
+          aria-label="Call model"
+          value={modelDraft}
+          disabled={!state || busy === 'model'}
+          onChange={(e) => {
+            const value = e.target.value;
+            setModelDraft(value);
+            void patch('model', { model: value });
+          }}
+          className={`${inputCls} cursor-pointer max-w-[16rem]`}
+          style={inputStyle}
+        >
+          <option value="">Cloud first (auto local fallback)</option>
+          {models.map((m) => (
+            <option key={m} value={m}>{m} (local)</option>
+          ))}
+          {modelDraft && modelDraft !== 'ultron-free' && !models.includes(modelDraft) && (
+            <option value={modelDraft}>{modelDraft} (local)</option>
+          )}
+        </select>
+      </SettingRow>
+
+      <SettingRow
+        label="Public URL"
+        description="Public HTTPS address of this server (tunnel) for outbound calls, e.g. https://abc.trycloudflare.com. Set the Voice webhook to this URL + /webhooks/twilio/voice."
+      >
+        <div className="flex items-center gap-1.5">
+          <input
+            aria-label="Public URL"
+            value={publicUrlDraft}
+            onChange={(e) => setPublicUrlDraft(e.target.value)}
+            placeholder="https://"
+            className={`${inputCls} w-56`}
+            style={inputStyle}
+            autoComplete="off"
+          />
+          <button
+            type="button"
+            className={btnCls}
+            style={btnStyle}
+            disabled={!state || busy === 'public_url' || publicUrlDraft.trim().replace(/\/+$/, '') === (state.settings.public_url || '')}
+            onClick={() => void patch('public_url', { public_url: publicUrlDraft.trim() })}
+          >
+            Save
+          </button>
+        </div>
+      </SettingRow>
+
+      <div className="py-3" style={{ borderBottom: '1px solid var(--color-border-subtle)' }}>
+        <div className="text-sm" style={{ color: 'var(--color-text)' }}>Contacts</div>
+        <div className="text-xs mt-0.5 mb-2" style={{ color: 'var(--color-text-tertiary)' }}>
+          Saved numbers for voice commands like “call mummy”. Use the full number with country code.
+        </div>
+        {contactEntries.length > 0 && (
+          <div className="flex flex-wrap gap-1.5 mb-2">
+            {contactEntries.map(([name, phone]) => (
+              <span
+                key={name}
+                className="flex items-center gap-1 px-2 py-1 rounded-md text-[11px]"
+                style={{ background: 'var(--color-bg-secondary)', color: 'var(--color-text-secondary)', border: '1px solid var(--color-border)' }}
+              >
+                {name}: {phone}
+                <button
+                  type="button"
+                  onClick={() => removeContact(name)}
+                  disabled={busy === 'contacts'}
+                  title={`Remove ${name}`}
+                  className="cursor-pointer"
+                  style={{ color: 'var(--color-error)', opacity: busy === 'contacts' ? 0.5 : 1 }}
+                >
+                  <Trash2 size={10} />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <input
+            aria-label="Contact name"
+            value={contactName}
+            onChange={(e) => setContactName(e.target.value)}
+            placeholder="Name (mummy)"
+            className={`${inputCls} w-36`}
+            style={inputStyle}
+            autoComplete="off"
+          />
+          <input
+            aria-label="Contact phone"
+            value={contactPhone}
+            onChange={(e) => setContactPhone(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void addContact(); } }}
+            placeholder="+919876543210"
+            className={`${inputCls} w-44 font-mono`}
+            style={inputStyle}
+            autoComplete="off"
+          />
+          <button
+            type="button"
+            className={btnCls}
+            style={btnStyle}
+            disabled={!state || busy === 'contacts' || !contactName.trim() || !contactPhone.trim()}
+            onClick={() => void addContact()}
+          >
+            {busy === 'contacts' ? 'Saving' : 'Add'}
+          </button>
+        </div>
+      </div>
+
+      <div className="py-3">
+        <div className="flex items-center justify-between gap-2 mb-2">
+          <div>
+            <div className="text-sm" style={{ color: 'var(--color-text)' }}>Voicemails & recent calls</div>
+            <div className="text-xs mt-0.5" style={{ color: 'var(--color-text-tertiary)' }}>
+              {messages.length === 0 ? 'No voicemails yet.' : `${messages.length} recent`}
+            </div>
+          </div>
+          <button type="button" className={btnCls} style={btnStyle} onClick={() => void load(false)}>
+            <span className="inline-flex items-center gap-1"><RefreshCw size={11} /> Refresh</span>
+          </button>
+        </div>
+        <div className="flex flex-col gap-2">
+          {messages.map((m) => {
+            const outbound = m.direction === 'outbound';
+            const lastLine = [...(m.history || [])].reverse().find((h) => h.role === 'user')?.content;
+            const detail = m.transcription || lastLine || '';
+            return (
+              <div
+                key={m.id}
+                className="rounded-lg px-3 py-2 text-xs"
+                style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium" style={{ color: 'var(--color-text)' }}>
+                    {outbound ? `Called ${m.caller || 'unknown'}` : `Voicemail from ${m.caller || 'unknown'}`}
+                  </span>
+                  <span style={{ color: 'var(--color-text-tertiary)' }}>{formatCallTime(m.at)}</span>
+                </div>
+                {outbound && m.message && (
+                  <div className="mt-1" style={{ color: 'var(--color-text-secondary)' }}>Told them: “{m.message}”</div>
+                )}
+                {m.answer && (
+                  <div
+                    className="mt-1 font-medium"
+                    style={{
+                      color: m.answer === 'yes' ? 'var(--color-success)'
+                        : m.answer === 'no' ? 'var(--color-error)'
+                        : 'var(--color-text-secondary)',
+                    }}
+                  >
+                    Answer: {m.answer === 'yes' ? 'Yes' : m.answer === 'no' ? 'No' : 'Unclear'}
+                  </div>
+                )}
+                {detail && (
+                  <div className="mt-1 break-words" style={{ color: 'var(--color-text-secondary)' }}>
+                    {outbound ? 'They said: ' : ''}{detail}
+                  </div>
+                )}
+                {!outbound && !detail && (
+                  <div className="mt-1" style={{ color: 'var(--color-text-tertiary)' }}>No transcription yet.</div>
+                )}
+                {m.recording_url && (
+                  <button
+                    type="button"
+                    onClick={() => void playRecording(m)}
+                    disabled={playingId === m.id}
+                    className="inline-block mt-1 underline cursor-pointer disabled:opacity-60"
+                    style={{ color: 'var(--color-accent)' }}
+                  >
+                    {playingId === m.id ? 'Loading...' : 'Play recording'}
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+      <p className="text-xs mt-2" style={{ color: 'var(--color-text-tertiary)' }}>
+        Calls use Twilio Voice. Set TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN and TWILIO_PHONE_NUMBER on the server.
+      </p>
+    </>
   );
 }
 
@@ -1056,6 +1410,11 @@ export function SettingsPage() {
                 See the <a href="https://pixels-ux.github.io/OpenUltron/user-guide/tools/" target="_blank" rel="noopener noreferrer" style={{ color: 'var(--color-accent)' }}>documentation</a> for details.
               </div>
             )}
+          </Section>
+
+          {/* Call assistant */}
+          <Section title="Call assistant">
+            <CallAssistantSection />
           </Section>
 
           {/* Data */}

@@ -133,6 +133,35 @@ _VIDEO_SERVICE_HOSTS = (
     "sonyliv.com",
     "zee5.com",
 )
+# Tab titles name the service when a browser does not give us the tab URL
+# (Windows UI Automation gives the URL only for the active tab).
+_MUSIC_SERVICE_TITLE_HINTS = (
+    "youtube music",
+    "spotify",
+    "soundcloud",
+    "tidal",
+    "deezer",
+    "apple music",
+    "pandora",
+    "qobuz",
+    "bandcamp",
+    "mixcloud",
+    "audiomack",
+    "iheart",
+)
+_VIDEO_SERVICE_TITLE_HINTS = (
+    "youtube",
+    "netflix",
+    "twitch",
+    "hulu",
+    "prime video",
+    "disney+",
+    "hotstar",
+    "vimeo",
+    "dailymotion",
+    "sonyliv",
+    "zee5",
+)
 
 
 def _is_music_service_url(url: str) -> bool:
@@ -167,6 +196,28 @@ def _is_video_service_url(url: str) -> bool:
         host == domain or host.endswith("." + domain)
         for domain in _VIDEO_SERVICE_HOSTS
     )
+
+
+def _tab_service_kind(url: str, title: str = "") -> str:
+    """Return 'music', 'video' or '' for one browser tab.
+
+    A tab URL is checked first. When the browser only gives a tab title
+    (Windows background tabs), known music and video service names decide.
+    """
+    if _is_music_service_url(url):
+        return "music"
+    if _is_video_service_url(url):
+        return "video"
+    if str(url or "").strip():
+        return ""
+    low = " ".join(str(title or "").lower().split())
+    if not low:
+        return ""
+    if any(hint in low for hint in _MUSIC_SERVICE_TITLE_HINTS):
+        return "music"
+    if any(hint in low for hint in _VIDEO_SERVICE_TITLE_HINTS):
+        return "video"
+    return ""
 
 
 def _browser_app_name(source: str) -> str | None:
@@ -287,36 +338,203 @@ def _browser_tab_decision(
     that is not clear, use the active tab. A browser with only music tabs and
     no video tabs is also music.
     """
-    music_tabs = [entry for entry in tabs if _is_music_service_url(entry[0])]
-    video_tabs = [entry for entry in tabs if _is_video_service_url(entry[0])]
+    kinds = [_tab_service_kind(url, title) for url, title in tabs]
+    music_tabs = [kind == "music" for kind in kinds]
+    video_tabs = [kind == "video" for kind in kinds]
 
     scored = [
-        (_tab_title_score(play_title, play_artist, title), url)
-        for url, title in tabs
+        (_tab_title_score(play_title, play_artist, title), (url, kind))
+        for (url, title), kind in zip(tabs, kinds)
     ]
-    best_score = max((score for score, _url in scored), default=0)
+    best_score = max((score for score, _entry in scored), default=0)
     if best_score >= 4:
-        best_urls = [url for score, url in scored if score == best_score]
-        if active_url in best_urls:
-            best_urls = [active_url]
-        if any(_is_music_service_url(url) for url in best_urls):
+        best = [entry for score, entry in scored if score == best_score]
+        if active_url and any(url == active_url for url, _kind in best):
+            active_kind = next(kind for url, kind in best if url == active_url)
+            if active_kind:
+                return active_kind == "music"
+        if any(kind == "music" for _url, kind in best):
             return True
-        if any(_is_video_service_url(url) for url in best_urls):
+        if any(kind == "video" for _url, kind in best):
             return False
 
-    if _is_music_service_url(active_url):
-        return True
-    if _is_video_service_url(active_url):
-        return False
-    return bool(music_tabs) and not video_tabs
+    active_kind = _tab_service_kind(active_url)
+    if active_kind:
+        return active_kind == "music"
+    return any(music_tabs) and not any(video_tabs)
 
 
 def _browser_music_playing(source: str, title: str, artist: str) -> bool:
-    """Check browser tabs when a browser is the current audio source."""
+    """Check browser tabs when a browser is the current audio source (macOS)."""
     app = _browser_app_name(source)
     if not app:
         return False
     active, tabs = _browser_tab_entries(app)
+    if not tabs:
+        return False
+    return _browser_tab_decision(
+        tabs,
+        active[0] if active else "",
+        title,
+        artist,
+    )
+
+
+def _windows_browser_label(source: str) -> str | None:
+    """Browser label for a Windows media-session source, or None."""
+    app = str(source or "").strip().lower()
+    if not app:
+        return None
+    if "brave" in app:
+        return "Brave Browser"
+    if "vivaldi" in app:
+        return "Vivaldi"
+    if "yandex" in app:
+        return "Yandex"
+    if "opera" in app:
+        return "Opera"
+    if "edge" in app:
+        return "Microsoft Edge"
+    if "chrome" in app:
+        return "Google Chrome"
+    if "chromium" in app:
+        return "Chromium"
+    if "firefox" in app:
+        return "Firefox"
+    if "thebrowser" in app or app == "arc" or app.startswith("arc."):
+        return "Arc"
+    return None
+
+
+_WINDOWS_BROWSER_PROCESSES: dict[str, tuple[str, ...]] = {
+    "Brave Browser": ("brave",),
+    "Google Chrome": ("chrome", "chromium"),
+    "Chromium": ("chromium", "chrome"),
+    "Microsoft Edge": ("msedge", "edge"),
+    "Vivaldi": ("vivaldi",),
+    "Opera": ("opera",),
+    "Yandex": ("yandex",),
+    "Firefox": ("firefox",),
+    "Arc": ("arc",),
+}
+
+
+def _windows_browser_tabs(
+    label: str,
+) -> tuple[tuple[str, str] | None, list[tuple[str, str]]]:
+    """Read the active tab and all tabs of a Windows browser with UI Automation.
+
+    The address bar gives the active tab URL. Other tabs only give their title.
+    """
+    active: tuple[str, str] | None = None
+    tabs: list[tuple[str, str]] = []
+    names = _WINDOWS_BROWSER_PROCESSES.get(label, ())
+    if sys.platform != "win32" or not names:
+        return active, tabs
+    try:
+        import ctypes
+
+        import psutil
+        import uiautomation as auto
+    except Exception:
+        return active, tabs
+    try:
+        with auto.UIAutomationInitializerInThread():
+            for win in auto.GetRootControl().GetChildren():
+                try:
+                    if win.ControlTypeName != "WindowControl":
+                        continue
+                    pid = ctypes.c_ulong(0)
+                    ctypes.windll.user32.GetWindowThreadProcessId(
+                        ctypes.c_void_p(win.NativeWindowHandle),
+                        ctypes.byref(pid),
+                    )
+                    proc = (
+                        psutil.Process(int(pid.value))
+                        .name()
+                        .lower()
+                        .removesuffix(".exe")
+                    )
+                except Exception:
+                    continue
+                if proc not in names:
+                    continue
+                try:
+                    rect = win.BoundingRectangle
+                    top_limit = rect.top + max(
+                        140, int((rect.bottom - rect.top) * 0.25)
+                    )
+                except Exception:
+                    top_limit = None
+                titles: list[str] = []
+                active_title = ""
+                active_url = ""
+                visited = 0
+                try:
+                    for ctrl, _depth in auto.WalkControl(win, maxDepth=14):
+                        visited += 1
+                        if visited > 1500:
+                            break
+                        kind = ctrl.ControlTypeName
+                        if kind not in ("TabItemControl", "EditControl"):
+                            continue
+                        try:
+                            r = ctrl.BoundingRectangle
+                            if top_limit is not None and r.top > top_limit:
+                                continue
+                        except Exception:
+                            pass
+                        if kind == "TabItemControl":
+                            title = (ctrl.Name or "").strip()
+                            if not title:
+                                continue
+                            if title not in titles:
+                                titles.append(title)
+                            try:
+                                if ctrl.GetSelectionItemPattern().IsSelected:
+                                    active_title = title
+                            except Exception:
+                                pass
+                        else:
+                            cname = (ctrl.Name or "").lower()
+                            if cname and not any(
+                                word in cname
+                                for word in ("address", "search", "omnibox")
+                            ):
+                                continue
+                            try:
+                                value = str(
+                                    ctrl.GetValuePattern().Value or ""
+                                ).strip()
+                            except Exception:
+                                continue
+                            if value.lower().startswith(("http://", "https://")):
+                                active_url = value
+                        if len(titles) >= 80 and active_url:
+                            break
+                except Exception:
+                    pass
+                if titles:
+                    for title in titles:
+                        tabs.append(
+                            (active_url if title == active_title else "", title)
+                        )
+                    if active_title:
+                        active = (active_url, active_title)
+                    return active, tabs
+    except Exception:
+        pass
+    return active, tabs
+
+
+def _windows_browser_music_playing(
+    source: str, title: str, artist: str
+) -> bool:
+    """Check Windows browser tabs when a browser is the audio source."""
+    label = _windows_browser_label(source)
+    if not label:
+        return False
+    active, tabs = _windows_browser_tabs(label)
     if not tabs:
         return False
     return _browser_tab_decision(
@@ -367,11 +585,26 @@ _WIN_MUSIC_PS = "\n".join(
         "$session = $mgr.GetCurrentSession()",
         "$status = ''",
         "$source = ''",
+        "$title = ''",
+        "$artist = ''",
         "if ($null -ne $session) {",
         "    $status = $session.GetPlaybackInfo().PlaybackStatus.ToString()",
         "    $source = [string]$session.SourceAppUserModelId",
+        "    try {",
+        "        [Windows.Media.Control."
+        "GlobalSystemMediaTransportControlsSessionMediaProperties, "
+        "Windows.Media.Control, ContentType=WindowsRuntime] | Out-Null",
+        "        $props = Await ($session.TryGetMediaPropertiesAsync()) "
+        "([Windows.Media.Control."
+        "GlobalSystemMediaTransportControlsSessionMediaProperties])",
+        "        if ($null -ne $props) {",
+        "            $title = [string]$props.Title",
+        "            $artist = [string]$props.Artist",
+        "        }",
+        "    } catch {}",
         "}",
-        "if ($status -eq 'Playing') { '1|' + $source } else { '0' }",
+        "@{ status = $status; source = $source; title = $title; "
+        "artist = $artist } | ConvertTo-Json -Compress",
     )
 )
 
@@ -467,13 +700,39 @@ def _windows_music_playing() -> bool:
             "-Command",
             _WIN_MUSIC_PS,
         ],
-        1.2,
+        1.5,
     )
-    lines = [line for line in out.strip().splitlines() if line.strip()]
+    lines = [line.strip() for line in out.strip().splitlines() if line.strip()]
+    info: dict[str, Any] = {}
+    for line in reversed(lines):
+        if not line.startswith("{"):
+            continue
+        try:
+            parsed = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(parsed, dict):
+            info = parsed
+            break
+    if info:
+        if str(info.get("status") or "").lower() != "playing":
+            return False
+        source = str(info.get("source") or "")
+        if _windows_browser_label(source):
+            return _windows_browser_music_playing(
+                source,
+                str(info.get("title") or ""),
+                str(info.get("artist") or ""),
+            )
+        return _is_music_app(source)
+    # A fallback line from an older PowerShell without media properties.
     last = lines[-1] if lines else ""
     if not last.startswith("1|"):
         return False
-    return _is_music_app(last[2:])
+    source = last[2:]
+    if _windows_browser_label(source):
+        return _windows_browser_music_playing(source, "", "")
+    return _is_music_app(source)
 
 
 def _linux_music_playing() -> bool:

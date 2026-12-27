@@ -156,6 +156,7 @@ _ALIASES = {
     "vscode": "code",
     "visual studio code": "code",
     "control panel": "control",
+    "whatsapp": "whatsapp:",
 }
 
 
@@ -259,12 +260,19 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         target = str(args.get("name", "")).strip()
         key = target.lower()
         if key in _ALIASES:
-            os.startfile(_ALIASES[key])  # noqa: S606 -- fixed allow-list target
-            return f"Opened {target}."
+            try:
+                os.startfile(_ALIASES[key])  # noqa: S606 -- fixed allow-list target
+                return f"Opened {target}."
+            except OSError:
+                # Some installs do not register the URI scheme; try the shortcut.
+                pass
         lnks = _start_menu_shortcuts()
         hit = lnks.get(key) or next((p for n, p in lnks.items() if key in n), None)
         if hit:
-            os.startfile(str(hit))  # noqa: S606 -- a Start Menu shortcut
+            try:
+                os.startfile(str(hit))  # noqa: S606 -- a Start Menu shortcut
+            except OSError as exc:
+                return f"I couldn't open {hit.stem}: {exc}"
             return f"Opened {hit.stem}."
         return f"I couldn't find an app called {target} in the Start Menu."
 

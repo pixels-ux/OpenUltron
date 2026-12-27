@@ -198,6 +198,7 @@ _ALIASES = {
     "slack": "Slack",
     "discord": "Discord",
     "zoom": "zoom.us",
+    "whatsapp": "WhatsApp",
 }
 
 _APP_DIRS = [

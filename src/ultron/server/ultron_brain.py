@@ -82,6 +82,22 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "check_calls",
+            "description": "List recent phone calls answered by Ultron, with caller number, voicemail transcription, and the call transcript.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "limit": {
+                        "type": "integer",
+                        "description": "How many (1-10), default 5",
+                    }
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "get_weather",
             "description": "Live current weather and today/tomorrow forecast for a city or place.",
             "parameters": {
@@ -393,7 +409,9 @@ def web_search(query: str) -> list[dict[str, str]]:
 
 _GUARD = (
     "You have tools for live data (get_weather, web_search), Gmail (check_email, draft_email) and "
-    "the user's PC app usage (app_usage), and PC control (open_app, open_website, system_status, close_app, "
+    "the user's PC app usage (app_usage), phone calls (check_calls to read voicemails and call records, "
+    "call_contact to phone a saved contact or number, say a message, ask a yes/no question and report the answer), "
+    "and PC control (open_app, open_website, system_status, close_app, "
     "clean_temp_files, startup_apps, set_startup_app), and Ultron's own browser (browser_open, browser_read, "
     "browser_click, browser_type, browser_key, browser_devtools) for clicking and typing on websites. "
     "For any desktop app or a browser's own pop-ups/prompts, use desktop_elements then desktop_click "
@@ -425,6 +443,11 @@ _GUARD = (
     "the tools refuse anything out of scope, and you never submit a report automatically. "
     "Use them to actually do what the user asks, doing every step the user listed in order "
     "(e.g. 'open X and press F12' = browser_open X, then browser_devtools once). "
+    "To call someone (for example 'call mummy and tell her I am skipping dinner, then tell me what she said yes or no'), "
+    "use call_contact with the saved contact name (like 'mummy') and the message; it is a normal phone call, not a "
+    "WhatsApp voice call. If the user first says to open WhatsApp, open it with open_app, then use call_contact. "
+    "If the contact has no saved number, ask the user for the full number with country code; do not guess it. "
+    "Report only the answer that call_contact returns. "
     "Never claim an app, window or page is or isn't open without checking with a tool first. "
     "To act on a page, browser_read it first. "
     "If a site needs a login, ask the user to sign in themselves in the Ultron browser window. "
@@ -770,15 +793,18 @@ def _local_stream(
 
 
 def _chat(
-    messages: list[dict[str, Any]], tools: bool, model: str | None = None
+    messages: list[dict[str, Any]],
+    tools: bool,
+    model: str | None = None,
+    max_tokens: int = 700,
 ) -> dict[str, Any]:
     """One non-streamed completion: cloud combo first, local model as backup."""
     if model and model != CLOUD_MODEL:
-        return _local(messages, tools=tools, model=model)
+        return _local(messages, max_tokens=max_tokens, tools=tools, model=model)
     body: dict[str, Any] = {
         "model": CLOUD_MODEL,
         "messages": messages,
-        "max_tokens": 700,
+        "max_tokens": max_tokens,
         "reasoning_effort": "none",
     }
     if tools:
@@ -794,7 +820,7 @@ def _chat(
             LOCAL_MODEL,
             " with tools" if tools else "",
         )
-        return _local(messages, tools=tools)
+        return _local(messages, max_tokens=max_tokens, tools=tools)
 
 
 def _chat_stream(
@@ -924,6 +950,21 @@ def _run_tool_raw(conv: str, name: str, args: dict[str, Any], said: str = "") ->
         if name == "check_email":
             return untrusted.format(
                 "the user's inbox", json.dumps(check_email(args.get("limit", 5)))
+            )
+        if name == "check_calls":
+            from ultron.server import call_assistant
+
+            try:
+                limit = max(1, min(10, int(args.get("limit", 5))))
+            except (TypeError, ValueError):
+                limit = 5
+            return untrusted.format(
+                "voicemail and call records",
+                json.dumps(
+                    call_assistant.recent_messages(limit),
+                    ensure_ascii=False,
+                    default=str,
+                ),
             )
         if name == "draft_email":
             raw_to = str(args.get("to", "")).strip()
@@ -1704,6 +1745,67 @@ def ultron_quick_controls_save(
 
     try:
         return quick_controls.set_control(req.key, req.value)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+class _CallSettingsRequest(BaseModel):
+    enabled: bool | None = None
+    take_messages: bool | None = None
+    owner_name: str | None = None
+    greeting: str | None = None
+    voicemail_prompt: str | None = None
+    max_turns: int | None = None
+    forward_to: str | None = None
+    model: str | None = None
+    public_url: str | None = None
+    contacts: dict[str, str] | None = None
+
+
+@ultron_router.get("/v1/ultron/calls")
+def ultron_calls(request: Request) -> dict[str, Any]:
+    """Call assistant settings and recent voicemail messages."""
+    _check(request)
+    from ultron.server import call_assistant
+
+    return call_assistant.state()
+
+
+@ultron_router.get("/v1/ultron/calls/recording")
+def ultron_call_recording(request: Request, call_sid: str = "") -> Response:
+    """Play a voicemail recording through this server (Twilio needs login)."""
+    _check(request)
+    from ultron.server import call_assistant
+
+    try:
+        data = call_assistant.recording_audio(call_sid)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return Response(content=data, media_type="audio/mpeg")
+
+
+@ultron_router.post("/v1/ultron/calls/settings")
+def ultron_calls_settings(
+    req: _CallSettingsRequest, request: Request
+) -> dict[str, Any]:
+    _check(request, json_body=True)
+    from ultron.server import call_assistant
+
+    fields = (
+        "enabled",
+        "take_messages",
+        "owner_name",
+        "greeting",
+        "voicemail_prompt",
+        "max_turns",
+        "forward_to",
+        "model",
+        "public_url",
+        "contacts",
+    )
+    patch = {k: getattr(req, k) for k in fields if getattr(req, k) is not None}
+    try:
+        return call_assistant.save_settings(patch)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

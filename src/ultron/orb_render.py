@@ -261,6 +261,41 @@ def orb_scene_key(mode: str, white: bool, accent: str, orb_mode: str, size: int)
     return f"{color_key}:{orb_mode}:{size}"
 
 
+def music_glow_energy(phase: float) -> float:
+    """Music pulse in roughly 0..0.73: a beat plus a slow energy swell."""
+    import math
+
+    beat = math.pow(0.5 + 0.5 * math.sin(phase * 2 * math.pi * 1.9), 2)
+    energy = 0.55 * beat + 0.18 * math.sin(phase * 2 * math.pi * 0.95 + 0.6)
+    return max(0.0, energy)
+
+
+def glow_overlay(rgb, size: int = 96, levels: int = 6):
+    """Accent glow discs drawn over the orb while music plays.
+
+    One disc for each glow strength, from faint to bright, so the widget can
+    pulse the glow like the macOS orb.
+    """
+    import numpy as np
+    from PIL import Image
+
+    big = size * 2
+    yy, xx = np.mgrid[0:big, 0:big].astype(np.float32)
+    nx = (xx - (big - 1) / 2) / (big / 2)
+    ny = (yy - (big - 1) / 2) / (big / 2)
+    r = np.sqrt(nx * nx + ny * ny)
+    falloff = np.clip(1.0 - r / 0.98, 0.0, 1.0) ** 1.6
+    col = np.array(rgb, np.float32)
+    frames = []
+    for i in range(max(1, levels)):
+        strength = (i + 1) / max(1, levels)
+        arr = np.empty((big, big, 4), np.uint8)
+        arr[..., :3] = col.astype(np.uint8)
+        arr[..., 3] = (falloff * (0.06 + 0.55 * strength) * 255).astype(np.uint8)
+        frames.append(Image.fromarray(arr, "RGBA").resize((size, size), Image.LANCZOS))
+    return frames
+
+
 def orb_frames(rgb, size: int = 96, n: int = 48, active: bool = False):
     """Sleek glass orb: a translucent sphere with a thin light rim, a glowing core
     and soft aurora ribbons turning inside. Pre-rendered as a seamless loop.

@@ -1273,3 +1273,74 @@ export async function setInferenceSource(
 export const stageInferenceSource = (
   src: InferenceSource & { apiKey?: string },
 ): Promise<void> => setInferenceSource(src, { pending: true });
+
+// ---------------------------------------------------------------------------
+// Call assistant (Twilio Voice)
+// ---------------------------------------------------------------------------
+
+export interface CallMessage {
+  id: string;
+  call_sid: string;
+  caller: string;
+  recording_url: string;
+  transcription: string;
+  at: string;
+  direction?: 'inbound' | 'outbound' | string;
+  answer?: string;
+  message?: string;
+  history?: Array<{ role: string; content: string }>;
+}
+
+export interface CallAssistantSettings {
+  enabled: boolean;
+  take_messages: boolean;
+  owner_name: string;
+  greeting: string;
+  voicemail_prompt: string;
+  max_turns: number;
+  forward_to: string;
+  model: string;
+  public_url: string;
+  contacts: Record<string, string>;
+}
+
+export interface CallAssistantState {
+  settings: CallAssistantSettings;
+  messages: CallMessage[];
+  active_calls: number;
+}
+
+export async function getCallAssistant(): Promise<CallAssistantState> {
+  const res = await apiFetch('/v1/ultron/calls');
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error((data as { detail?: string })?.detail || 'Could not load call assistant');
+  }
+  return data as CallAssistantState;
+}
+
+export async function saveCallAssistantSettings(
+  patch: Partial<CallAssistantSettings>,
+): Promise<CallAssistantSettings> {
+  const res = await apiFetch('/v1/ultron/calls/settings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error((data as { detail?: string })?.detail || 'Could not save call assistant settings');
+  }
+  return data as CallAssistantSettings;
+}
+
+export async function getCallRecording(callSid: string): Promise<Blob> {
+  const res = await apiFetch(
+    `/v1/ultron/calls/recording?call_sid=${encodeURIComponent(callSid)}`,
+  );
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error((data as { detail?: string })?.detail || 'Could not load the recording');
+  }
+  return res.blob();
+}

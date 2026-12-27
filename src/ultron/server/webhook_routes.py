@@ -260,6 +260,127 @@ def create_webhook_router(
         )
 
     # ----------------------------------------------------------
+    # Twilio Voice (call assistant)
+    # ----------------------------------------------------------
+
+    def _twilio_voice_rejected(
+        request: Request, params: dict[str, Any]
+    ) -> Response | None:
+        if not twilio_auth_token:
+            logger.error(
+                "Twilio voice webhook rejected: TWILIO_AUTH_TOKEN not configured."
+            )
+            return Response("Webhook signature verification not configured", 403)
+        signature = request.headers.get("X-Twilio-Signature", "")
+        if not _validate_twilio_signature(
+            twilio_auth_token, str(request.url), params, signature
+        ):
+            return Response("Invalid signature", status_code=403)
+        return None
+
+    def _twiml(xml: str) -> Response:
+        return Response(content=xml, media_type="application/xml")
+
+    @router.post("/twilio/voice")
+    async def twilio_voice_incoming(request: Request) -> Response:
+        form = await request.form()
+        params = dict(form)
+        rejected = _twilio_voice_rejected(request, params)
+        if rejected is not None:
+            return rejected
+        from ultron.server import call_assistant
+
+        return _twiml(
+            call_assistant.incoming_twiml(
+                str(params.get("CallSid", "")),
+                str(params.get("From", "")),
+                str(params.get("To", "")),
+            )
+        )
+
+    @router.post("/twilio/voice/gather")
+    async def twilio_voice_gather(request: Request) -> Response:
+        form = await request.form()
+        params = dict(form)
+        rejected = _twilio_voice_rejected(request, params)
+        if rejected is not None:
+            return rejected
+        from ultron.server import call_assistant
+
+        xml = await asyncio.to_thread(
+            call_assistant.answer_twiml,
+            str(params.get("CallSid", "")),
+            str(params.get("From", "")),
+            str(params.get("SpeechResult", "")),
+            str(params.get("To", "")),
+        )
+        return _twiml(xml)
+
+    @router.post("/twilio/voice/recording")
+    async def twilio_voice_recording(request: Request) -> Response:
+        form = await request.form()
+        params = dict(form)
+        rejected = _twilio_voice_rejected(request, params)
+        if rejected is not None:
+            return rejected
+        from ultron.server import call_assistant
+
+        return _twiml(
+            call_assistant.recording_twiml(
+                str(params.get("CallSid", "")),
+                str(params.get("From", "")),
+                str(params.get("RecordingUrl", "")),
+            )
+        )
+
+    @router.post("/twilio/voice/transcript")
+    async def twilio_voice_transcript(request: Request) -> Response:
+        form = await request.form()
+        params = dict(form)
+        rejected = _twilio_voice_rejected(request, params)
+        if rejected is not None:
+            return rejected
+        from ultron.server import call_assistant
+
+        call_assistant.transcript_callback(
+            str(params.get("CallSid", "")),
+            str(params.get("TranscriptionText", "")),
+        )
+        return Response("OK", status_code=200)
+
+    @router.post("/twilio/voice/outbound_gather")
+    async def twilio_voice_outbound_gather(request: Request) -> Response:
+        form = await request.form()
+        params = dict(form)
+        rejected = _twilio_voice_rejected(request, params)
+        if rejected is not None:
+            return rejected
+        from ultron.server import call_assistant
+
+        return _twiml(
+            call_assistant.outbound_answer_twiml(
+                str(request.query_params.get("cid", "")),
+                str(params.get("SpeechResult", "")),
+            )
+        )
+
+    @router.post("/twilio/voice/outbound_status")
+    async def twilio_voice_outbound_status(request: Request) -> Response:
+        form = await request.form()
+        params = dict(form)
+        rejected = _twilio_voice_rejected(request, params)
+        if rejected is not None:
+            return rejected
+        from ultron.server import call_assistant
+
+        return _twiml(
+            call_assistant.outbound_status_twiml(
+                str(request.query_params.get("cid", "")),
+                str(params.get("CallStatus", "")),
+            )
+        )
+
+    # ----------------------------------------------------------
     # BlueBubbles (iMessage)
     # ----------------------------------------------------------
 

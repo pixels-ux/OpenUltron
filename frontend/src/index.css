@@ -755,12 +755,12 @@
   text-decoration: none;
 }
 
-/* Floating Orbit orb: a subtle musical bounce while media is playing. */
+/* Floating Orbit orb: stronger musical bounce while media is playing. */
 @keyframes orb-vibe-bounce {
   0%, 100% { transform: translateY(0) rotate(-1.5deg) scale(1); }
-  25% { transform: translateY(-4%) rotate(1.5deg) scale(1.045); }
-  50% { transform: translateY(0) rotate(-1deg) scale(1.01); }
-  75% { transform: translateY(-2%) rotate(1.2deg) scale(1.035); }
+  25% { transform: translateY(-8%) rotate(3deg) scale(1.08); }
+  50% { transform: translateY(0) rotate(-1.5deg) scale(1.01); }
+  75% { transform: translateY(-5%) rotate(2.5deg) scale(1.06); }
 }
 .jv-canvas.orb-vibing {
   animation: orb-vibe-bounce 0.5s ease-in-out infinite;

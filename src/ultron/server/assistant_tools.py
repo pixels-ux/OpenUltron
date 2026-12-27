@@ -293,6 +293,16 @@ TOOLS = [
         {"action": _S},
         ["action"],
     ),
+    _fn(
+        "call_contact",
+        "Phone a saved contact (for example 'mummy') or a phone number with Twilio Voice. "
+        "Ultron says the message, asks a yes/no question, listens for their answer, and "
+        "returns what they said. Use the contact name saved in Settings > Call assistant > "
+        "Contacts; if a name is not saved and you know the number, pass phone with the "
+        "country code (like +15551234567). This is a normal phone call, not a WhatsApp call.",
+        {"contact": _S, "phone": _S, "message": _S, "question": _S},
+        ["message"],
+    ),
 ]
 NAMES = {t["function"]["name"] for t in TOOLS}
 
@@ -2634,6 +2644,16 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             )
         ctypes.windll.user32.LockWorkStation()
         return "PC locked."
+
+    if name == "call_contact":
+        if not _asked(
+            said,
+            r"\b(call|phone|dial|ring|bajao|phone kar|give (a |her |him )?call)\b",
+        ):
+            return "Only make a phone call when the user explicitly asks you to call someone."
+        from ultron.server import call_assistant
+
+        return call_assistant.call_contact_tool(args)
 
     if name == "power":
         action = str(args.get("action", "")).lower().strip()

@@ -22,7 +22,7 @@ if "%NEED_INSTALL%"=="1" (
     exit /b 1
   )
   echo Setting up Ultron for the first time...
-  call uv sync --no-dev --extra desktop --extra ultron-desktop --extra browser
+  call uv sync --no-dev --extra desktop --extra ultron-desktop --extra browser --extra channel-twilio
   if errorlevel 1 (
     echo Setup failed. Check the error above and try again.
     pause

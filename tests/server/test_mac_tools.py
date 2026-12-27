@@ -1801,3 +1801,111 @@ def test_browser_music_detection_allows_spotify_tab_and_rejects_youtube():
     ) is False
     assert quick_controls._browser_app_name("com.brave.Browser") == "Brave Browser"
     assert quick_controls._browser_app_name("com.spotify.client") is None
+
+
+def test_windows_music_detection_uses_browser_tabs(monkeypatch):
+    from ultron import quick_controls
+
+    playing = {
+        "status": "Playing",
+        "source": "Brave.Brave",
+        "title": "Song A",
+        "artist": "Artist",
+    }
+    monkeypatch.setattr(quick_controls.shutil, "which", lambda _name: "powershell")
+    monkeypatch.setattr(
+        quick_controls,
+        "_run_text",
+        lambda cmd, timeout=1.5: json.dumps(playing),
+    )
+    tabs = (
+        ("https://www.youtube.com/watch?v=abc", "Video B - YouTube"),
+        [
+            (
+                "https://open.spotify.com/track/123",
+                "Song A - song and lyrics by Artist | Spotify",
+            ),
+            ("https://www.youtube.com/watch?v=abc", "Video B - YouTube"),
+        ],
+    )
+    monkeypatch.setattr(
+        quick_controls, "_windows_browser_tabs", lambda _label: tabs
+    )
+    assert quick_controls._windows_music_playing() is True
+
+    # A playing video is never music, even when a music tab is open.
+    playing["title"] = "Video B"
+    assert quick_controls._windows_music_playing() is False
+
+    # Background tabs only expose titles on Windows; service names decide.
+    title_tabs = (
+        None,
+        [
+            ("", "Song A - song and lyrics by Artist | Spotify"),
+            ("", "Video B - YouTube"),
+        ],
+    )
+    monkeypatch.setattr(
+        quick_controls, "_windows_browser_tabs", lambda _label: title_tabs
+    )
+    assert quick_controls._windows_browser_music_playing(
+        "Brave.Brave", "Song A", "Artist"
+    ) is True
+    assert quick_controls._windows_browser_music_playing(
+        "Brave.Brave", "Video B", ""
+    ) is False
+
+
+def test_windows_open_app_whatsapp_falls_back_to_shortcut(monkeypatch):
+    from pathlib import Path
+
+    from ultron.server import pc_control
+
+    attempted = []
+
+    def fake_startfile(target):
+        attempted.append(target)
+        if len(attempted) == 1:
+            raise OSError("no protocol handler")
+
+    monkeypatch.setattr(pc_control.os, "startfile", fake_startfile, raising=False)
+    shortcut = Path("/Start Menu/Programs/WhatsApp.lnk")
+    monkeypatch.setattr(
+        pc_control, "_start_menu_shortcuts", lambda: {"whatsapp": shortcut}
+    )
+    out = pc_control.run("open_app", {"name": "WhatsApp"}, "open whatsapp")
+    assert out == "Opened WhatsApp."
+    assert attempted == ["whatsapp:", str(shortcut)]
+
+
+def test_orb_music_glow_frames_increase_with_energy():
+    from ultron import orb_render
+
+    low = orb_render.music_glow_energy(0.0)
+    peak = orb_render.music_glow_energy(0.25)
+    assert 0.0 <= low <= peak <= 0.73
+    frames = orb_render.glow_overlay((255, 42, 31), 32, levels=3)
+    assert len(frames) == 3
+    assert frames[0].size == (32, 32) and frames[0].mode == "RGBA"
+    peaks = [f.getchannel("A").getextrema()[1] for f in frames]
+    assert peaks[0] < peaks[1] < peaks[2]
+
+
+def test_windows_music_detection_native_app(monkeypatch):
+    from ultron import quick_controls
+
+    playing = {
+        "status": "Playing",
+        "source": "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify",
+        "title": "Song A",
+        "artist": "Artist",
+    }
+    monkeypatch.setattr(quick_controls.shutil, "which", lambda _name: "powershell")
+    monkeypatch.setattr(
+        quick_controls,
+        "_run_text",
+        lambda cmd, timeout=1.5: json.dumps(playing),
+    )
+    assert quick_controls._windows_music_playing() is True
+    playing["status"] = "Paused"
+    assert quick_controls._windows_music_playing() is False

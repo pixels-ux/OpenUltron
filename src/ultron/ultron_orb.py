@@ -1642,25 +1642,21 @@ class Orb:
         self.view = view
         # Music glow overlay: brighter on the beat and energy peaks. Orb stays in place.
         # The orb stays at one fixed place; only this overlay changes.
-        if orb["mode"] == "classic":
-            glow = NSView.alloc().initWithFrame_(NSMakeRect(0, 0, size_px, size_px))
-            glow.setWantsLayer_(True)
-            glow_layer = glow.layer()
-            glow_layer.setCornerRadius_(size_px / 2.0)
-            glow_layer.setMasksToBounds_(True)
-            glow.layer().setBackgroundColor_(
-                NSColor.colorWithCalibratedRed_green_blue_alpha_(
-                    1.0, 1.0, 1.0, 0.0
-                ).CGColor()
-            )
-            view.addSubview_(glow)
-            self._glow = glow
-            self._glow_layer = glow_layer
-            self._glow_blur = None
-        else:
-            self._glow = None
-            self._glow_layer = None
-            self._glow_blur = None
+        glow = NSView.alloc().initWithFrame_(NSMakeRect(0, 0, size_px, size_px))
+        glow.setWantsLayer_(True)
+        glow_layer = glow.layer()
+        glow_layer.setCornerRadius_(size_px / 2.0)
+        glow_layer.setMasksToBounds_(True)
+        glow.layer().setBackgroundColor_(
+            NSColor.colorWithCalibratedRed_green_blue_alpha_(
+                1.0, 1.0, 1.0, 0.0
+            ).CGColor()
+        )
+        glow.setHidden_(True)
+        view.addSubview_(glow)
+        self._glow = glow
+        self._glow_layer = glow_layer
+        self._glow_blur = None
         self._mode = mode
         self._white = white
         self._orb = orb

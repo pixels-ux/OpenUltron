@@ -22,7 +22,6 @@ import collections
 import ctypes
 import json
 import logging
-import math
 import os
 import queue
 import re
@@ -55,6 +54,8 @@ from ultron.orb_render import (
     colors_for_mode,
     demo_state,
     edge_frames,
+    glow_overlay,
+    music_glow_energy,
     normalize_orb_settings,
     orb_accent_rgb,
     orb_frames,
@@ -1132,6 +1133,9 @@ class Widget:
         )
         self.canvas.pack()
         self.img = self.canvas.create_image(0, 0, anchor="nw")
+        # Music glow sits over the orb and pulses on the beat, like macOS.
+        self.glow_img = self.canvas.create_image(0, 0, anchor="nw")
+        self.glow_shown = False
         x, y = app.s.get("widget_pos") or (0, 0)
         if orb["position"] != "free":
             x, y = orb_position(
@@ -1160,6 +1164,7 @@ class Widget:
         )
         self.pil: dict[tuple[str, str], list] = {}
         self.pil_edge: dict[tuple[str, str], list] = {}
+        self.pil_glow: dict[str, list] = {}
         self._render_lock = threading.Lock()
         self._rendered_modes: set[str] = set()
         self.text_win = None
@@ -1281,6 +1286,9 @@ class Widget:
                     with self._render_lock:
                         self.pil[(key, st)] = orb
                         self.pil_edge[(key, st)] = edge
+                glow = glow_overlay(colors.get("idle", (255, 255, 255)), size_px)
+                with self._render_lock:
+                    self.pil_glow[key] = glow
             except Exception:
                 log.exception("Orb rendering failed for %s", key)
 
@@ -2621,18 +2629,30 @@ class Widget:
                 if not blended:
                     self.canvas.itemconfigure(self.img, image=frames[i % len(frames)])
                 if music:
-                    phase = time.monotonic()
-                    dx = math.sin(phase * 2 * math.pi * 0.95) * max(
-                        1.0, self.size_px * 0.025
-                    )
-                    dy = -abs(math.sin(phase * 2 * math.pi * 1.9)) * max(
-                        1.0, self.size_px * 0.035
-                    )
-                    self.canvas.coords(self.img, round(dx, 2), round(dy, 2))
-                    self._img_bounce = True
-                elif getattr(self, "_img_bounce", False):
-                    self.canvas.coords(self.img, 0, 0)
-                    self._img_bounce = False
+                    if (mode_key, "glow") not in self.frames:
+                        with self._render_lock:
+                            pil_glow = self.pil_glow.get(mode_key)
+                        if pil_glow:
+                            self.frames[(mode_key, "glow")] = [
+                                ImageTk.PhotoImage(f) for f in pil_glow
+                            ]
+                    glow_frames = self.frames.get((mode_key, "glow"))
+                    if glow_frames:
+                        energy = min(1.0, music_glow_energy(time.monotonic()) / 0.73)
+                        level = min(
+                            len(glow_frames) - 1,
+                            int(round(energy * (len(glow_frames) - 1))),
+                        )
+                        self.canvas.itemconfigure(
+                            self.glow_img, image=glow_frames[level]
+                        )
+                        self.glow_shown = True
+                    if getattr(self, "_img_bounce", False):
+                        self.canvas.coords(self.img, 0, 0)
+                        self._img_bounce = False
+                elif getattr(self, "glow_shown", False):
+                    self.canvas.itemconfigure(self.glow_img, image="")
+                    self.glow_shown = False
         else:
             # The orb is hidden: dock a small glowing handle at the right edge.
             # It slides out when the pointer comes close, and a click opens the HUD.

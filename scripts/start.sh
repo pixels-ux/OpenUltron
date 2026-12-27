@@ -43,7 +43,7 @@ if export_needed; then
     exit 1
   fi
   echo "Setting up Ultron for the first time..."
-  uv sync --no-dev --extra desktop --extra ultron-desktop --extra browser
+  uv sync --no-dev --extra desktop --extra ultron-desktop --extra browser --extra channel-twilio
 fi
 
 if [ "$MODE" = "desktop" ] && { ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; }; then

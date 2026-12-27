@@ -71,6 +71,156 @@ class TestTwilioWebhook:
         assert resp.status_code == 403
 
 
+class TestTwilioVoiceWebhook:
+    @pytest.fixture
+    def voice_client(self, tmp_path, monkeypatch):
+        from ultron.server import call_assistant
+
+        monkeypatch.setattr(call_assistant, "SETTINGS", tmp_path / "calls.json")
+        monkeypatch.setattr(
+            call_assistant, "MESSAGES", tmp_path / "messages.json"
+        )
+        monkeypatch.setattr(call_assistant, "_SESSIONS", {})
+        monkeypatch.setattr(call_assistant, "_OUTBOUND", {})
+        monkeypatch.setattr(
+            call_assistant,
+            "_brain_reply",
+            lambda history, settings: "Hello from Ultron.",
+        )
+        app = FastAPI()
+        router = create_webhook_router(
+            bridge=MagicMock(), twilio_auth_token="test_token"
+        )
+        app.include_router(router)
+        return TestClient(app)
+
+    def test_voice_greets_answers_and_records_voicemail(self, voice_client):
+        with patch(
+            "ultron.server.webhook_routes._validate_twilio_signature",
+            return_value=True,
+        ):
+            call = voice_client.post(
+                "/webhooks/twilio/voice",
+                data={
+                    "CallSid": "CA1",
+                    "From": "+15551234567",
+                    "To": "+15557654321",
+                },
+            )
+            assert call.status_code == 200
+            assert "<Gather" in call.text
+
+            turn = voice_client.post(
+                "/webhooks/twilio/voice/gather",
+                data={
+                    "CallSid": "CA1",
+                    "From": "+15551234567",
+                    "SpeechResult": "What is the time?",
+                },
+            )
+            assert turn.status_code == 200
+            assert "Hello from Ultron." in turn.text
+
+            rec = voice_client.post(
+                "/webhooks/twilio/voice/recording",
+                data={
+                    "CallSid": "CA2",
+                    "From": "+15551234567",
+                    "RecordingUrl": "https://example.com/rec",
+                },
+            )
+            assert rec.status_code == 200
+            tr = voice_client.post(
+                "/webhooks/twilio/voice/transcript",
+                data={
+                    "CallSid": "CA2",
+                    "TranscriptionText": "Call me back",
+                },
+            )
+            assert tr.status_code == 200
+        from ultron.server import call_assistant
+
+        msgs = call_assistant.recent_messages()
+        assert msgs[0]["transcription"] == "Call me back"
+        assert msgs[0]["recording_url"] == "https://example.com/rec"
+
+    def test_voice_rejects_bad_signature(self, voice_client):
+        with patch(
+            "ultron.server.webhook_routes._validate_twilio_signature",
+            return_value=False,
+        ):
+            resp = voice_client.post(
+                "/webhooks/twilio/voice", data={"CallSid": "CA1"}
+            )
+        assert resp.status_code == 403
+
+    def test_voice_outbound_gather_records_yes_no_answer(self, voice_client):
+        import threading
+        import time
+
+        from ultron.server import call_assistant
+
+        call_assistant._OUTBOUND["cid1"] = {
+            "cid": "cid1",
+            "call_sid": "CAO1",
+            "to": "+919876543210",
+            "label": "Mummy",
+            "message": "I am skipping dinner.",
+            "question": "Is that okay?",
+            "started": time.time(),
+            "result": None,
+            "done": threading.Event(),
+            "waiting": False,
+        }
+        with patch(
+            "ultron.server.webhook_routes._validate_twilio_signature",
+            return_value=True,
+        ):
+            resp = voice_client.post(
+                "/webhooks/twilio/voice/outbound_gather?cid=cid1",
+                data={"SpeechResult": "No, I am not happy", "CallSid": "CAO1"},
+            )
+        assert resp.status_code == 200
+        assert "Thank you" in resp.text
+        saved = call_assistant.recent_messages(1)[0]
+        assert saved["direction"] == "outbound"
+        assert saved["caller"] == "Mummy"
+        assert saved["answer"] == "no"
+
+    def test_voice_outbound_status_records_unanswered_call(self, voice_client):
+        import threading
+        import time
+
+        from ultron.server import call_assistant
+
+        call_assistant._OUTBOUND["cid2"] = {
+            "cid": "cid2",
+            "call_sid": "CAO2",
+            "to": "+919876543210",
+            "label": "Mummy",
+            "message": "I am skipping dinner.",
+            "question": "Is that okay?",
+            "started": time.time(),
+            "result": None,
+            "done": threading.Event(),
+            "waiting": False,
+        }
+        with patch(
+            "ultron.server.webhook_routes._validate_twilio_signature",
+            return_value=True,
+        ):
+            resp = voice_client.post(
+                "/webhooks/twilio/voice/outbound_status?cid=cid2",
+                data={"CallStatus": "busy", "CallSid": "CAO2"},
+            )
+        assert resp.status_code == 200
+        assert call_assistant._OUTBOUND["cid2"]["result"]["answer"] == "unanswered"
+        assert call_assistant._OUTBOUND["cid2"]["done"].is_set()
+        saved = call_assistant.recent_messages(1)[0]
+        assert saved["direction"] == "outbound"
+        assert saved["answer"] == "unanswered"
+
+
 class TestBlueBubblesWebhook:
     @pytest.fixture
     def bb_app(self, mock_bridge):
