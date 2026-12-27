@@ -83,7 +83,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "voice": VOICE,
     "blocked": [],
     "notify_phone": "",
+    "quiet_start": "",
+    "quiet_end": "",
 }
+_HHMM_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 
 _LOCK = threading.RLock()
 _SESSIONS: dict[str, dict[str, Any]] = {}
@@ -159,11 +162,16 @@ def load_settings() -> dict[str, Any]:
             "public_url",
             "voice",
             "notify_phone",
+            "quiet_start",
+            "quiet_end",
         ):
             if isinstance(data.get(key), str):
                 settings[key] = data[key].strip()[:400]
         if settings["voice"] not in VOICES:
             settings["voice"] = VOICE
+        for key in ("quiet_start", "quiet_end"):
+            if settings[key] and not _HHMM_RE.match(settings[key]):
+                settings[key] = ""
         blocked = data.get("blocked")
         if isinstance(blocked, list):
             clean_blocked: list[str] = []
@@ -262,6 +270,12 @@ def save_settings(patch: dict[str, Any]) -> dict[str, Any]:
                 "notify_phone must be a phone number like +15551234567"
             )
         settings["notify_phone"] = number
+    for key in ("quiet_start", "quiet_end"):
+        if key in patch and patch[key] is not None:
+            text = str(patch[key]).strip()
+            if text and not _HHMM_RE.match(text):
+                raise ValueError("quiet hours must use HH:MM, like 22:00")
+            settings[key] = text
     if "max_turns" in patch and patch["max_turns"] is not None:
         try:
             turns = int(patch["max_turns"])
@@ -452,6 +466,18 @@ def _language(settings: dict[str, Any] | None = None) -> str:
 def _is_blocked(number: str, settings: dict[str, Any]) -> bool:
     plain = _normalize_phone(number)
     return bool(plain) and plain in set(settings.get("blocked") or [])
+
+
+def _in_quiet_hours(settings: dict[str, Any], now: Any = None) -> bool:
+    """True inside the quiet window. The window may cross midnight."""
+    start = str(settings.get("quiet_start") or "")
+    end = str(settings.get("quiet_end") or "")
+    if not (start and end) or start == end:
+        return False
+    moment = (now or datetime.now()).strftime("%H:%M")
+    if start < end:
+        return start <= moment < end
+    return moment >= start or moment < end
 
 
 def resolve_contact(contact: str = "", phone: str = "") -> tuple[str, str]:
@@ -742,6 +768,13 @@ def incoming_twiml(call_sid: str, caller: str = "", to: str = "") -> str:
         return _hangup(
             "Sorry, the assistant is not taking calls right now. Goodbye.", voice
         )
+    if _in_quiet_hours(settings):
+        logger.info("Quiet hours: sending %s to voicemail", caller)
+        if settings["take_messages"]:
+            return _voicemail(settings["voicemail_prompt"], voice, language)
+        return _hangup(
+            "Sorry, the assistant is not taking calls right now. Goodbye.", voice
+        )
     with _LOCK:
         session = _session(call_sid, caller)
         session["history"] = []
@@ -763,6 +796,12 @@ def answer_twiml(
     if not settings["enabled"]:
         return _hangup(
             "Sorry, the call assistant is now off. Goodbye.", voice
+        )
+    if _in_quiet_hours(settings):
+        if settings["take_messages"]:
+            return _voicemail(settings["voicemail_prompt"], voice, language)
+        return _hangup(
+            "Sorry, the assistant is not taking calls right now. Goodbye.", voice
         )
     text = " ".join(str(speech or "").split())[:1000]
     with _LOCK:
@@ -828,7 +867,17 @@ def recording_twiml(
 
 
 def transcript_callback(call_sid: str, text: str) -> None:
-    update_transcription(call_sid, text)
+    clean = " ".join(str(text or "").split())[:2000]
+    update_transcription(call_sid, clean)
+    if not clean:
+        return
+    with _LOCK:
+        item = next(
+            (m for m in reversed(_messages()) if m.get("call_sid") == call_sid),
+            None,
+        )
+    who = str((item or {}).get("caller") or "an unknown caller")
+    _notify(f"\U0001f4dd Voicemail from {who}: {clean}")
 
 
 # -- outbound calls --------------------------------------------------------------

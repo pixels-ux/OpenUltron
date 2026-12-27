@@ -394,6 +394,8 @@ function CallAssistantSection() {
   const [blockedDraft, setBlockedDraft] = useState('');
   const [forwardDraft, setForwardDraft] = useState('');
   const [notifyDraft, setNotifyDraft] = useState('');
+  const [quietStartDraft, setQuietStartDraft] = useState('');
+  const [quietEndDraft, setQuietEndDraft] = useState('');
   const [testContact, setTestContact] = useState('');
   const [testMessage, setTestMessage] = useState('I am skipping dinner.');
   const [testQuestion, setTestQuestion] = useState('Is that okay?');
@@ -410,6 +412,8 @@ function CallAssistantSection() {
         setPublicUrlDraft(next.settings.public_url || '');
         setForwardDraft(next.settings.forward_to || '');
         setNotifyDraft(next.settings.notify_phone || '');
+        setQuietStartDraft(next.settings.quiet_start || '');
+        setQuietEndDraft(next.settings.quiet_end || '');
       }
     } catch (e: any) {
       setError(e?.message || 'Could not load call assistant');
@@ -445,6 +449,8 @@ function CallAssistantSection() {
       setPublicUrlDraft(saved.public_url || '');
       setForwardDraft(saved.forward_to || '');
       setNotifyDraft(saved.notify_phone || '');
+      setQuietStartDraft(saved.quiet_start || '');
+      setQuietEndDraft(saved.quiet_end || '');
       setNotice('Saved');
       window.setTimeout(() => setNotice(''), 2000);
       void load(false);
@@ -711,6 +717,60 @@ function CallAssistantSection() {
             </option>
           ))}
         </select>
+      </SettingRow>
+
+      <SettingRow
+        label="Quiet hours"
+        description="During these hours calls go straight to voicemail. Leave blank to answer all day."
+      >
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <input
+            type="time"
+            aria-label="Quiet start"
+            value={quietStartDraft}
+            onChange={(e) => setQuietStartDraft(e.target.value)}
+            className={inputCls}
+            style={inputStyle}
+          />
+          <span className="text-xs" style={{ color: 'var(--color-text-tertiary)' }}>to</span>
+          <input
+            type="time"
+            aria-label="Quiet end"
+            value={quietEndDraft}
+            onChange={(e) => setQuietEndDraft(e.target.value)}
+            className={inputCls}
+            style={inputStyle}
+          />
+          <button
+            type="button"
+            className={btnCls}
+            style={btnStyle}
+            disabled={
+              !state
+              || busy === 'quiet'
+              || (quietStartDraft === (state.settings.quiet_start || '')
+                && quietEndDraft === (state.settings.quiet_end || ''))
+            }
+            onClick={() => void patch('quiet', { quiet_start: quietStartDraft, quiet_end: quietEndDraft })}
+          >
+            Save
+          </button>
+          {(!!state?.settings.quiet_start || !!state?.settings.quiet_end) && (
+            <button
+              type="button"
+              className={btnCls}
+              style={btnStyle}
+              disabled={busy === 'quiet'}
+              onClick={() => {
+                setQuietStartDraft('');
+                setQuietEndDraft('');
+                void patch('quiet', { quiet_start: '', quiet_end: '' });
+              }}
+            >
+              Clear
+            </button>
+          )}
+        </div>
       </SettingRow>
 
       <SettingRow

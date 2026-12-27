@@ -535,6 +535,36 @@ def test_voicemail_notice_goes_to_telegram(calls, monkeypatch):
     assert sent and "New voicemail from +15550001111" in sent[0]
 
 
+def test_quiet_hours_send_calls_to_voicemail(calls, monkeypatch):
+    from datetime import datetime
+
+    saved = calls.save_settings({"quiet_start": "22:00", "quiet_end": "07:00"})
+    assert saved["quiet_start"] == "22:00" and saved["quiet_end"] == "07:00"
+    assert calls._in_quiet_hours(saved, datetime(2026, 1, 1, 23, 0)) is True
+    assert calls._in_quiet_hours(saved, datetime(2026, 1, 1, 6, 59)) is True
+    assert calls._in_quiet_hours(saved, datetime(2026, 1, 1, 12, 0)) is False
+    day = calls.save_settings({"quiet_start": "09:00", "quiet_end": "17:00"})
+    assert calls._in_quiet_hours(day, datetime(2026, 1, 1, 10, 0)) is True
+    assert calls._in_quiet_hours(day, datetime(2026, 1, 1, 18, 0)) is False
+    with pytest.raises(ValueError):
+        calls.save_settings({"quiet_start": "10pm"})
+
+    monkeypatch.setattr(calls, "_in_quiet_hours", lambda _settings, _now=None: True)
+    xml = calls.incoming_twiml("CA60", "+15550001111")
+    assert "<Record" in xml and "<Gather" not in xml
+    turn = calls.answer_twiml("CA60", "+15550001111", "Hello?")
+    assert "<Record" in turn
+
+
+def test_transcript_callback_notifies_with_text(calls, monkeypatch):
+    calls.add_message("CA61", "+15550001111")
+    sent = []
+    monkeypatch.setattr(calls, "_notify", lambda text: sent.append(text))
+    calls.transcript_callback("CA61", "Please call me back tomorrow.")
+    assert sent and "+15550001111" in sent[0]
+    assert "Please call me back tomorrow." in sent[0]
+
+
 def test_urgent_call_forwards_when_number_is_set(calls):
     calls.save_settings({"forward_to": "+15559998888"})
     calls.incoming_twiml("CA50", "+15550001111")

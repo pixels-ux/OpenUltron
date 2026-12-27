@@ -36,7 +36,8 @@ and Windows because the server does the call work.
      (always with the country code).
    - Optional: set **Forward number** (used when Answer calls is off, and for
      callers who say urgent or emergency), **Alert phone** (SMS alerts from
-     your Twilio number) and **Blocked numbers**.
+     your Twilio number), **Quiet hours** (calls go to voicemail) and
+     **Blocked numbers**.
 6. In the Twilio Console, open **Phone Numbers > your number > Voice** and set
    **A call comes in** to:
 
@@ -101,5 +102,9 @@ just opens the app first.
   and the speech language (for example Aditi uses en-IN).
 - **Urgent calls**: when a forward number is set, a caller who says urgent or
   emergency is connected to it. Blocked numbers are refused, both ways.
+- **Quiet hours**: inside the quiet window, calls go straight to voicemail
+  without ringing the brain. The window may cross midnight (22:00 to 07:00).
+- **Voicemail text alerts**: when Twilio finishes the transcription, the text
+  is sent to Telegram and the alert phone by SMS.
 - **Privacy**: the caller never gets tools, so a stranger cannot control the PC.
   Recordings play through the local server so Twilio login stays on this PC.

@@ -1306,6 +1306,8 @@ export interface CallAssistantSettings {
   voice: string;
   blocked: string[];
   notify_phone: string;
+  quiet_start: string;
+  quiet_end: string;
 }
 
 export interface CallAssistantSetup {

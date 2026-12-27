@@ -1810,6 +1810,8 @@ class _CallSettingsRequest(BaseModel):
     voice: str | None = None
     blocked: list[str] | None = None
     notify_phone: str | None = None
+    quiet_start: str | None = None
+    quiet_end: str | None = None
 
 
 class _CallHeardRequest(BaseModel):
@@ -1893,6 +1895,8 @@ def ultron_calls_settings(
         "voice",
         "blocked",
         "notify_phone",
+        "quiet_start",
+        "quiet_end",
     )
     patch = {k: getattr(req, k) for k in fields if getattr(req, k) is not None}
     try:
