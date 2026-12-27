@@ -39,7 +39,9 @@ import {
   isTauri,
   getCallAssistant,
   getCallRecording,
+  markCallHeard,
   saveCallAssistantSettings,
+  testCallAssistant,
   type CloudKeyProvider,
   type InferenceSource,
   type MemoryStats,
@@ -389,6 +391,14 @@ function CallAssistantSection() {
   const [contactName, setContactName] = useState('');
   const [contactPhone, setContactPhone] = useState('');
   const [playingId, setPlayingId] = useState('');
+  const [blockedDraft, setBlockedDraft] = useState('');
+  const [forwardDraft, setForwardDraft] = useState('');
+  const [notifyDraft, setNotifyDraft] = useState('');
+  const [testContact, setTestContact] = useState('');
+  const [testMessage, setTestMessage] = useState('I am skipping dinner.');
+  const [testQuestion, setTestQuestion] = useState('Is that okay?');
+  const [testResult, setTestResult] = useState('');
+  const [testing, setTesting] = useState(false);
 
   const load = useCallback(async (syncDrafts = false) => {
     try {
@@ -398,6 +408,8 @@ function CallAssistantSection() {
       if (syncDrafts) {
         setModelDraft(next.settings.model || '');
         setPublicUrlDraft(next.settings.public_url || '');
+        setForwardDraft(next.settings.forward_to || '');
+        setNotifyDraft(next.settings.notify_phone || '');
       }
     } catch (e: any) {
       setError(e?.message || 'Could not load call assistant');
@@ -431,8 +443,11 @@ function CallAssistantSection() {
       setState((prev) => (prev ? { ...prev, settings: saved } : prev));
       setModelDraft(saved.model || '');
       setPublicUrlDraft(saved.public_url || '');
+      setForwardDraft(saved.forward_to || '');
+      setNotifyDraft(saved.notify_phone || '');
       setNotice('Saved');
       window.setTimeout(() => setNotice(''), 2000);
+      void load(false);
       return true;
     } catch (e: any) {
       setError(e?.message || 'Could not save call assistant settings');
@@ -443,9 +458,19 @@ function CallAssistantSection() {
   };
 
   const contacts = state?.settings.contacts || {};
+  const blocked = state?.settings.blocked || [];
   const messages = state?.messages || [];
   const contactEntries = Object.entries(contacts);
   const enabled = !!state?.settings.enabled;
+  const setup = state?.setup;
+
+  const copyWebhook = () => {
+    if (!setup?.voice_webhook) return;
+    void navigator.clipboard?.writeText(setup.voice_webhook).then(() => {
+      setNotice('Webhook URL copied');
+      window.setTimeout(() => setNotice(''), 2000);
+    });
+  };
 
   const addContact = async () => {
     const name = contactName.trim();
@@ -464,10 +489,46 @@ function CallAssistantSection() {
     void patch('contacts', { contacts: next });
   };
 
+  const addBlocked = () => {
+    const phone = blockedDraft.trim();
+    if (!phone) return;
+    void patch('blocked', { blocked: [...blocked, phone] }).then((ok) => {
+      if (ok) setBlockedDraft('');
+    });
+  };
+
+  const removeBlocked = (phone: string) => {
+    void patch('blocked', { blocked: blocked.filter((b) => b !== phone) });
+  };
+
+  const runTestCall = async () => {
+    const who = testContact.trim();
+    if (!who || !testMessage.trim()) return;
+    setTesting(true);
+    setError('');
+    setTestResult('');
+    try {
+      const result = await testCallAssistant({
+        contact: who,
+        message: testMessage.trim(),
+        question: testQuestion.trim(),
+      });
+      setTestResult(result);
+      void load(false);
+    } catch (e: any) {
+      setError(e?.message || 'Could not place the test call');
+    } finally {
+      setTesting(false);
+    }
+  };
+
   const playRecording = async (message: CallMessage) => {
     if (!message.call_sid) return;
     setError('');
     setPlayingId(message.id);
+    if (message.heard === false) {
+      void markCallHeard(message.call_sid).then(() => load(false)).catch(() => undefined);
+    }
     try {
       const blob = await getCallRecording(message.call_sid);
       const url = URL.createObjectURL(blob);
@@ -506,6 +567,52 @@ function CallAssistantSection() {
       {(error || notice) && (
         <div className="text-xs mb-2" style={{ color: error ? 'var(--color-error)' : 'var(--color-success)' }}>
           {error || notice}
+        </div>
+      )}
+      {setup && (
+        <div
+          className="rounded-lg px-3 py-2 mb-3 text-xs"
+          style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}
+        >
+          <div className="flex items-center gap-2">
+            <span
+              style={{
+                width: 7,
+                height: 7,
+                borderRadius: '50%',
+                display: 'inline-block',
+                background: setup.inbound_ready ? 'var(--color-success)' : 'var(--color-error)',
+              }}
+            />
+            <span style={{ color: 'var(--color-text)' }}>
+              {setup.inbound_ready ? 'Twilio is ready to answer calls.' : 'Twilio is not set up yet.'}
+            </span>
+          </div>
+          {setup.missing.length > 0 && (
+            <div className="mt-1" style={{ color: 'var(--color-text-tertiary)' }}>
+              Missing: {setup.missing.join(', ')}
+            </div>
+          )}
+          <div className="mt-1.5 flex items-center gap-1.5 flex-wrap">
+            <span style={{ color: 'var(--color-text-secondary)' }}>Voice webhook:</span>
+            <code
+              className="px-1.5 py-0.5 rounded break-all"
+              style={{ background: 'var(--color-bg)', color: 'var(--color-text)' }}
+            >
+              {setup.voice_webhook}
+            </code>
+            <button type="button" onClick={copyWebhook} className={btnCls} style={btnStyle}>
+              Copy
+            </button>
+          </div>
+          <div className="mt-1" style={{ color: 'var(--color-text-tertiary)' }}>
+            {setup.outbound_ready
+              ? 'Outbound calls are ready.'
+              : 'Outbound calls also need TWILIO_ACCOUNT_SID, TWILIO_PHONE_NUMBER and a Public URL.'}
+          </div>
+          <div className="mt-1" style={{ color: 'var(--color-text-tertiary)' }}>
+            Test with: python scripts/test_call_assistant.py check
+          </div>
         </div>
       )}
       <SettingRow
@@ -586,6 +693,78 @@ function CallAssistantSection() {
         </div>
       </SettingRow>
 
+      <SettingRow
+        label="Voice"
+        description="Twilio Polly voice for the greeting, answers, voicemails and outbound calls."
+      >
+        <select
+          aria-label="Voice"
+          value={state?.settings.voice || 'Polly.Matthew'}
+          disabled={!state || busy === 'voice'}
+          onChange={(e) => { const voice = e.target.value; void patch('voice', { voice }); }}
+          className={`${inputCls} cursor-pointer max-w-[16rem]`}
+          style={inputStyle}
+        >
+          {(setup?.voices || []).map((v) => (
+            <option key={v.id} value={v.id}>
+              {v.id.replace('Polly.', '')} ({v.language})
+            </option>
+          ))}
+        </select>
+      </SettingRow>
+
+      <SettingRow
+        label="Forward number"
+        description="Calls go here when Answer calls is off. When it is on, callers who say urgent or emergency are connected to it too."
+      >
+        <div className="flex items-center gap-1.5">
+          <input
+            aria-label="Forward number"
+            value={forwardDraft}
+            onChange={(e) => setForwardDraft(e.target.value)}
+            placeholder="+15551234567"
+            className={`${inputCls} w-48 font-mono`}
+            style={inputStyle}
+            autoComplete="off"
+          />
+          <button
+            type="button"
+            className={btnCls}
+            style={btnStyle}
+            disabled={!state || busy === 'forward_to' || forwardDraft.trim() === (state.settings.forward_to || '')}
+            onClick={() => void patch('forward_to', { forward_to: forwardDraft.trim() })}
+          >
+            Save
+          </button>
+        </div>
+      </SettingRow>
+
+      <SettingRow
+        label="Alert phone"
+        description="Send voicemail and late-answer alerts as SMS to this number from your Twilio number."
+      >
+        <div className="flex items-center gap-1.5">
+          <input
+            aria-label="Alert phone"
+            value={notifyDraft}
+            onChange={(e) => setNotifyDraft(e.target.value)}
+            placeholder="+15551234567"
+            className={`${inputCls} w-48 font-mono`}
+            style={inputStyle}
+            autoComplete="off"
+          />
+          <button
+            type="button"
+            className={btnCls}
+            style={btnStyle}
+            disabled={!state || busy === 'notify_phone' || notifyDraft.trim() === (state.settings.notify_phone || '')}
+            onClick={() => void patch('notify_phone', { notify_phone: notifyDraft.trim() })}
+          >
+            Save
+          </button>
+        </div>
+      </SettingRow>
+
       <div className="py-3" style={{ borderBottom: '1px solid var(--color-border-subtle)' }}>
         <div className="text-sm" style={{ color: 'var(--color-text)' }}>Contacts</div>
         <div className="text-xs mt-0.5 mb-2" style={{ color: 'var(--color-text-tertiary)' }}>
@@ -646,17 +825,141 @@ function CallAssistantSection() {
         </div>
       </div>
 
+      <div className="py-3" style={{ borderBottom: '1px solid var(--color-border-subtle)' }}>
+        <div className="text-sm" style={{ color: 'var(--color-text)' }}>Blocked numbers</div>
+        <div className="text-xs mt-0.5 mb-2" style={{ color: 'var(--color-text-tertiary)' }}>
+          Calls from these numbers are refused. Outbound calls to them are refused too.
+        </div>
+        {blocked.length > 0 && (
+          <div className="flex flex-wrap gap-1.5 mb-2">
+            {blocked.map((phone) => (
+              <span
+                key={phone}
+                className="flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-mono"
+                style={{ background: 'var(--color-bg-secondary)', color: 'var(--color-text-secondary)', border: '1px solid var(--color-border)' }}
+              >
+                {phone}
+                <button
+                  type="button"
+                  onClick={() => removeBlocked(phone)}
+                  disabled={busy === 'blocked'}
+                  title={`Unblock ${phone}`}
+                  className="cursor-pointer"
+                  style={{ color: 'var(--color-error)', opacity: busy === 'blocked' ? 0.5 : 1 }}
+                >
+                  <Trash2 size={10} />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <input
+            aria-label="Block phone"
+            value={blockedDraft}
+            onChange={(e) => setBlockedDraft(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addBlocked(); } }}
+            placeholder="+919876543210"
+            className={`${inputCls} w-44 font-mono`}
+            style={inputStyle}
+            autoComplete="off"
+          />
+          <button
+            type="button"
+            className={btnCls}
+            style={btnStyle}
+            disabled={!state || busy === 'blocked' || !blockedDraft.trim()}
+            onClick={addBlocked}
+          >
+            {busy === 'blocked' ? 'Saving' : 'Block'}
+          </button>
+        </div>
+      </div>
+
+      <div className="py-3" style={{ borderBottom: '1px solid var(--color-border-subtle)' }}>
+        <div className="text-sm" style={{ color: 'var(--color-text)' }}>Test call</div>
+        <div className="text-xs mt-0.5 mb-2" style={{ color: 'var(--color-text-tertiary)' }}>
+          Place a real outbound call. Needs Twilio keys and a Public URL.
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <input
+            aria-label="Test contact"
+            value={testContact}
+            onChange={(e) => setTestContact(e.target.value)}
+            placeholder="mummy or +919876543210"
+            list="call-contact-names"
+            className={`${inputCls} w-44`}
+            style={inputStyle}
+            autoComplete="off"
+          />
+          <datalist id="call-contact-names">
+            {contactEntries.map(([name]) => <option key={name} value={name} />)}
+          </datalist>
+          <input
+            aria-label="Test message"
+            value={testMessage}
+            onChange={(e) => setTestMessage(e.target.value)}
+            placeholder="Message to say"
+            className={`${inputCls} w-56`}
+            style={inputStyle}
+            autoComplete="off"
+          />
+          <input
+            aria-label="Test question"
+            value={testQuestion}
+            onChange={(e) => setTestQuestion(e.target.value)}
+            placeholder="Yes or no question"
+            className={`${inputCls} w-44`}
+            style={inputStyle}
+            autoComplete="off"
+          />
+          <button
+            type="button"
+            className={btnCls}
+            style={btnStyle}
+            disabled={testing || !testContact.trim() || !testMessage.trim()}
+            onClick={() => void runTestCall()}
+          >
+            {testing ? 'Calling...' : 'Call now'}
+          </button>
+        </div>
+        {testResult && (
+          <div className="mt-2 text-xs" style={{ color: 'var(--color-text-secondary)' }}>{testResult}</div>
+        )}
+      </div>
+
       <div className="py-3">
         <div className="flex items-center justify-between gap-2 mb-2">
           <div>
             <div className="text-sm" style={{ color: 'var(--color-text)' }}>Voicemails & recent calls</div>
             <div className="text-xs mt-0.5" style={{ color: 'var(--color-text-tertiary)' }}>
-              {messages.length === 0 ? 'No voicemails yet.' : `${messages.length} recent`}
+              {messages.length === 0
+                ? 'No voicemails yet.'
+                : `${messages.length} recent${state?.unheard ? `, ${state.unheard} new` : ''}`}
             </div>
           </div>
-          <button type="button" className={btnCls} style={btnStyle} onClick={() => void load(false)}>
-            <span className="inline-flex items-center gap-1"><RefreshCw size={11} /> Refresh</span>
-          </button>
+          <div className="flex items-center gap-1.5">
+            {!!state?.unheard && (
+              <button
+                type="button"
+                className={btnCls}
+                style={btnStyle}
+                disabled={busy === 'heard'}
+                onClick={() => {
+                  setBusy('heard');
+                  void markCallHeard()
+                    .then(() => load(false))
+                    .catch(() => undefined)
+                    .finally(() => setBusy(''));
+                }}
+              >
+                Mark all heard
+              </button>
+            )}
+            <button type="button" className={btnCls} style={btnStyle} onClick={() => void load(false)}>
+              <span className="inline-flex items-center gap-1"><RefreshCw size={11} /> Refresh</span>
+            </button>
+          </div>
         </div>
         <div className="flex flex-col gap-2">
           {messages.map((m) => {
@@ -672,6 +975,14 @@ function CallAssistantSection() {
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-medium" style={{ color: 'var(--color-text)' }}>
                     {outbound ? `Called ${m.caller || 'unknown'}` : `Voicemail from ${m.caller || 'unknown'}`}
+                    {!outbound && m.heard === false && (
+                      <span
+                        className="ml-1.5 px-1.5 py-0.5 rounded-full text-[9px]"
+                        style={{ background: 'var(--color-accent)', color: '#fff' }}
+                      >
+                        New
+                      </span>
+                    )}
                   </span>
                   <span style={{ color: 'var(--color-text-tertiary)' }}>{formatCallTime(m.at)}</span>
                 </div>

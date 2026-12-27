@@ -395,6 +395,26 @@ def _nice(dt: datetime) -> str:
     return f"{dt:%I:%M %p}".lstrip("0") + f" {day}"
 
 
+def _recent_calls(limit: int = 5) -> list[dict[str, Any]]:
+    """Latest voicemails and outbound calls, short form, for briefs and replies."""
+    from ultron.server import call_assistant
+
+    out: list[dict[str, Any]] = []
+    for item in call_assistant.recent_messages(limit):
+        out.append(
+            {
+                "at": item.get("at", ""),
+                "direction": item.get("direction", "inbound"),
+                "who": item.get("caller", ""),
+                "text": item.get("transcription", ""),
+                "answer": item.get("answer", ""),
+                "message": item.get("message", ""),
+                "heard": item.get("heard", True),
+            }
+        )
+    return out
+
+
 def _telegram(text: str) -> None:
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     try:
@@ -2199,6 +2219,7 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             "weather": (lambda: ultron_brain.get_weather(city)) if city else None,
             "email": lambda: ultron_brain.check_email(3),
             "calendar": lambda: calendar_events("today"),
+            "calls": lambda: _recent_calls(5),
             "news": lambda: [
                 {"title": n.get("title"), "source": n.get("source")}
                 for n in __import__("ddgs")

@@ -394,6 +394,215 @@ def test_recording_audio_checks_source_and_fetch(calls, monkeypatch):
     assert seen["kwargs"]["auth"] == ("AC123", "tok")
 
 
+def test_state_and_status_report_setup_without_secrets(calls, monkeypatch):
+    import json as _json
+    import sys
+    import types
+
+    monkeypatch.setitem(sys.modules, "twilio", types.ModuleType("twilio"))
+    for key in (
+        "TWILIO_ACCOUNT_SID",
+        "TWILIO_AUTH_TOKEN",
+        "TWILIO_PHONE_NUMBER",
+        "ULTRON_PUBLIC_URL",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    info = calls.status()
+    assert info["inbound_ready"] is False
+    assert "TWILIO_AUTH_TOKEN" in info["missing"]
+    assert "Public URL" in info["missing"]
+    assert info["voice_webhook"].endswith("/webhooks/twilio/voice")
+
+    monkeypatch.setenv("TWILIO_ACCOUNT_SID", "ACsecret")
+    monkeypatch.setenv("TWILIO_AUTH_TOKEN", "tok-secret")
+    monkeypatch.setenv("TWILIO_PHONE_NUMBER", "+15550009999")
+    calls.save_settings({"public_url": "https://tunnel.example"})
+    info = calls.status()
+    assert info["inbound_ready"] is True
+    assert info["outbound_ready"] is True
+    assert info["voice_webhook"] == (
+        "https://tunnel.example/webhooks/twilio/voice"
+    )
+    blob = _json.dumps(calls.state())
+    assert "tok-secret" not in blob and "ACsecret" not in blob
+
+
+def test_recent_calls_text_and_instant_command(calls):
+    from ultron.server import ultron_brain
+
+    calls.incoming_twiml("CA20", "+15550001111")
+    calls.answer_twiml("CA20", "+15550001111", "Please take a message")
+    calls.recording_twiml("CA20", "+15550001111", "https://api.twilio.com/r/RE9")
+    calls.transcript_callback("CA20", "Call me when you are free.")
+    calls.add_message(
+        "CA21",
+        "Mummy",
+        transcription="Yes okay",
+        direction="outbound",
+        answer="yes",
+        message="Skipping dinner",
+    )
+    text = ultron_brain._recent_calls_text()
+    assert "Voicemail from +15550001111" in text
+    assert "Call me when you are free." in text
+    assert "Call to Mummy: they said yes." in text
+    fast = ultron_brain._instant("t", "check my voicemails")
+    assert fast == text
+    assert (
+        ultron_brain._instant("t", "call mummy and tell her I am skipping dinner")
+        is None
+    )
+
+
+def test_voice_choice_sets_say_and_language(calls):
+    calls.save_settings({"voice": "Polly.Aditi"})
+    greeting = calls.incoming_twiml("CA30", "+15550001111")
+    assert 'voice="Polly.Aditi"' in greeting
+    assert 'language="en-IN"' in greeting
+    calls.save_settings({"voice": "Polly.Joanna"})
+    voicemail = calls.answer_twiml("CA30", "+15550001111", "Please take a message")
+    assert 'voice="Polly.Joanna"' in voicemail
+    assert '<Record action=' in voicemail and 'language="en-US"' in voicemail
+    with pytest.raises(ValueError):
+        calls.save_settings({"voice": "Polly.Fake"})
+    assert calls.load_settings()["voice"] == "Polly.Joanna"
+
+
+def test_blocked_numbers_are_refused(calls):
+    saved = calls.save_settings({"blocked": ["+1 (555) 000-1111"]})
+    assert saved["blocked"] == ["+15550001111"]
+    xml = calls.incoming_twiml("CA31", "+15550001111")
+    assert "not accepted" in xml and "<Gather" not in xml
+    turn = calls.answer_twiml("CA31", "+15550001111", "Hello?")
+    assert "not accepted" in turn
+    calls.save_settings({"public_url": "https://tunnel.example"})
+    result = calls.place_call(
+        "+15550001111", "Spam", "Hello", wait_seconds=1, client=object()
+    )
+    assert result["ok"] is False and "blocked" in result["error"]
+    with pytest.raises(ValueError):
+        calls.save_settings({"blocked": ["12345"]})
+    # Other callers still work.
+    allowed = calls.incoming_twiml("CA32", "+15550002222")
+    assert "<Gather" in allowed
+
+
+def test_unheard_voicemails_are_tracked_and_marked(calls):
+    calls.add_message("CA40", "+15550001111", transcription="One")
+    calls.add_message("CA41", "+15550002222", transcription="Two")
+    calls.add_message("CA42", "+15550003333", transcription="Old", heard=True)
+    assert calls.unheard_count() == 2
+    assert calls.mark_heard("CA40") == 1
+    assert calls.unheard_count() == 1
+    assert calls.mark_heard() == 1
+    assert calls.unheard_count() == 0
+    state = calls.state()
+    assert state["unheard"] == 0
+    voices = {v["id"]: v["language"] for v in state["setup"]["voices"]}
+    assert voices["Polly.Aditi"] == "en-IN"
+
+
+def test_recent_calls_helper_lists_for_brief(calls):
+    from ultron.server import assistant_tools
+
+    calls.add_message(
+        "CA22", "+15550002222", transcription="Hi there", direction="inbound"
+    )
+    out = assistant_tools._recent_calls(5)
+    assert out[0]["who"] == "+15550002222"
+    assert out[0]["text"] == "Hi there"
+
+
+def test_voicemail_notice_goes_to_telegram(calls, monkeypatch):
+    import threading
+
+    from ultron.server import assistant_tools
+
+    sent = []
+    done = threading.Event()
+
+    def fake_telegram(text):
+        sent.append(text)
+        done.set()
+
+    monkeypatch.setattr(assistant_tools, "_telegram", fake_telegram)
+    monkeypatch.setattr(assistant_tools, "push_event", lambda kind, text: None)
+    monkeypatch.setattr(calls, "_send_sms", lambda text, settings=None: None)
+    calls.incoming_twiml("CA23", "+15550001111")
+    calls.answer_twiml("CA23", "+15550001111", "Please take a message")
+    calls.recording_twiml("CA23", "+15550001111", "https://api.twilio.com/r/RE10")
+    assert done.wait(2)
+    assert sent and "New voicemail from +15550001111" in sent[0]
+
+
+def test_urgent_call_forwards_when_number_is_set(calls):
+    calls.save_settings({"forward_to": "+15559998888"})
+    calls.incoming_twiml("CA50", "+15550001111")
+    xml = calls.answer_twiml("CA50", "+15550001111", "This is urgent, please")
+    assert "<Dial timeout=\"30\">+15559998888</Dial>" in xml
+    assert "Please hold" in xml
+
+    calls.incoming_twiml("CA51", "+15550001111")
+    normal = calls.answer_twiml("CA51", "+15550001111", "Please take a message")
+    assert "<Record" in normal and "<Dial" not in normal
+
+
+def test_sms_alert_uses_notify_phone_and_twilio(calls, monkeypatch):
+    import sys
+    import types
+
+    monkeypatch.setenv("TWILIO_ACCOUNT_SID", "AC123")
+    monkeypatch.setenv("TWILIO_AUTH_TOKEN", "tok")
+    monkeypatch.setenv("TWILIO_PHONE_NUMBER", "+15550009999")
+    saved = calls.save_settings({"notify_phone": "+91 98765 43210"})
+    assert saved["notify_phone"] == "+919876543210"
+    with pytest.raises(ValueError):
+        calls.save_settings({"notify_phone": "12345"})
+    sent = {}
+
+    class FakeMessages:
+        def create(self, **kwargs):
+            sent.update(kwargs)
+            return type("M", (), {"sid": "SM1"})()
+
+    class FakeClient:
+        def __init__(self, sid, token):
+            sent["auth"] = (sid, token)
+            self.messages = FakeMessages()
+
+    rest = types.ModuleType("twilio.rest")
+    rest.Client = FakeClient
+    twilio_mod = types.ModuleType("twilio")
+    twilio_mod.rest = rest
+    monkeypatch.setitem(sys.modules, "twilio", twilio_mod)
+    monkeypatch.setitem(sys.modules, "twilio.rest", rest)
+    calls._send_sms("New voicemail from +15550001111")
+    assert sent["to"] == "+919876543210"
+    assert sent["from_"] == "+15550009999"
+    assert "New voicemail" in sent["body"]
+    assert sent["auth"] == ("AC123", "tok")
+
+
+def test_live_test_script_signs_twilio_webhooks():
+    import importlib.util
+    from pathlib import Path
+
+    pytest.importorskip("twilio")
+    from twilio.request_validator import RequestValidator
+
+    root = Path(__file__).resolve().parents[2]
+    spec = importlib.util.spec_from_file_location(
+        "test_call_assistant_script", root / "scripts" / "test_call_assistant.py"
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    url = "http://127.0.0.1:8000/webhooks/twilio/voice"
+    params = {"CallSid": "CA1", "From": "+15551234567", "SpeechResult": "yes"}
+    sig = mod.twilio_signature("secret_token", url, params)
+    assert RequestValidator("secret_token").validate(url, params, sig)
+    assert not RequestValidator("other_token").validate(url, params, sig)
+
+
 def test_call_contact_without_saved_contact_asks_for_number(calls, monkeypatch):
     from ultron.server import assistant_tools
 

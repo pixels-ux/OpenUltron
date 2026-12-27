@@ -1,0 +1,105 @@
+# Call assistant
+
+Ultron can answer phone calls through Twilio Voice, take voicemails, and call a
+saved contact to say a message and report a yes or no answer. It works on macOS
+and Windows because the server does the call work.
+
+## Setup
+
+1. Make a Twilio account and buy a voice phone number.
+2. Put these values in `~/.openjarvis/cloud-keys.env` (or in the server
+   environment):
+   - `TWILIO_ACCOUNT_SID`
+   - `TWILIO_AUTH_TOKEN`
+   - `TWILIO_PHONE_NUMBER` (your Twilio number in E.164 form, like `+15551234567`)
+3. Install the Twilio package if it is missing:
+
+   ```bash
+   uv sync --extra channel-twilio
+   ```
+
+   `Start Ultron.cmd` and `scripts/start.sh` now install it on the first run.
+4. Start a public tunnel to the local server, for example:
+
+   ```bash
+   cloudflared tunnel --url http://127.0.0.1:8000
+   ```
+
+   Copy the `https://...` address.
+5. In **Settings > Call assistant**:
+   - Turn **Answer calls** on.
+   - Paste the tunnel address into **Public URL** and click **Save**.
+   - Pick a local Ollama model in **Call model** to answer on this PC, or keep
+     Cloud first (it falls back to Ollama).
+   - Pick a **Voice** (for example Aditi for en-IN, or Matthew for en-US).
+   - Add contacts under **Contacts**, for example `mummy` and `+919876543210`
+     (always with the country code).
+   - Optional: set **Forward number** (used when Answer calls is off, and for
+     callers who say urgent or emergency), **Alert phone** (SMS alerts from
+     your Twilio number) and **Blocked numbers**.
+6. In the Twilio Console, open **Phone Numbers > your number > Voice** and set
+   **A call comes in** to:
+
+   ```
+   <Public URL>/webhooks/twilio/voice
+   ```
+
+   Use HTTP POST. The Settings card shows the exact URL and has a Copy button.
+
+## Live test
+
+Run these with the project virtualenv while the server is running:
+
+```bash
+# 1. Check the setup and see what is missing.
+.venv/bin/python scripts/test_call_assistant.py check
+
+# 2. Test the incoming call, voicemail and transcript without a phone.
+#    It sends signed fake Twilio webhooks to the local server.
+.venv/bin/python scripts/test_call_assistant.py simulate
+
+# 3. Check the Settings > Call assistant voicemail list.
+#    The simulated voicemail says "This is a test voicemail."
+
+# 4. Call your own phone from your Twilio number and talk to Ultron.
+#    Say "Please take a message" and leave a short voicemail.
+
+# 5. Place a real outbound call to a saved contact and answer yes or no.
+.venv/bin/python scripts/test_call_assistant.py call mummy \
+  --message "I am skipping dinner." --question "Is that okay?"
+```
+
+You can also use **Test call** in **Settings > Call assistant**: type a saved
+contact or a phone number, the message and the yes or no question, then click
+**Call now**. The answer shows under the fields and in the call list.
+
+You can also ask Ultron by voice:
+
+- "Open WhatsApp, call mummy, tell her I am skipping dinner, and tell me what
+  she said yes or no."
+- "Check my voicemails." (fast reply, no model call)
+
+This is a normal Twilio phone call, not a WhatsApp voice call. "Open WhatsApp"
+just opens the app first.
+
+## How it works
+
+- **Answer time limit**: the brain gets 8 seconds by default
+  (`ULTRON_CALL_ANSWER_TIMEOUT`, 1 to 12 seconds) so the reply arrives before
+  Twilio's about 15 second limit. A slow or failed brain falls back to
+  voicemail.
+- **Outbound calls**: Ultron says the message, asks the yes or no question,
+  listens for the answer and reports yes, no or unclear. If the call is busy,
+  has no answer or fails, Twilio's status callback wakes the tool early and it
+  reports that. A late answer is spoken by the HUD and sent to Telegram and
+  the alert phone by SMS.
+- **Voicemails**: stored in `~/.openjarvis/call_messages.json`. New voicemails
+  show a New badge in Settings until played or marked heard. The HUD announces
+  them, Telegram and the alert phone get a notice, and the morning brief
+  includes recent calls. Say "check my voicemails" for a fast spoken summary.
+- **Voice and language**: the chosen Twilio Polly voice sets the spoken voice
+  and the speech language (for example Aditi uses en-IN).
+- **Urgent calls**: when a forward number is set, a caller who says urgent or
+  emergency is connected to it. Blocked numbers are refused, both ways.
+- **Privacy**: the caller never gets tools, so a stranger cannot control the PC.
+  Recordings play through the local server so Twilio login stays on this PC.

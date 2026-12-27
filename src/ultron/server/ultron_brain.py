@@ -1117,7 +1117,54 @@ _FILLER = re.compile(
     re.I,
 )
 _N = r"(\d{1,3})\s*(%|percent)?"
+
+
+def _recent_calls_text() -> str:
+    """Spoken summary of the latest voicemails and outbound calls."""
+    from ultron.server import call_assistant
+
+    items = call_assistant.recent_messages(10)
+    if not items:
+        return "You have no voicemails or call records."
+    new = sum(
+        1
+        for item in items
+        if item.get("direction", "inbound") == "inbound"
+        and item.get("heard") is False
+    )
+    lines = []
+    for item in items[:5]:
+        who = str(item.get("caller") or "unknown caller")
+        answer = str(item.get("answer") or "")
+        text = " ".join(str(item.get("transcription") or "").split())[:200]
+        if item.get("direction") == "outbound":
+            got = {
+                "yes": "they said yes",
+                "no": "they said no",
+                "unanswered": "it was not answered",
+            }.get(answer, "the answer was unclear")
+            lines.append(f"Call to {who}: {got}.")
+        else:
+            detail = f" {text}" if text else " No transcription yet."
+            fresh = " (new)" if item.get("heard") is False else ""
+            lines.append(f"Voicemail from {who}{fresh}.{detail}")
+    prefix = (
+        f"You have {new} new voicemail{'s' if new != 1 else ''}. " if new else ""
+    )
+    return prefix + "Latest calls and voicemails: " + " ".join(lines)
+
+
 _INSTANT: list[tuple[re.Pattern[str], Any]] = [
+    (
+        re.compile(
+            r"(check |show |list |read |any |my |the |new |recent )*"
+            r"(voicemails?|voice ?mails?|missed calls?|calls"
+            r"|call (log|records|history|messages))"
+            r"( records| messages| history| list)?",
+            re.I,
+        ),
+        lambda m: _recent_calls_text(),
+    ),
     (
         re.compile(
             r"(what('?s| is) the )?time( is it)?( now)?|what time is it( now)?|time kya hai",
@@ -1760,6 +1807,20 @@ class _CallSettingsRequest(BaseModel):
     model: str | None = None
     public_url: str | None = None
     contacts: dict[str, str] | None = None
+    voice: str | None = None
+    blocked: list[str] | None = None
+    notify_phone: str | None = None
+
+
+class _CallHeardRequest(BaseModel):
+    call_sid: str = ""
+
+
+class _CallTestRequest(BaseModel):
+    contact: str = ""
+    phone: str = ""
+    message: str = ""
+    question: str = ""
 
 
 @ultron_router.get("/v1/ultron/calls")
@@ -1784,6 +1845,33 @@ def ultron_call_recording(request: Request, call_sid: str = "") -> Response:
     return Response(content=data, media_type="audio/mpeg")
 
 
+@ultron_router.post("/v1/ultron/calls/heard")
+def ultron_calls_heard(req: _CallHeardRequest, request: Request) -> dict[str, Any]:
+    """Mark one voicemail or all voicemails as heard."""
+    _check(request, json_body=True)
+    from ultron.server import call_assistant
+
+    changed = call_assistant.mark_heard(req.call_sid)
+    return {"changed": changed, "unheard": call_assistant.unheard_count()}
+
+
+@ultron_router.post("/v1/ultron/calls/test")
+def ultron_calls_test(req: _CallTestRequest, request: Request) -> dict[str, Any]:
+    """Place a test outbound call from the Settings page."""
+    _check(request, json_body=True)
+    from ultron.server import call_assistant
+
+    result = call_assistant.call_contact_tool(
+        {
+            "contact": req.contact,
+            "phone": req.phone,
+            "message": req.message,
+            "question": req.question,
+        }
+    )
+    return {"result": result}
+
+
 @ultron_router.post("/v1/ultron/calls/settings")
 def ultron_calls_settings(
     req: _CallSettingsRequest, request: Request
@@ -1802,6 +1890,9 @@ def ultron_calls_settings(
         "model",
         "public_url",
         "contacts",
+        "voice",
+        "blocked",
+        "notify_phone",
     )
     patch = {k: getattr(req, k) for k in fields if getattr(req, k) is not None}
     try:

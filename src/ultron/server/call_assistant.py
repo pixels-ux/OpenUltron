@@ -32,6 +32,29 @@ logger = logging.getLogger(__name__)
 SETTINGS = get_config_dir() / "call_assistant.json"
 MESSAGES = get_config_dir() / "call_messages.json"
 VOICE = "Polly.Matthew"
+DEFAULT_LANGUAGE = "en-US"
+# Twilio Polly voices we allow, with the language Twilio needs for each.
+VOICES: dict[str, str] = {
+    "Polly.Matthew": "en-US",
+    "Polly.Joanna": "en-US",
+    "Polly.Salli": "en-US",
+    "Polly.Kimberly": "en-US",
+    "Polly.Amy": "en-GB",
+    "Polly.Brian": "en-GB",
+    "Polly.Emma": "en-GB",
+    "Polly.Aditi": "en-IN",
+    "Polly.Raveena": "en-IN",
+    "Polly.Olivia": "en-AU",
+    "Polly.Nicole": "en-AU",
+    "Polly.Seoyeon": "ko-KR",
+    "Polly.Mizuki": "ja-JP",
+    "Polly.Camila": "es-MX",
+    "Polly.Miguel": "es-US",
+    "Polly.Vicki": "de-DE",
+    "Polly.Celine": "fr-FR",
+    "Polly.Bianca": "it-IT",
+    "Polly.Vitoria": "pt-BR",
+}
 # Twilio waits about 15 s for a webhook reply. Answer faster than that, or the
 # call fails; a slow brain falls back to voicemail instead.
 ANSWER_TIMEOUT_S = 8.0
@@ -57,6 +80,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "model": "",
     "public_url": "",
     "contacts": {},
+    "voice": VOICE,
+    "blocked": [],
+    "notify_phone": "",
 }
 
 _LOCK = threading.RLock()
@@ -75,6 +101,10 @@ _VOICEMAIL_RE = re.compile(
     r"\b(leave (a |him |her |them )?message|voicemail|voice mail|"
     r"take a message|call me back|call back|"
     r"tell (him|her|them|your boss|the owner)|message for)\b",
+    re.I,
+)
+_URGENT_RE = re.compile(
+    r"\b(urgent|emergency|right now|important|asap)\b",
     re.I,
 )
 _BYE_RE = re.compile(
@@ -127,9 +157,23 @@ def load_settings() -> dict[str, Any]:
             "forward_to",
             "model",
             "public_url",
+            "voice",
+            "notify_phone",
         ):
             if isinstance(data.get(key), str):
                 settings[key] = data[key].strip()[:400]
+        if settings["voice"] not in VOICES:
+            settings["voice"] = VOICE
+        blocked = data.get("blocked")
+        if isinstance(blocked, list):
+            clean_blocked: list[str] = []
+            for entry in blocked[:200]:
+                number = _normalize_phone(entry)
+                if _PHONE_RE.match(number) and number not in clean_blocked:
+                    clean_blocked.append(number)
+                if len(clean_blocked) >= _MAX_CONTACTS:
+                    break
+            settings["blocked"] = clean_blocked
         contacts = data.get("contacts")
         if isinstance(contacts, dict):
             clean: dict[str, str] = {}
@@ -160,6 +204,28 @@ def save_settings(patch: dict[str, Any]) -> dict[str, Any]:
     for key in ("owner_name", "greeting", "voicemail_prompt", "model"):
         if key in patch and patch[key] is not None:
             settings[key] = str(patch[key]).strip()[:400]
+    if "voice" in patch and patch["voice"] is not None:
+        voice = str(patch["voice"]).strip()
+        if voice not in VOICES:
+            raise ValueError("voice must be a supported Twilio Polly voice")
+        settings["voice"] = voice
+    if "blocked" in patch and patch["blocked"] is not None:
+        raw_blocked = patch["blocked"]
+        if not isinstance(raw_blocked, list):
+            raise ValueError("blocked must be a list of phone numbers")
+        clean_blocked: list[str] = []
+        for entry in raw_blocked:
+            phone = _normalize_phone(entry)
+            if not _PHONE_RE.match(phone):
+                raise ValueError(
+                    "Blocked numbers must include the country code, "
+                    "like +15551234567"
+                )
+            if phone not in clean_blocked:
+                clean_blocked.append(phone)
+            if len(clean_blocked) >= _MAX_CONTACTS:
+                raise ValueError(f"You can block up to {_MAX_CONTACTS} numbers")
+        settings["blocked"] = clean_blocked
     if "public_url" in patch and patch["public_url"] is not None:
         url = str(patch["public_url"]).strip().rstrip("/")
         if url and not re.match(r"^https?://[^\s/]+", url, re.I):
@@ -189,6 +255,13 @@ def save_settings(patch: dict[str, Any]) -> dict[str, Any]:
         if number and not (_PHONE_RE.match(number) or _FORWARD_RE.match(number)):
             raise ValueError("forward_to must be a phone number like +15551234567")
         settings["forward_to"] = number
+    if "notify_phone" in patch and patch["notify_phone"] is not None:
+        number = _normalize_phone(patch["notify_phone"])
+        if number and not _PHONE_RE.match(number):
+            raise ValueError(
+                "notify_phone must be a phone number like +15551234567"
+            )
+        settings["notify_phone"] = number
     if "max_turns" in patch and patch["max_turns"] is not None:
         try:
             turns = int(patch["max_turns"])
@@ -241,6 +314,8 @@ def add_message(
             "direction": "inbound",
             **extra,
         }
+        if item["direction"] == "inbound" and "heard" not in extra:
+            item["heard"] = False
         items = _messages()
         # Twilio does not fix the order of the recording and transcript
         # callbacks, so keep one record per call and fill its missing parts.
@@ -268,6 +343,37 @@ def add_message(
             items.append(item)
         _save_messages(items)
     return item
+
+
+def unheard_count() -> int:
+    """How many inbound voicemails were not played yet."""
+    with _LOCK:
+        return sum(
+            1
+            for m in _messages()
+            if m.get("direction", "inbound") == "inbound"
+            and m.get("heard") is False
+        )
+
+
+def mark_heard(call_sid: str = "") -> int:
+    """Mark one voicemail, or all when call_sid is blank, as heard."""
+    sid = str(call_sid or "").strip()
+    with _LOCK:
+        items = _messages()
+        changed = 0
+        for m in items:
+            if m.get("direction", "inbound") != "inbound":
+                continue
+            if m.get("heard") is not False:
+                continue
+            if sid and m.get("call_sid") != sid:
+                continue
+            m["heard"] = True
+            changed += 1
+        if changed:
+            _save_messages(items)
+        return changed
 
 
 def update_transcription(call_sid: str, text: str) -> None:
@@ -334,6 +440,20 @@ def _normalize_phone(raw: Any) -> str:
     return text
 
 
+def _voice(settings: dict[str, Any] | None = None) -> str:
+    raw = str((settings or {}).get("voice") or VOICE)
+    return raw if raw in VOICES else VOICE
+
+
+def _language(settings: dict[str, Any] | None = None) -> str:
+    return VOICES.get(_voice(settings), DEFAULT_LANGUAGE)
+
+
+def _is_blocked(number: str, settings: dict[str, Any]) -> bool:
+    plain = _normalize_phone(number)
+    return bool(plain) and plain in set(settings.get("blocked") or [])
+
+
 def resolve_contact(contact: str = "", phone: str = "") -> tuple[str, str]:
     """Resolve a saved contact name or phone number to (label, number)."""
     raw = " ".join(str(contact or "").split())[:80]
@@ -361,6 +481,47 @@ def resolve_contact(contact: str = "", phone: str = "") -> tuple[str, str]:
     return "", ""
 
 
+def status() -> dict[str, Any]:
+    """Setup status for the call assistant. No secret values are returned."""
+    settings = load_settings()
+    sid, token, number = _twilio_env()
+    try:
+        import twilio  # noqa: F401
+
+        sdk = True
+    except ImportError:
+        sdk = False
+    public = _public_url(settings)
+    port = os.environ.get("ULTRON_API_PORT", "8000").strip() or "8000"
+    base = public or f"http://127.0.0.1:{port}"
+    missing: list[str] = []
+    if not sdk:
+        missing.append("twilio package (run: uv sync --extra channel-twilio)")
+    if not sid:
+        missing.append("TWILIO_ACCOUNT_SID")
+    if not token:
+        missing.append("TWILIO_AUTH_TOKEN")
+    if not number:
+        missing.append("TWILIO_PHONE_NUMBER")
+    if not public:
+        missing.append("Public URL")
+    return {
+        "twilio_sdk": sdk,
+        "account_sid": bool(sid),
+        "auth_token": bool(token),
+        "phone_number": number,
+        "public_url": public,
+        "voice_webhook": f"{base}/webhooks/twilio/voice",
+        "inbound_ready": bool(sdk and token),
+        "outbound_ready": bool(sdk and sid and token and number and public),
+        "missing": missing,
+        "voices": [
+            {"id": voice, "language": language}
+            for voice, language in VOICES.items()
+        ],
+    }
+
+
 def state() -> dict[str, Any]:
     with _LOCK:
         active = len(_SESSIONS)
@@ -368,7 +529,48 @@ def state() -> dict[str, Any]:
         "settings": load_settings(),
         "messages": recent_messages(20),
         "active_calls": active,
+        "unheard": unheard_count(),
+        "setup": status(),
     }
+
+
+def _send_sms(text: str, settings: dict[str, Any] | None = None) -> None:
+    """Send a call alert as SMS when an alert phone and Twilio are set."""
+    try:
+        settings = settings or load_settings()
+        to = _normalize_phone(settings.get("notify_phone") or "")
+        if not _PHONE_RE.match(to):
+            return
+        sid, token, from_number = _twilio_env()
+        if not (sid and token and from_number):
+            return
+        from twilio.rest import Client
+
+        Client(sid, token).messages.create(
+            to=to, from_=from_number, body=str(text)[:1500]
+        )
+    except Exception:
+        logger.warning("Could not send call SMS alert", exc_info=True)
+
+
+def _notify(text: str) -> None:
+    """Send a call notice to Telegram and SMS off the webhook thread."""
+
+    def work() -> None:
+        try:
+            from ultron.server import assistant_tools
+
+            assistant_tools._telegram(text)
+        except Exception:
+            logger.debug("Could not send Telegram call notice", exc_info=True)
+        _send_sms(text)
+
+    try:
+        threading.Thread(
+            target=work, name="ultron-call-notify", daemon=True
+        ).start()
+    except Exception:
+        logger.debug("Could not start call notice thread", exc_info=True)
 
 
 # -- call sessions ---------------------------------------------------------------
@@ -397,38 +599,42 @@ def _session(call_sid: str, caller: str = "") -> dict[str, Any]:
 # -- TwiML -----------------------------------------------------------------------
 
 
-def _say(text: str) -> str:
-    return f'<Say voice="{VOICE}">{escape(str(text))}</Say>'
+def _say(text: str, voice: str = VOICE) -> str:
+    return f"<Say voice={quoteattr(voice)}>{escape(str(text))}</Say>"
 
 
-def _hangup(text: str) -> str:
+def _hangup(text: str, voice: str = VOICE) -> str:
     return (
         '<?xml version="1.0" encoding="UTF-8"?>'
-        f"<Response>{_say(text)}</Response>"
+        f"<Response>{_say(text, voice)}</Response>"
     )
 
 
-def _gather(text: str) -> str:
+def _gather(
+    text: str, voice: str = VOICE, language: str = DEFAULT_LANGUAGE
+) -> str:
     return (
         '<?xml version="1.0" encoding="UTF-8"?>'
         "<Response>"
         '<Gather input="speech" action="/webhooks/twilio/voice/gather" '
-        'method="POST" language="en-US" speechTimeout="auto" timeout="6" '
-        'actionOnEmptyResult="true">'
-        f"{_say(text)}"
-        "</Gather>"
-        "<Say>I did not hear anything. Goodbye.</Say>"
+        f'method="POST" language={quoteattr(language)} speechTimeout="auto" '
+        'timeout="6" actionOnEmptyResult="true">'
+        f"{_say(text, voice)}"
+        f"<Say voice={quoteattr(voice)}>I did not hear anything. Goodbye.</Say>"
         "</Response>"
     )
 
 
-def _voicemail(prompt: str) -> str:
+def _voicemail(
+    prompt: str, voice: str = VOICE, language: str = DEFAULT_LANGUAGE
+) -> str:
     return (
         '<?xml version="1.0" encoding="UTF-8"?>'
         "<Response>"
-        f"{_say(prompt)}"
+        f"{_say(prompt, voice)}"
         '<Record action="/webhooks/twilio/voice/recording" method="POST" '
-        'maxLength="120" playBeep="true" trim="trim-silence" transcribe="true" '
+        f'language={quoteattr(language)} maxLength="120" playBeep="true" '
+        'trim="trim-silence" transcribe="true" '
         'transcribeCallback="/webhooks/twilio/voice/transcript" />'
         "</Response>"
     )
@@ -438,6 +644,14 @@ def _dial(number: str) -> str:
     return (
         '<?xml version="1.0" encoding="UTF-8"?>'
         f'<Response><Dial timeout="20">{escape(number)}</Dial></Response>'
+    )
+
+
+def _dial_forward(number: str, voice: str = VOICE) -> str:
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        f"<Response>{_say('Please hold while I connect you.', voice)}"
+        f'<Dial timeout="30">{escape(number)}</Dial></Response>'
     )
 
 
@@ -515,15 +729,24 @@ def _bounded_reply(
 def incoming_twiml(call_sid: str, caller: str = "", to: str = "") -> str:
     """Greeting TwiML for a new incoming call."""
     settings = load_settings()
+    voice = _voice(settings)
+    language = _language(settings)
+    if _is_blocked(caller, settings):
+        logger.info("Blocked incoming call from %s", caller)
+        return _hangup(
+            "Sorry, calls from this number are not accepted. Goodbye.", voice
+        )
     if not settings["enabled"]:
         if settings["forward_to"]:
             return _dial(settings["forward_to"])
-        return _hangup("Sorry, the assistant is not taking calls right now. Goodbye.")
+        return _hangup(
+            "Sorry, the assistant is not taking calls right now. Goodbye.", voice
+        )
     with _LOCK:
         session = _session(call_sid, caller)
         session["history"] = []
         session["turns"] = 0
-    return _gather(settings["greeting"])
+    return _gather(settings["greeting"], voice, language)
 
 
 def answer_twiml(
@@ -531,40 +754,59 @@ def answer_twiml(
 ) -> str:
     """Answer one caller turn and ask for the next one."""
     settings = load_settings()
+    voice = _voice(settings)
+    language = _language(settings)
+    if _is_blocked(caller, settings):
+        return _hangup(
+            "Sorry, calls from this number are not accepted. Goodbye.", voice
+        )
     if not settings["enabled"]:
-        return _hangup("Sorry, the call assistant is now off. Goodbye.")
+        return _hangup(
+            "Sorry, the call assistant is now off. Goodbye.", voice
+        )
     text = " ".join(str(speech or "").split())[:1000]
     with _LOCK:
         session = _session(call_sid, caller)
         if not text:
             if settings["take_messages"]:
-                return _voicemail(settings["voicemail_prompt"])
-            return _hangup("Sorry, I did not hear anything. Goodbye.")
+                return _voicemail(
+                    settings["voicemail_prompt"], voice, language
+                )
+            return _hangup("Sorry, I did not hear anything. Goodbye.", voice)
         session["history"].append({"role": "user", "content": text})
         if _VOICEMAIL_RE.search(text) and settings["take_messages"]:
-            return _voicemail(settings["voicemail_prompt"])
+            return _voicemail(settings["voicemail_prompt"], voice, language)
+        if settings["forward_to"] and _URGENT_RE.search(text):
+            return _dial_forward(settings["forward_to"], voice)
         session["turns"] += 1
         if _BYE_RE.match(text):
-            return _hangup("Thank you for calling. Goodbye.")
+            return _hangup("Thank you for calling. Goodbye.", voice)
         turns = session["turns"]
         history = [dict(m) for m in session["history"]]
     if turns > int(settings["max_turns"]):
         if settings["take_messages"]:
             return _voicemail(
-                "I should let you leave a message now. " + settings["voicemail_prompt"]
+                "I should let you leave a message now. "
+                + settings["voicemail_prompt"],
+                voice,
+                language,
             )
-        return _hangup("I have to go now. Goodbye.")
+        return _hangup("I have to go now. Goodbye.", voice)
     reply = _bounded_reply(history, settings, answer_timeout())
     if not reply:
         if settings["take_messages"]:
             return _voicemail(
                 "Sorry, I cannot answer that right now. "
-                + settings["voicemail_prompt"]
+                + settings["voicemail_prompt"],
+                voice,
+                language,
             )
-        return _hangup("Sorry, I cannot answer that right now. Goodbye.")
+        return _hangup(
+            "Sorry, I cannot answer that right now. Goodbye.", voice
+        )
     with _LOCK:
         session["history"].append({"role": "assistant", "content": reply})
-    return _gather(reply)
+    return _gather(reply, voice, language)
 
 
 def recording_twiml(
@@ -572,16 +814,17 @@ def recording_twiml(
 ) -> str:
     """Store a finished voicemail recording and end the call."""
     add_message(call_sid, caller, recording_url=recording_url)
+    label = caller or "an unknown caller"
     try:
         from ultron.server import assistant_tools
 
-        label = caller or "an unknown caller"
         assistant_tools.push_event(
             "call", f"New voicemail from {label}. Check your calls."
         )
     except Exception:
         logger.debug("Could not push voicemail event", exc_info=True)
-    return _hangup("Thank you. Goodbye.")
+    _notify(f"\U0001f4de New voicemail from {label}. Check your calls.")
+    return _hangup("Thank you. Goodbye.", _voice(load_settings()))
 
 
 def transcript_callback(call_sid: str, text: str) -> None:
@@ -653,16 +896,23 @@ def _outbound_wait(wait_seconds: Any = None) -> float:
     return max(5.0, min(_MAX_OUTBOUND_WAIT_S, value))
 
 
-def _outbound_twiml(gather_url: str, spoken: str) -> str:
+def _outbound_twiml(
+    gather_url: str,
+    spoken: str,
+    voice: str = VOICE,
+    language: str = DEFAULT_LANGUAGE,
+) -> str:
     return (
         '<?xml version="1.0" encoding="UTF-8"?>'
         "<Response>"
         '<Gather input="speech" action='
-        f"{quoteattr(gather_url)} method=\"POST\" language=\"en-US\" "
-        'speechTimeout="auto" timeout="8" actionOnEmptyResult="true">'
-        f"{_say(spoken)}"
+        f"{quoteattr(gather_url)} method=\"POST\" "
+        f"language={quoteattr(language)} speechTimeout=\"auto\" timeout=\"8\" "
+        'actionOnEmptyResult="true">'
+        f"{_say(spoken, voice)}"
         "</Gather>"
-        "<Say>Sorry, I did not hear an answer. Goodbye.</Say>"
+        f"<Say voice={quoteattr(voice)}>Sorry, I did not hear an answer. "
+        "Goodbye.</Say>"
         "</Response>"
     )
 
@@ -697,6 +947,14 @@ def place_call(
         return {
             "ok": False,
             "error": "That phone number needs a country code, like +15551234567.",
+        }
+    if number in set(settings.get("blocked") or []):
+        return {
+            "ok": False,
+            "error": (
+                f"{number} is blocked in Settings, Call assistant, "
+                "Blocked numbers."
+            ),
         }
     spoken = " ".join(str(message or "").split())[:500]
     if not spoken:
@@ -759,7 +1017,12 @@ def place_call(
         call = client.calls.create(
             to=number,
             from_=from_number,
-            twiml=_outbound_twiml(gather_url, f"{spoken} {question}"),
+            twiml=_outbound_twiml(
+                gather_url,
+                f"{spoken} {question}",
+                _voice(settings),
+                _language(settings),
+            ),
             status_callback=(
                 f"{base}/webhooks/twilio/voice/outbound_status?cid={cid}"
             ),
@@ -833,6 +1096,7 @@ def outbound_status_twiml(cid: str, call_status: str = "") -> str:
             )
         except Exception:
             logger.debug("Could not push call event", exc_info=True)
+        _notify(f"\U0001f4de Call to {label} was not answered ({status}).")
     return empty
 
 
@@ -840,12 +1104,13 @@ def outbound_answer_twiml(cid: str, speech: str = "") -> str:
     """Receive the spoken answer to an outbound call and hang up."""
     clean = " ".join(str(speech or "").split())[:1000]
     answer = classify_answer(clean)
+    voice = _voice(load_settings())
     with _LOCK:
         session = _OUTBOUND.get(cid)
         if session is None:
-            return _hangup("Goodbye.")
+            return _hangup("Goodbye.", voice)
         if session.get("result") is not None:
-            return _hangup("Thank you. Goodbye.")
+            return _hangup("Thank you. Goodbye.", voice)
         session["result"] = {"speech": clean, "answer": answer}
         waiting = bool(session.get("waiting"))
         session["waiting"] = False
@@ -864,9 +1129,10 @@ def outbound_answer_twiml(cid: str, speech: str = "") -> str:
             )
         except Exception:
             logger.debug("Could not push call event", exc_info=True)
+        _notify(f"\U0001f4de Call to {label}: answer was {answer}.{said}")
     if clean:
-        return _hangup("Thank you. Goodbye.")
-    return _hangup("Sorry, I did not catch that. Goodbye.")
+        return _hangup("Thank you. Goodbye.", voice)
+    return _hangup("Sorry, I did not catch that. Goodbye.", voice)
 
 
 def call_contact_tool(args: dict[str, Any]) -> str:

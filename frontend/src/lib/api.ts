@@ -1288,6 +1288,7 @@ export interface CallMessage {
   direction?: 'inbound' | 'outbound' | string;
   answer?: string;
   message?: string;
+  heard?: boolean;
   history?: Array<{ role: string; content: string }>;
 }
 
@@ -1302,12 +1303,30 @@ export interface CallAssistantSettings {
   model: string;
   public_url: string;
   contacts: Record<string, string>;
+  voice: string;
+  blocked: string[];
+  notify_phone: string;
+}
+
+export interface CallAssistantSetup {
+  twilio_sdk: boolean;
+  account_sid: boolean;
+  auth_token: boolean;
+  phone_number: string;
+  public_url: string;
+  voice_webhook: string;
+  inbound_ready: boolean;
+  outbound_ready: boolean;
+  missing: string[];
+  voices?: Array<{ id: string; language: string }>;
 }
 
 export interface CallAssistantState {
   settings: CallAssistantSettings;
   messages: CallMessage[];
   active_calls: number;
+  unheard?: number;
+  setup?: CallAssistantSetup;
 }
 
 export async function getCallAssistant(): Promise<CallAssistantState> {
@@ -1332,6 +1351,39 @@ export async function saveCallAssistantSettings(
     throw new Error((data as { detail?: string })?.detail || 'Could not save call assistant settings');
   }
   return data as CallAssistantSettings;
+}
+
+export async function markCallHeard(
+  callSid = '',
+): Promise<{ changed: number; unheard: number }> {
+  const res = await apiFetch('/v1/ultron/calls/heard', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ call_sid: callSid }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error((data as { detail?: string })?.detail || 'Could not mark voicemails as heard');
+  }
+  return data as { changed: number; unheard: number };
+}
+
+export async function testCallAssistant(payload: {
+  contact?: string;
+  phone?: string;
+  message: string;
+  question?: string;
+}): Promise<string> {
+  const res = await apiFetch('/v1/ultron/calls/test', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error((data as { detail?: string })?.detail || 'Could not place the test call');
+  }
+  return String((data as { result?: string })?.result || '');
 }
 
 export async function getCallRecording(callSid: string): Promise<Blob> {
