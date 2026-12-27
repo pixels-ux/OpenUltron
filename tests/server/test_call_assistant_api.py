@@ -25,7 +25,9 @@ def api(tmp_path, monkeypatch):
 
 def test_calls_state_and_settings_routes(api):
     state = api.get("/v1/ultron/calls").json()
-    assert state["setup"]["voice_webhook"].endswith("/webhooks/twilio/voice")
+    assert state["setup"]["voice_webhook"] == (
+        "http://127.0.0.1/webhooks/twilio/voice"
+    )
     assert state["unheard"] == 0
     assert any(v["id"] == "Polly.Aditi" for v in state["setup"]["voices"])
 

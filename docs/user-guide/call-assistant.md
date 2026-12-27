@@ -77,6 +77,14 @@ You can also use **Test call** in **Settings > Call assistant**: type a saved
 contact or a phone number, the message and the yes or no question, then click
 **Call now**. The answer shows under the fields and in the call list.
 
+On Windows, run the same script with the Windows virtualenv path:
+
+```powershell
+.venv\Scripts\python.exe scripts\test_call_assistant.py check
+.venv\Scripts\python.exe scripts\test_call_assistant.py simulate
+.venv\Scripts\python.exe scripts\test_call_assistant.py call mummy --message "I am skipping dinner."
+```
+
 You can also ask Ultron by voice:
 
 - "Open WhatsApp, call mummy, tell her I am skipping dinner, and tell me what

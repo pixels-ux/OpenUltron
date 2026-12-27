@@ -1831,7 +1831,12 @@ def ultron_calls(request: Request) -> dict[str, Any]:
     _check(request)
     from ultron.server import call_assistant
 
-    return call_assistant.state()
+    data = call_assistant.state()
+    setup = data.get("setup")
+    if isinstance(setup, dict) and not setup.get("public_url"):
+        base = str(request.base_url).rstrip("/")
+        setup["voice_webhook"] = f"{base}/webhooks/twilio/voice"
+    return data
 
 
 @ultron_router.get("/v1/ultron/calls/recording")
