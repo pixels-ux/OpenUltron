@@ -35,6 +35,12 @@ def test_calls_state_and_settings_routes(api):
             "voice": "Polly.Raveena",
             "blocked": ["+1 (555) 000-1111"],
             "notify_phone": "+91 98765 43210",
+            "owner_name": "Shaurya",
+            "greeting": "Hello from Ultron.",
+            "voicemail_prompt": "Leave a message.",
+            "take_messages": False,
+            "quiet_start": "22:00",
+            "quiet_end": "07:00",
         },
     )
     assert saved.status_code == 200
@@ -42,6 +48,11 @@ def test_calls_state_and_settings_routes(api):
     assert body["voice"] == "Polly.Raveena"
     assert body["blocked"] == ["+15550001111"]
     assert body["notify_phone"] == "+919876543210"
+    assert body["owner_name"] == "Shaurya"
+    assert body["greeting"] == "Hello from Ultron."
+    assert body["voicemail_prompt"] == "Leave a message."
+    assert body["take_messages"] is False
+    assert body["quiet_start"] == "22:00" and body["quiet_end"] == "07:00"
 
     bad = api.post("/v1/ultron/calls/settings", json={"voice": "Polly.Nope"})
     assert bad.status_code == 400

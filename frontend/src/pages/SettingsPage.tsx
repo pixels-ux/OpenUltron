@@ -396,6 +396,9 @@ function CallAssistantSection() {
   const [notifyDraft, setNotifyDraft] = useState('');
   const [quietStartDraft, setQuietStartDraft] = useState('');
   const [quietEndDraft, setQuietEndDraft] = useState('');
+  const [ownerDraft, setOwnerDraft] = useState('');
+  const [greetingDraft, setGreetingDraft] = useState('');
+  const [voicemailDraft, setVoicemailDraft] = useState('');
   const [testContact, setTestContact] = useState('');
   const [testMessage, setTestMessage] = useState('I am skipping dinner.');
   const [testQuestion, setTestQuestion] = useState('Is that okay?');
@@ -414,6 +417,9 @@ function CallAssistantSection() {
         setNotifyDraft(next.settings.notify_phone || '');
         setQuietStartDraft(next.settings.quiet_start || '');
         setQuietEndDraft(next.settings.quiet_end || '');
+        setOwnerDraft(next.settings.owner_name || '');
+        setGreetingDraft(next.settings.greeting || '');
+        setVoicemailDraft(next.settings.voicemail_prompt || '');
       }
     } catch (e: any) {
       setError(e?.message || 'Could not load call assistant');
@@ -451,6 +457,9 @@ function CallAssistantSection() {
       setNotifyDraft(saved.notify_phone || '');
       setQuietStartDraft(saved.quiet_start || '');
       setQuietEndDraft(saved.quiet_end || '');
+      setOwnerDraft(saved.owner_name || '');
+      setGreetingDraft(saved.greeting || '');
+      setVoicemailDraft(saved.voicemail_prompt || '');
       setNotice('Saved');
       window.setTimeout(() => setNotice(''), 2000);
       void load(false);
@@ -468,6 +477,7 @@ function CallAssistantSection() {
   const messages = state?.messages || [];
   const contactEntries = Object.entries(contacts);
   const enabled = !!state?.settings.enabled;
+  const takeMessages = state ? !!state.settings.take_messages : true;
   const setup = state?.setup;
 
   const copyWebhook = () => {
@@ -643,6 +653,110 @@ function CallAssistantSection() {
               className="inline-block h-5 w-5 rounded-full bg-white transition-transform"
               style={{ transform: enabled ? 'translateX(22px)' : 'translateX(2px)' }}
             />
+          </button>
+        </div>
+      </SettingRow>
+
+      <SettingRow
+        label="Take messages"
+        description="Let callers leave a voicemail when they ask, the brain is slow, or the call reaches the turn limit."
+      >
+        <div className="flex items-center gap-3">
+          <span className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
+            {state ? (takeMessages ? 'On' : 'Off') : 'Loading...'}
+          </span>
+          <button
+            type="button"
+            role="switch"
+            aria-label="Take messages"
+            aria-checked={takeMessages}
+            disabled={!state || busy === 'take_messages'}
+            onClick={() => { if (state) void patch('take_messages', { take_messages: !takeMessages }); }}
+            className="relative inline-flex h-6 w-11 items-center rounded-full transition-colors cursor-pointer disabled:opacity-50"
+            style={{ background: takeMessages ? 'var(--color-accent)' : 'var(--color-bg-tertiary)' }}
+          >
+            <span
+              className="inline-block h-5 w-5 rounded-full bg-white transition-transform"
+              style={{ transform: takeMessages ? 'translateX(22px)' : 'translateX(2px)' }}
+            />
+          </button>
+        </div>
+      </SettingRow>
+
+      <SettingRow
+        label="Owner name"
+        description="How Ultron names you to callers. Leave blank to keep it private."
+      >
+        <div className="flex items-center gap-1.5">
+          <input
+            aria-label="Owner name"
+            value={ownerDraft}
+            onChange={(e) => setOwnerDraft(e.target.value)}
+            placeholder="Your name"
+            className={`${inputCls} w-48`}
+            style={inputStyle}
+            autoComplete="off"
+          />
+          <button
+            type="button"
+            className={btnCls}
+            style={btnStyle}
+            disabled={!state || busy === 'owner_name' || ownerDraft.trim() === (state.settings.owner_name || '')}
+            onClick={() => void patch('owner_name', { owner_name: ownerDraft.trim() })}
+          >
+            Save
+          </button>
+        </div>
+      </SettingRow>
+
+      <SettingRow
+        label="Greeting"
+        description="First words Ultron says when it answers a call."
+      >
+        <div className="flex items-center gap-1.5">
+          <input
+            aria-label="Greeting"
+            value={greetingDraft}
+            onChange={(e) => setGreetingDraft(e.target.value)}
+            placeholder="Hello, this is Ultron. How can I help you today?"
+            className={`${inputCls} w-72`}
+            style={inputStyle}
+            autoComplete="off"
+          />
+          <button
+            type="button"
+            className={btnCls}
+            style={btnStyle}
+            disabled={!state || busy === 'greeting' || greetingDraft.trim() === (state.settings.greeting || '')}
+            onClick={() => void patch('greeting', { greeting: greetingDraft.trim() })}
+          >
+            Save
+          </button>
+        </div>
+      </SettingRow>
+
+      <SettingRow
+        label="Voicemail prompt"
+        description="Words Ultron says before the caller leaves a voicemail."
+      >
+        <div className="flex items-center gap-1.5">
+          <input
+            aria-label="Voicemail prompt"
+            value={voicemailDraft}
+            onChange={(e) => setVoicemailDraft(e.target.value)}
+            placeholder="Please leave a message after the tone."
+            className={`${inputCls} w-72`}
+            style={inputStyle}
+            autoComplete="off"
+          />
+          <button
+            type="button"
+            className={btnCls}
+            style={btnStyle}
+            disabled={!state || busy === 'voicemail_prompt' || voicemailDraft.trim() === (state.settings.voicemail_prompt || '')}
+            onClick={() => void patch('voicemail_prompt', { voicemail_prompt: voicemailDraft.trim() })}
+          >
+            Save
           </button>
         </div>
       </SettingRow>

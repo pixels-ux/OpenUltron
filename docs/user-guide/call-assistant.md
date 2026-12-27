@@ -27,7 +27,10 @@ and Windows because the server does the call work.
 
    Copy the `https://...` address.
 5. In **Settings > Call assistant**:
-   - Turn **Answer calls** on.
+   - Turn **Answer calls** on. Turn **Take messages** on to let callers leave
+     a voicemail.
+   - Set **Owner name**, **Greeting** and **Voicemail prompt** if you want
+     your own words.
    - Paste the tunnel address into **Public URL** and click **Save**.
    - Pick a local Ollama model in **Call model** to answer on this PC, or keep
      Cloud first (it falls back to Ollama).
