@@ -23,6 +23,19 @@ def api(tmp_path, monkeypatch):
     return TestClient(app, base_url="http://127.0.0.1")
 
 
+def test_call_models_route_lists_local_models(api, monkeypatch):
+    class _Tags:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"models": [{"name": "qwen3.5:2b"}, {"name": "llama3.2:3b"}]}
+
+    monkeypatch.setattr(ultron_brain.httpx, "get", lambda *a, **k: _Tags())
+    body = api.get("/v1/ultron/calls/models").json()
+    assert body["models"] == ["qwen3.5:2b", "llama3.2:3b"]
+
+
 def test_calls_state_and_settings_routes(api):
     state = api.get("/v1/ultron/calls").json()
     assert state["setup"]["voice_webhook"] == (

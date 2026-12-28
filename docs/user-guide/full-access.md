@@ -15,13 +15,16 @@ Read this list before you turn the mode on. The same list shows in Settings.
 - **Risky laptop actions without asking.** Quitting apps, cleaning temporary
   files, changing startup apps, editing, renaming, moving and deleting files,
   and locking, sleeping, restarting or shutting down the laptop.
-- **Saved passwords, local model only.** With a local Ollama model, Ultron
-  can read passwords from the Ultron vault (`get_password`) and type them
-  into apps and websites. It can also save a password with `save_password`,
-  list names with `list_passwords`, and delete one with `delete_password`.
-  With the cloud model these tools refuse to run, so saved passwords never
-  go to the cloud model. Saved password values are also hidden from tool
-  results and the action log.
+- **Login anywhere.** Ultron logs in for you with the passwords you save in
+  the Ultron vault, on websites like Gmail and Google Classroom and in desktop
+  apps. It types the saved password into the login page for you with
+  `browser_type_password` (Ultron browser) or `desktop_type` with
+  `saved_password` (desktop apps and your normal browser). The password value
+  stays hidden: it is never sent to the cloud model and never written to the
+  action log. This works with any model. `get_password` shows the password
+  text and works only with a local Ollama model. It can save a password with
+  `save_password`, list names with `list_passwords`, and delete one with
+  `delete_password`.
 - **Your open apps and browser.** Ultron acts in the logged-in apps and in the
   Ultron browser, so it can use accounts that are already signed in.
 - **The AI model sees more.** Command output and files go to the model that
@@ -42,6 +45,15 @@ Read this list before you turn the mode on. The same list shows in Settings.
 4. Click **Turn on Full access mode**.
 
 The model cannot turn the mode on by itself. Only you can, in Settings.
+
+## Log in to a website or class
+
+Put the password in **Saved passwords** first (for example the name `gmail`).
+Then ask, for example: "Open Google Classroom, log in with my Gmail account,
+find the latest assignment and summarize it." With Full access mode on, Ultron
+opens the site, types your email, fills the password for you, clicks sign in,
+reads the page and gives you the summary. If Google asks for a code, captcha or
+passkey, Ultron stops and asks you to finish that step.
 
 ## Saved passwords
 

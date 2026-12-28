@@ -313,7 +313,9 @@ TOOLS = [
     _fn(
         "get_password",
         "Read a saved password from Ultron's encrypted vault. Only works when Full "
-        "access mode is on.",
+        "access mode is on, and only with a local Ollama model. To log in with a "
+        "saved password, use browser_type_password or desktop_type with "
+        "saved_password instead; the password stays hidden.",
         {"name": _S},
         ["name"],
     ),
@@ -2167,10 +2169,12 @@ def _full_access_tool(name: str, args: dict[str, Any]) -> str:
     key = " ".join(str(args.get("name") or "").split())[:80]
     if name in ("save_password", "get_password", "delete_password") and not key:
         return "Which saved password? Give its name, like 'gmail'."
-    if name in ("save_password", "get_password") and not full_access.local_model_active():
+    if name == "get_password" and not full_access.local_model_active():
         return (
-            "Saved passwords work only with a local Ollama model, never with "
-            "the cloud model. Switch the model to local to use saved passwords."
+            "get_password shows the password text and works only with a local "
+            "Ollama model, never with the cloud model. To log in with a saved "
+            "password, use browser_type_password or desktop_type with "
+            "saved_password instead; those keep the password hidden."
         )
     if name == "save_password":
         value = str(args.get("value") or "")

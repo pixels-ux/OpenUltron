@@ -221,7 +221,11 @@ def test_clean_temp_reports_nothing_when_empty(mac):
 
 
 @pytest.fixture
-def desktop(monkeypatch):
+def desktop(monkeypatch, tmp_path):
+    from ultron.server import full_access
+
+    # Keep these tests off the real Full access mode file on this Mac.
+    monkeypatch.setattr(full_access, "STATE", tmp_path / "full_access.json")
     monkeypatch.setattr(mac_desktop.shutil, "which", lambda _name: "/usr/bin/osascript")
     monkeypatch.setattr(mac_desktop, "_osa", lambda *a, **k: done())
     monkeypatch.setattr(mac_desktop, "_app", lambda _app: "Safari")
@@ -298,7 +302,8 @@ def test_desktop_unknown_key_is_a_failure(desktop):
 
 def test_desktop_type_refuses_password_field(desktop):
     out = mac_desktop.run("desktop_type", {"text": "secret", "field": "Password"}, "")
-    assert "don't type passwords" in out
+    assert "unless Full access mode is on" in out
+    assert "passwords" in out
 
 
 def test_desktop_type_refuses_secure_field(desktop):

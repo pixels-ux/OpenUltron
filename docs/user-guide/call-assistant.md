@@ -32,9 +32,9 @@ and Windows because the server does the call work.
    - Set **Owner name**, **Greeting** and **Voicemail prompt** if you want
      your own words.
    - Paste the tunnel address into **Public URL** and click **Save**.
-   - Calls answer with the local Ollama model on this PC by default. Keep
-     **Ollama first (cloud backup)**, or pick a different local model in
-     **Call model**. If Ollama is off, the cloud model answers as the backup.
+   - Pick any model in **Call model**. **Cloud** answers with the cloud brain
+     and falls back to local Ollama. Any installed Ollama model answers on
+     this PC.
    - Pick a **Voice** (for example Aditi for en-IN, or Matthew for en-US).
    - Add contacts under **Contacts**, for example `mummy` and `+919876543210`
      (always with the country code).
@@ -123,10 +123,10 @@ Start the server with the same `TWILIO_AUTH_TOKEN=local-test-token` value.
 
 ## How it works
 
-- **Answer model**: calls use the local Ollama model first (`ULTRON_CALL_MODEL`
-  overrides the default local model). The cloud model answers only when no
-  model was chosen and Ollama fails or gives no text. Pick a model in
-  **Call model** to use that model and no cloud backup.
+- **Answer model**: pick any model in **Call model**. Cloud uses the cloud
+  brain with local Ollama fallback. An Ollama model name answers on this PC.
+  With no choice saved, the cloud model answers first;
+  `ULTRON_CALL_MODEL` sets the model when nothing is saved.
 - **Answer time limit**: the brain gets 8 seconds by default
   (`ULTRON_CALL_ANSWER_TIMEOUT`, 1 to 12 seconds) so the reply arrives before
   Twilio's about 15 second limit. A slow or failed brain falls back to

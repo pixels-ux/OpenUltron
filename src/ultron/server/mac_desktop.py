@@ -12,7 +12,9 @@ Safety (OWASP LLM06), the same rules as Windows:
 - clicking anything that sounds destructive or outbound (delete, send, buy,
   install, ...) and risky key combos (Cmd+Q, Cmd+Delete, ...) are only
   *prepared* ({"confirm": ...}) and run after the user's "yes".
-- password fields are never typed into.
+- password fields are refused unless Full access mode is on. In Full access
+  mode desktop_type can type into a login field, and saved_password fills a
+  password from the vault without showing it to the model.
 - every macOS refusal (Accessibility permission, AppleScript error) is
   reported as a clear failure instead of a silent success.
 """
@@ -61,15 +63,15 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "desktop_type",
-            "description": "Type text with the real keyboard into a field (by its name) or the focused field of a desktop app.",
+            "description": "Type text with the real keyboard into a field (by its name) or the focused field of a desktop app. To type a saved password, pass saved_password with its vault name instead of text; this needs Full access mode and keeps the password hidden.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "text": {"type": "string"},
                     "field": {"type": "string"},
                     "app": {"type": "string"},
+                    "saved_password": {"type": "string"},
                 },
-                "required": ["text"],
             },
         },
     },
@@ -594,6 +596,10 @@ def _paste(text: str) -> str | None:
             subprocess.run(["pbcopy"], input=keep.encode("utf-8"), timeout=5)
 
 
+_CARD_FIELD = re.compile(r"\bcvv\b|\bcvc\b|card ?number|\bcard no\b", re.I)
+_SECRET_FIELD = re.compile(r"pass(word|code)?|\bpin\b|\botp\b|one[- ]time", re.I)
+
+
 def _type(text: str) -> str | None:
     """Type text line by line; AppleScript keystroke has no newline character."""
     if not _TYPEABLE.match(text) or '"' in text or "\\" in text:
@@ -670,10 +676,35 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
     if name == "desktop_type":
         text = str(args.get("text", ""))[:2000]
         field = str(args.get("field", "") or "").strip()
+        saved = " ".join(str(args.get("saved_password", "") or "").split())[:80]
+        from ultron.server import full_access
+
+        full = full_access.is_enabled()
+        if saved:
+            if not full:
+                return (
+                    "Full access mode is off. Turn it on in Settings > Full "
+                    "access mode to type a saved password."
+                )
+            from ultron.core import vault
+
+            try:
+                secret = vault.vault_get(saved)
+            except Exception as exc:
+                return f"Could not read the vault: {exc}"
+            if not secret:
+                names = ", ".join(vault.vault_names()) or "none"
+                return f"No saved password called {saved}. Saved names: {names}."
+            text = secret
         if not text:
             return "There is nothing to type."
-        if re.search(r"pass(word|code)?|\bpin\b|otp|cvv|card number", field, re.I):
-            return "I don't type passwords, PINs, codes or card numbers. Please type that yourself."
+        is_secret = bool(saved) or bool(_SECRET_FIELD.search(field))
+        if _CARD_FIELD.search(field) or (is_secret and not full):
+            return (
+                "I don't type card numbers, CVV codes, passwords, PINs or codes "
+                "unless Full access mode is on. Turn it on in Settings, or type "
+                "that yourself."
+            )
         error = _focus(app)
         if error:
             return error
@@ -685,18 +716,21 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
                 (n for n in elements if n.lower() == field.lower()), None
             ) or next((n for n in elements if field.lower() in n.lower()), None)
             if match is None:
-                return (
-                    f"I couldn't find a field called {field} in {app}. If it is on "
-                    "a web page, click it first and ask me to type without the "
-                    "field name."
-                )
-            clicked = _click_element(app, match)
-            if not clicked.startswith("Clicked"):
-                return clicked
-            if _focused_role(app) not in _TEXT_ROLES:
-                # Web fields often ignore AXPress; put the caret in by attribute.
-                _focus_element(app, match)
-        if _focused_subrole(app) == "AXSecureTextField":
+                if not saved:
+                    return (
+                        f"I couldn't find a field called {field} in {app}. If it is "
+                        "on a web page, click it first and ask me to type without "
+                        "the field name."
+                    )
+            else:
+                clicked = _click_element(app, match)
+                if not clicked.startswith("Clicked"):
+                    return clicked
+                if _focused_role(app) not in _TEXT_ROLES:
+                    # Web fields often ignore AXPress; put the caret in by attribute.
+                    _focus_element(app, match)
+        secure = _focused_subrole(app) == "AXSecureTextField"
+        if secure and not full:
             return "That's a password field, so I won't type into it. Please type it yourself."
         if not field:
             dialog, error = _dialog_probe(app)
@@ -714,6 +748,11 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         error = _type(text)
         if error:
             return error
+        if saved:
+            return f"Typed the saved password for {saved} into {field or app}."
+        if secure:
+            # macOS hides password text, so the value check cannot work.
+            return f"Typed into {field or app}."
         # Check that the text really landed, instead of trusting the keystroke.
         value = _focused_value(app)
         first_line = next((line for line in text.splitlines() if line.strip()), "")

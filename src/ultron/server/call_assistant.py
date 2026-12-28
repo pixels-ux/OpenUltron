@@ -729,35 +729,23 @@ def _clean_for_speech(text: str) -> str:
 def _brain_reply(history: list[dict[str, str]], settings: dict[str, Any]) -> str:
     """Answer a caller with the Ultron model, with no tools available.
 
-    Calls use the local Ollama model (``model`` setting, ``ULTRON_CALL_MODEL``
-    or the default local model). When no model was chosen and Ollama fails or
-    gives no text, the cloud brain is the backup. Answers are short so slow
-    models still finish in time.
+    Any model can answer: with no model chosen the cloud brain answers and
+    falls back to the local Ollama model; a chosen Ollama model answers on this
+    PC. Answers are short so slow models still finish in time.
     """
     from ultron.server import ultron_brain
 
     owner = settings.get("owner_name") or "the person you are calling for"
     system = _CALL_SYSTEM.format(owner=owner)
     messages = [{"role": "system", "content": system}, *history]
-    chosen = str(
-        settings.get("model") or os.environ.get("ULTRON_CALL_MODEL", "")
-    ).strip()
-    text = ""
-    try:
-        msg = ultron_brain._chat(
-            messages,
-            tools=False,
-            model=chosen or ultron_brain.LOCAL_MODEL,
-            max_tokens=220,
-        )
-        text = str(msg.get("content") or "").strip()
-    except Exception:
-        logger.warning("Local call answer failed", exc_info=True)
-    if not text and not chosen:
-        # The user did not pick a model: the cloud brain is the backup.
-        msg = ultron_brain._chat(messages, tools=False, max_tokens=220)
-        text = str(msg.get("content") or "").strip()
-    return text
+    model = (
+        str(settings.get("model") or os.environ.get("ULTRON_CALL_MODEL", "")).strip()
+        or None
+    )
+    msg = ultron_brain._chat(
+        messages, tools=False, model=model, max_tokens=220
+    )
+    return str(msg.get("content") or "")
 
 
 def answer_timeout() -> float:

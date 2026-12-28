@@ -1,8 +1,10 @@
 """Ultron browser control: a visible, separate "Ultron browser" (own profile).
 
-The user signs in to sites once, by hand, in this window; Ultron reuses those
-sessions but never types passwords (password fields are refused in code) and
-never touches the user's everyday browser profile.
+The user can sign in to sites by hand in this window, or let Ultron log in
+when Full access mode is on: browser_type_password fills a saved vault
+password into the page without showing the password to the model. Without
+Full access mode, password fields are refused in code. Ultron never touches
+the user's everyday browser profile.
 
 Safety (OWASP LLM01/LLM06): page text is untrusted. Opening a site the user
 didn't name, and clicking anything that looks like buy/pay/send/delete/submit,
@@ -87,7 +89,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "browser_type",
-            "description": "Type text into a field on the current page, found by its label or placeholder; optionally press Enter after.",
+            "description": "Type text into a field on the current page, found by its label or placeholder; optionally press Enter after. For a saved password, use browser_type_password instead so the password stays hidden.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -96,6 +98,26 @@ TOOLS = [
                     "press_enter": {"type": "boolean"},
                 },
                 "required": ["field", "text"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "browser_type_password",
+            "description": (
+                "Type a saved password from Ultron's vault into the password field of the current page. "
+                "Works only when Full access mode is on. The password is never shown to you or written to logs. "
+                "Use list_passwords to see saved names. Pass field to pick a field by its label, or leave it out to use the password box."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "field": {"type": "string"},
+                    "press_enter": {"type": "boolean"},
+                },
+                "required": ["name"],
             },
         },
     },
@@ -169,9 +191,16 @@ class _Worker:
             # Keep the Chromium sandbox ON (Playwright disables it by default):
             # this browser visits untrusted pages.
             "chromium_sandbox": True,
+            # Google and other sites refuse sign-in when the browser says it is
+            # automated. Hide that flag so the user can log in here.
+            "ignore_default_args": ["--enable-automation"],
             # No "Restore pages" bubble after an unclean exit: it's a separate
             # window that can steal keys meant for the page.
-            "args": ["--start-maximized", "--hide-crash-restore-bubble"]
+            "args": [
+                "--start-maximized",
+                "--hide-crash-restore-bubble",
+                "--disable-blink-features=AutomationControlled",
+            ]
             + (["--auto-open-devtools-for-tabs"] if devtools else []),
         }
         if channel:
@@ -317,6 +346,16 @@ def _confirm_f12_prompt() -> None:
                 return
 
 
+_CARD_FIELD = re.compile(r"\bcvv\b|\bcvc\b|card ?number|\bcard no\b", re.I)
+_SECRET_FIELD = re.compile(r"pass(word|code)?|\bpin\b|\botp\b|one[- ]time", re.I)
+
+
+def _full_access_on() -> bool:
+    from ultron.server import full_access
+
+    return full_access.is_enabled()
+
+
 def _named_by_user(host: str, said: str) -> bool:
     base = host.lower().removeprefix("www.")
     return bool(base) and (base in said.lower() or base.split(".")[0] in said.lower())
@@ -414,8 +453,15 @@ def _run(name: str, args: dict[str, Any], said: str) -> Any:
             str(args.get("field", "")).strip()[:100],
             str(args.get("text", ""))[:2000],
         )
-        if re.search(r"pass(word|code)|\bpin\b|otp|cvv|card number", field, re.I):
-            return "I don't type passwords, PINs, codes or card numbers. Please type that yourself in the Ultron browser."
+        allow_secret = _full_access_on()
+        if _CARD_FIELD.search(field) or (
+            not allow_secret and _SECRET_FIELD.search(field)
+        ):
+            return (
+                "I don't type card numbers, CVV codes, passwords, PINs or codes "
+                "unless Full access mode is on. Turn it on in Settings > Full "
+                "access mode, or type that yourself."
+            )
 
         def type_(w: _Worker) -> str:
             page = w._page()
@@ -433,16 +479,72 @@ def _run(name: str, args: dict[str, Any], said: str) -> Any:
                     break
             if loc is None:
                 return f"I couldn't find a field called {field} on this page."
-            if (loc.get_attribute("type") or "").lower() == "password" or re.search(
-                r"pass(word|code)|\bpin\b|otp|cvv", field, re.I
-            ):
-                return "I don't type passwords, PINs or codes. Please type that one yourself in the Ultron browser."
+            if (
+                (loc.get_attribute("type") or "").lower() == "password"
+                or _SECRET_FIELD.search(field)
+            ) and not allow_secret:
+                return (
+                    "I don't type passwords, PINs or codes unless Full access "
+                    "mode is on. Please type that one yourself in the Ultron "
+                    "browser."
+                )
             loc.fill(text)
             if args.get("press_enter"):
                 loc.press("Enter")
             return f"Typed into {field}."
 
         return _w().call(type_)
+
+    if name == "browser_type_password":
+        if not _full_access_on():
+            return (
+                "Full access mode is off. Turn it on in Settings > Full access "
+                "mode to let me type saved passwords."
+            )
+        from ultron.core import vault
+
+        key = " ".join(str(args.get("name", "")).split())[:80]
+        if not key:
+            return "Which saved password? Give its name, like 'gmail'."
+        try:
+            secret = vault.vault_get(key)
+        except Exception as exc:
+            return f"Could not read the vault: {exc}"
+        if not secret:
+            names = ", ".join(vault.vault_names()) or "none"
+            return f"No saved password called {key}. Saved names: {names}."
+        field = str(args.get("field", "") or "").strip()[:100]
+        press_enter = bool(args.get("press_enter"))
+
+        def fill(w: _Worker) -> str:
+            page = w._page()
+            loc = None
+            if field:
+                pat = re.compile(re.escape(field), re.I)
+                for cand in (
+                    page.get_by_label(pat),
+                    page.get_by_placeholder(pat),
+                    page.get_by_role("textbox", name=pat),
+                ):
+                    if cand.count():
+                        loc = cand.first
+                        break
+            if loc is None:
+                pw = page.locator('input[type="password"]')
+                if pw.count():
+                    loc = pw.first
+            if loc is None:
+                return (
+                    "I couldn't find the password field on this page. Open the "
+                    "sign-in page first, or click the password field, then try "
+                    "again."
+                )
+            loc.fill(secret)
+            if press_enter:
+                loc.press("Enter")
+            return f"Typed the saved password for {key} into the password field."
+
+        return _w().call(fill)
 
     if name == "browser_key":
         key = str(args.get("key", "")).strip().lower().replace(" ", "")

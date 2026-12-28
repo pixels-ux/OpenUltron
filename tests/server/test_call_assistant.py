@@ -171,46 +171,24 @@ def test_brain_reply_uses_local_model_with_short_limit(calls, monkeypatch):
     assert seen["max_tokens"] == 220
 
 
-def test_brain_reply_defaults_to_local_ollama(calls, monkeypatch):
+def test_brain_reply_uses_any_chosen_model_or_auto(calls, monkeypatch):
     from ultron.server import ultron_brain
 
     monkeypatch.delenv("ULTRON_CALL_MODEL", raising=False)
-    monkeypatch.setattr(ultron_brain, "LOCAL_MODEL", "qwen3.5:2b")
     seen = []
 
     def fake_chat(messages, tools, model=None, max_tokens=700):
         seen.append(model)
-        return {"content": "Local answer."}
+        return {"content": "Answer."}
 
     monkeypatch.setattr(ultron_brain, "_chat", fake_chat)
     calls.save_settings({"model": ""})
-    out = calls._brain_reply(
+    assert calls._brain_reply(
         [{"role": "user", "content": "hi"}], calls.load_settings()
-    )
-    assert out == "Local answer."
-    assert seen == ["qwen3.5:2b"]
-
-
-def test_brain_reply_uses_cloud_backup_when_local_fails(calls, monkeypatch):
-    from ultron.server import ultron_brain
-
-    monkeypatch.delenv("ULTRON_CALL_MODEL", raising=False)
-    monkeypatch.setattr(ultron_brain, "LOCAL_MODEL", "qwen3.5:2b")
-    seen = []
-
-    def fake_chat(messages, tools, model=None, max_tokens=700):
-        seen.append(model)
-        if model is not None:
-            raise RuntimeError("ollama is off")
-        return {"content": "Cloud answer."}
-
-    monkeypatch.setattr(ultron_brain, "_chat", fake_chat)
-    calls.save_settings({"model": ""})
-    out = calls._brain_reply(
-        [{"role": "user", "content": "hi"}], calls.load_settings()
-    )
-    assert out == "Cloud answer."
-    assert seen == ["qwen3.5:2b", None]
+    ) == "Answer."
+    calls.save_settings({"model": "llama3.2:3b"})
+    calls._brain_reply([{"role": "user", "content": "hi"}], calls.load_settings())
+    assert seen == [None, "llama3.2:3b"]
 
 
 def test_contacts_are_saved_and_resolved(calls):

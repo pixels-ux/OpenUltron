@@ -98,10 +98,13 @@ def test_saved_passwords_stay_out_of_cloud_and_logs(access, monkeypatch):
         "get_password", {"name": "gmail"}, "get gmail password"
     )
     assert "local Ollama model" in refused and "hunter2" not in refused
-    refused = assistant_tools.run(
-        "save_password", {"name": "bank", "value": "x"}, "save it"
+    # Saving a new password works with any model; the value is still hidden.
+    saved = assistant_tools.run(
+        "save_password", {"name": "bank", "value": "pin-9999"}, "save it"
     )
-    assert "local Ollama model" in refused
+    assert "Saved the password for bank" in saved
+    assert "pin-9999" not in saved
+    vault.vault_delete("bank")
 
     logged = []
     monkeypatch.setattr(
@@ -157,6 +160,148 @@ def test_confirm_actions_run_without_question_in_mode(access, monkeypatch):
         "Closed Test."
     )
     assert ran == [("close_app", {"name": "Test"})]
+
+
+class _FakeLocator:
+    def __init__(self, page, count=1):
+        self.page = page
+        self._count = count
+
+    @property
+    def first(self):
+        return self
+
+    def count(self):
+        return self._count
+
+    def fill(self, text):
+        self.page.filled.append(text)
+
+    def press(self, key):
+        self.page.pressed.append(key)
+
+    def get_attribute(self, _name):
+        return ""
+
+
+class _FakePage:
+    def __init__(self):
+        self.filled = []
+        self.pressed = []
+
+    def get_by_label(self, pattern):
+        text = getattr(pattern, "pattern", str(pattern))
+        return _FakeLocator(self, 1 if "password" in text.lower() else 0)
+
+    def get_by_placeholder(self, _pattern):
+        return _FakeLocator(self, 0)
+
+    def get_by_role(self, _role, name=None):
+        return _FakeLocator(self, 0)
+
+    def locator(self, selector):
+        return _FakeLocator(self, 1 if "password" in selector else 0)
+
+
+class _FakeWorker:
+    def __init__(self, page):
+        self.page = page
+
+    def _page(self):
+        return self.page
+
+    def call(self, fn, timeout=60):
+        return fn(self)
+
+
+def test_browser_type_password_needs_full_access(access):
+    from ultron.server import browser_control
+
+    out = browser_control.run(
+        "browser_type_password", {"name": "gmail"}, "log in"
+    )
+    assert "Full access mode is off" in out
+
+
+def test_browser_type_password_fills_without_showing_it(access, monkeypatch):
+    from ultron.server import browser_control
+
+    access.set_enabled(True, acknowledge=True)
+    vault.vault_set("gmail", "hunter2-secret")
+    page = _FakePage()
+    monkeypatch.setattr(browser_control, "_w", lambda: _FakeWorker(page))
+
+    out = browser_control.run(
+        "browser_type_password", {"name": "gmail", "press_enter": True}, "log in"
+    )
+    assert "Typed the saved password for gmail" in out
+    assert page.filled == ["hunter2-secret"]
+    assert page.pressed == ["Enter"]
+    assert "hunter2" not in out
+
+    missing = browser_control.run(
+        "browser_type_password", {"name": "nope"}, "log in"
+    )
+    assert "No saved password called nope" in missing
+
+
+def test_browser_type_allows_password_field_in_full_access(access, monkeypatch):
+    from ultron.server import browser_control
+
+    page = _FakePage()
+    monkeypatch.setattr(browser_control, "_w", lambda: _FakeWorker(page))
+    out = browser_control.run(
+        "browser_type", {"field": "Password", "text": "given-pass"}, "log in"
+    )
+    assert "Full access mode is off" in out or "unless Full access" in out
+
+    access.set_enabled(True, acknowledge=True)
+    page.filled.clear()
+    out = browser_control.run(
+        "browser_type", {"field": "Password", "text": "given-pass"}, "log in"
+    )
+    assert "Typed into Password" in out
+    assert page.filled == ["given-pass"]
+
+
+def test_desktop_type_saved_password_keeps_it_hidden(access, monkeypatch):
+    from ultron.server import mac_desktop
+
+    access.set_enabled(True, acknowledge=True)
+    vault.vault_set("gmail", "hunter2")
+    monkeypatch.setattr(mac_desktop.shutil, "which", lambda _name: "/usr/bin/osascript")
+    monkeypatch.setattr(mac_desktop, "_app", lambda _name: "Safari")
+    monkeypatch.setattr(mac_desktop, "_focus", lambda _app: None)
+    monkeypatch.setattr(
+        mac_desktop, "_names", lambda _app: (["Email", "Password"], None)
+    )
+    monkeypatch.setattr(
+        mac_desktop, "_click_element", lambda _app, name: f'Clicked "{name}".'
+    )
+    monkeypatch.setattr(mac_desktop, "_focused_role", lambda _app: "AXTextField")
+    monkeypatch.setattr(
+        mac_desktop, "_focused_subrole", lambda _app: "AXSecureTextField"
+    )
+    typed = []
+    monkeypatch.setattr(mac_desktop, "_type", lambda text: typed.append(text))
+
+    out = mac_desktop.run(
+        "desktop_type", {"saved_password": "gmail", "field": "Password"}, "log in"
+    )
+    assert "Typed the saved password for gmail" in out
+    assert typed == ["hunter2"]
+    assert "hunter2" not in out
+
+
+def test_desktop_type_refuses_saved_password_when_mode_is_off(access, monkeypatch):
+    from ultron.server import mac_desktop
+
+    monkeypatch.setattr(mac_desktop.shutil, "which", lambda _name: "/usr/bin/osascript")
+    monkeypatch.setattr(mac_desktop, "_app", lambda _name: "Safari")
+    out = mac_desktop.run(
+        "desktop_type", {"saved_password": "gmail", "field": "Password"}, "log in"
+    )
+    assert "Full access mode is off" in out
 
 
 def test_voice_turns_full_access_off(access):

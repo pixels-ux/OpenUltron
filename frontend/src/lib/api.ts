@@ -1387,6 +1387,14 @@ export async function testCallAssistant(payload: {
   return String((data as { result?: string })?.result || '');
 }
 
+export async function getCallModels(): Promise<string[]> {
+  const res = await apiFetch('/v1/ultron/calls/models');
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) return [];
+  const models = (data as { models?: string[] }).models;
+  return Array.isArray(models) ? models : [];
+}
+
 export async function getCallRecording(callSid: string): Promise<Blob> {
   const res = await apiFetch(
     `/v1/ultron/calls/recording?call_sid=${encodeURIComponent(callSid)}`,

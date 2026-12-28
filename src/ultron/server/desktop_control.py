@@ -8,7 +8,9 @@ the browser's own prompts (e.g. Edge's "Open DevTools?") and native apps.
 Safety (OWASP LLM06): clicking anything that sounds destructive or outbound
 (delete, send, buy, install, ...) and risky key combos (Alt+F4, Shift+Delete,
 ...) are only *prepared* ({"confirm": ...}) and run after the user's "yes".
-Password fields (flagged by Windows itself) are never typed into.
+Password fields (flagged by Windows itself) are refused unless Full access
+mode is on. In Full access mode desktop_type can type into a login field, and
+saved_password fills a password from the vault without showing it to the model.
 """
 
 from __future__ import annotations
@@ -59,15 +61,15 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "desktop_type",
-            "description": "Type text with the real keyboard into a field (by its name) or the focused field of a desktop app.",
+            "description": "Type text with the real keyboard into a field (by its name) or the focused field of a desktop app. To type a saved password, pass saved_password with its vault name instead of text; this needs Full access mode and keeps the password hidden.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "text": {"type": "string"},
                     "field": {"type": "string"},
                     "app": {"type": "string"},
+                    "saved_password": {"type": "string"},
                 },
-                "required": ["text"],
             },
         },
     },
@@ -101,6 +103,9 @@ _RISKY_KEYS = {
     "ctrl+alt+delete",
     "win+l",
 }
+
+_CARD_FIELD = re.compile(r"\bcvv\b|\bcvc\b|card ?number|\bcard no\b", re.I)
+_SECRET_FIELD = re.compile(r"pass(word|code)?|\bpin\b|\botp\b|one[- ]time", re.I)
 
 _VK = {
     "ctrl": 0x11,
@@ -432,22 +437,58 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
                 str(args.get("text", ""))[:2000],
                 str(args.get("field", "") or "").strip(),
             )
-            if re.search(r"pass(word|code)|\bpin\b|otp|cvv|card number", field, re.I):
-                return "I don't type passwords, PINs, codes or card numbers. Please type that yourself."
+            saved = " ".join(str(args.get("saved_password", "") or "").split())[:80]
+            from ultron.server import full_access
+
+            full = full_access.is_enabled()
+            if saved:
+                if not full:
+                    return (
+                        "Full access mode is off. Turn it on in Settings > Full "
+                        "access mode to type a saved password."
+                    )
+                from ultron.core import vault
+
+                try:
+                    secret = vault.vault_get(saved)
+                except Exception as exc:
+                    return f"Could not read the vault: {exc}"
+                if not secret:
+                    names = ", ".join(vault.vault_names()) or "none"
+                    return f"No saved password called {saved}. Saved names: {names}."
+                text = secret
+            if not text:
+                return "There is nothing to type."
+            is_secret = bool(saved) or bool(_SECRET_FIELD.search(field))
+            if _CARD_FIELD.search(field) or (is_secret and not full):
+                return (
+                    "I don't type card numbers, CVV codes, passwords, PINs or "
+                    "codes unless Full access mode is on. Turn it on in Settings, "
+                    "or type that yourself."
+                )
             if field:
                 ctrl = _find(win, field)
                 if ctrl is None:
-                    return f"I couldn't find a field called {field} in {win.Name}."
-                if ctrl.password:
-                    return "That's a password field, so I won't type into it. Please type it yourself."
-                focus(win.NativeWindowHandle)
-                click_at(ctrl.x, ctrl.y)
+                    if not saved:
+                        return f"I couldn't find a field called {field} in {win.Name}."
+                    focus(win.NativeWindowHandle)
+                else:
+                    if ctrl.password and not full:
+                        return "That's a password field, so I won't type into it. Please type it yourself."
+                    focus(win.NativeWindowHandle)
+                    click_at(ctrl.x, ctrl.y)
             elif not focus(win.NativeWindowHandle):
                 return f"Windows wouldn't let me focus {win.Name}."
             focused = auto.GetFocusedControl()
-            if focused is not None and getattr(focused, "IsPassword", False):
+            if (
+                focused is not None
+                and getattr(focused, "IsPassword", False)
+                and not full
+            ):
                 return "The focused field is a password field, so I won't type into it."
             type_text(text)
+            if saved:
+                return f"Typed the saved password for {saved} into {field or win.Name}."
             return f"Typed into {field or win.Name}."
 
     return f"Unknown desktop tool {name}"

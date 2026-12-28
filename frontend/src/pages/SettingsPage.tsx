@@ -38,6 +38,7 @@ import {
   deleteToolCredential,
   isTauri,
   getCallAssistant,
+  getCallModels,
   getCallRecording,
   markCallHeard,
   saveCallAssistantSettings,
@@ -654,9 +655,8 @@ function CallAssistantSection() {
   }, [load]);
 
   useEffect(() => {
-    fetch('http://localhost:11434/api/tags')
-      .then((r) => r.json())
-      .then((data) => setModels((data.models || []).map((m: any) => String(m.name || '')).filter(Boolean)))
+    getCallModels()
+      .then(setModels)
       .catch(() => setModels([]));
   }, []);
 
@@ -985,11 +985,11 @@ function CallAssistantSection() {
 
       <SettingRow
         label="Call model"
-        description="Calls use the local Ollama model first. If Ollama is off or gives no answer, the cloud model is the backup. Pick a local Ollama model to answer calls on this PC. Slow answers go to voicemail before Twilio times out."
+        description="Pick any model to answer calls. Cloud uses the cloud brain with local Ollama as the backup. Any installed Ollama model answers on this PC. Slow answers go to voicemail before Twilio times out."
       >
         <select
           aria-label="Call model"
-          value={modelDraft}
+          value={modelDraft || 'ultron-free'}
           disabled={!state || busy === 'model'}
           onChange={(e) => {
             const value = e.target.value;
@@ -999,7 +999,7 @@ function CallAssistantSection() {
           className={`${inputCls} cursor-pointer max-w-[16rem]`}
           style={inputStyle}
         >
-          <option value="">Ollama first (cloud backup)</option>
+          <option value="ultron-free">Cloud (fast, free, local fallback)</option>
           {models.map((m) => (
             <option key={m} value={m}>{m} (local)</option>
           ))}
