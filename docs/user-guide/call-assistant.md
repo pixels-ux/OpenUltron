@@ -92,7 +92,10 @@ You can also ask Ultron by voice:
 - "Check my voicemails." (fast reply, no model call)
 
 This is a normal Twilio phone call, not a WhatsApp voice call. "Open WhatsApp"
-just opens the app first.
+just opens the app first. If the WhatsApp app is not installed, Ultron opens
+WhatsApp Web (`https://web.whatsapp.com`) in the default browser instead. That
+works when you are already logged in to WhatsApp Web in that browser. Say
+"open WhatsApp Web" to go straight to the browser.
 
 ## How it works
 

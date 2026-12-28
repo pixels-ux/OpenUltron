@@ -157,6 +157,12 @@ _ALIASES = {
     "visual studio code": "code",
     "control panel": "control",
     "whatsapp": "whatsapp:",
+    "whatsapp web": "https://web.whatsapp.com",
+}
+
+# Web versions of apps. Used when the app is not installed on this PC.
+_WEB_APPS = {
+    "whatsapp": "https://web.whatsapp.com",
 }
 
 
@@ -260,8 +266,12 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         target = str(args.get("name", "")).strip()
         key = target.lower()
         if key in _ALIASES:
+            fixed = _ALIASES[key]
+            if fixed.startswith("https://"):
+                webbrowser.open(fixed)
+                return f"Opened {target} in your browser."
             try:
-                os.startfile(_ALIASES[key])  # noqa: S606 -- fixed allow-list target
+                os.startfile(fixed)  # noqa: S606 -- fixed allow-list target
                 return f"Opened {target}."
             except OSError:
                 # Some installs do not register the URI scheme; try the shortcut.
@@ -274,6 +284,13 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             except OSError as exc:
                 return f"I couldn't open {hit.stem}: {exc}"
             return f"Opened {hit.stem}."
+        web = _WEB_APPS.get(key)
+        if web:
+            webbrowser.open(web)
+            return (
+                f"{target} is not installed. Opened WhatsApp Web in your "
+                "browser. Sign in there if it asks."
+            )
         return f"I couldn't find an app called {target} in the Start Menu."
 
     if name == "open_website":

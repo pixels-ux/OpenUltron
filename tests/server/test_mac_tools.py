@@ -185,6 +185,20 @@ def test_open_app_unknown_app(mac):
     )
 
 
+def test_open_app_whatsapp_opens_web_without_app(mac):
+    mac.setattr(mac_control, "_app_bundles", lambda fresh=False: {})
+    opened = []
+    mac.setattr(mac_control.webbrowser, "open", opened.append)
+    out = mac_control.run("open_app", {"name": "WhatsApp"}, "open whatsapp")
+    assert opened == ["https://web.whatsapp.com"]
+    assert "not installed" in out and "WhatsApp Web" in out
+    out = mac_control.run(
+        "open_app", {"name": "whatsapp web"}, "open whatsapp web"
+    )
+    assert opened[-1] == "https://web.whatsapp.com"
+    assert out == "Opened whatsapp web in your browser."
+
+
 def test_close_app_not_running(mac):
     mac.setattr(mac_control, "_match_processes", lambda _name: [])
     assert "isn't running" in mac_control.run("close_app", {"name": "Calculator"}, "")
@@ -1876,6 +1890,26 @@ def test_windows_open_app_whatsapp_falls_back_to_shortcut(monkeypatch):
     out = pc_control.run("open_app", {"name": "WhatsApp"}, "open whatsapp")
     assert out == "Opened WhatsApp."
     assert attempted == ["whatsapp:", str(shortcut)]
+
+
+def test_windows_open_app_whatsapp_opens_web_without_app(monkeypatch):
+    from ultron.server import pc_control
+
+    def no_app(_target):
+        raise OSError("no protocol handler")
+
+    opened = []
+    monkeypatch.setattr(pc_control.os, "startfile", no_app, raising=False)
+    monkeypatch.setattr(pc_control, "_start_menu_shortcuts", lambda: {})
+    monkeypatch.setattr(pc_control.webbrowser, "open", opened.append)
+    out = pc_control.run("open_app", {"name": "whatsapp"}, "open whatsapp")
+    assert opened == ["https://web.whatsapp.com"]
+    assert "not installed" in out and "WhatsApp Web" in out
+    out = pc_control.run(
+        "open_app", {"name": "whatsapp web"}, "open whatsapp web"
+    )
+    assert opened[-1] == "https://web.whatsapp.com"
+    assert out == "Opened whatsapp web in your browser."
 
 
 def test_orb_music_glow_frames_increase_with_energy():

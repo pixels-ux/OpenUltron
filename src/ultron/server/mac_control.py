@@ -199,6 +199,12 @@ _ALIASES = {
     "discord": "Discord",
     "zoom": "zoom.us",
     "whatsapp": "WhatsApp",
+    "whatsapp web": "https://web.whatsapp.com",
+}
+
+# Web versions of apps. Used when the app is not installed on this Mac.
+_WEB_APPS = {
+    "whatsapp": "https://web.whatsapp.com",
 }
 
 _APP_DIRS = [
@@ -464,8 +470,20 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         target = str(args.get("name", "")).strip()
         if not target:
             return "Tell me which app to open."
+        key = target.lower().strip().removesuffix(".app")
+        alias = _ALIASES.get(key, "")
+        if alias.startswith("https://"):
+            webbrowser.open(alias)
+            return f"Opened {target} in your browser."
         app = _app_name(target)
         if not app:
+            web = _WEB_APPS.get(key)
+            if web:
+                webbrowser.open(web)
+                return (
+                    f"{target} is not installed. Opened WhatsApp Web in your "
+                    "browser. Sign in there if it asks."
+                )
             return f"I couldn't find an app called {target} in Applications."
         r = subprocess.run(
             ["open", "-a", app], capture_output=True, text=True, timeout=30
