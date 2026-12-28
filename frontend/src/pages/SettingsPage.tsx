@@ -391,6 +391,7 @@ function FullAccessSection() {
   const [busy, setBusy] = useState('');
   const [sure, setSure] = useState(false);
   const [pwName, setPwName] = useState('');
+  const [pwUsername, setPwUsername] = useState('');
   const [pwValue, setPwValue] = useState('');
 
   const load = useCallback(async () => {
@@ -425,8 +426,14 @@ function FullAccessSection() {
     setBusy('vault');
     setError('');
     try {
-      setState(await updateVault({ action: 'set', name, value: pwValue }));
+      setState(await updateVault({
+        action: 'set',
+        name,
+        value: pwValue,
+        username: pwUsername.trim(),
+      }));
       setPwName('');
+      setPwUsername('');
       setPwValue('');
     } catch (e: any) {
       setError(e?.message || 'Could not save the password');
@@ -533,29 +540,37 @@ function FullAccessSection() {
         </SettingRow>
       )}
       <div className="py-3" style={{ borderBottom: '1px solid var(--color-border-subtle)' }}>
-        <div className="text-sm" style={{ color: 'var(--color-text)' }}>Saved passwords</div>
+        <div className="text-sm" style={{ color: 'var(--color-text)' }}>Saved logins</div>
         <div className="text-xs mt-0.5 mb-2" style={{ color: 'var(--color-text-tertiary)' }}>
-          Stored encrypted on this PC in Ultron's vault. Ultron reads them only when Full access mode is on.
+          Stored encrypted on this PC in Ultron's vault. Add the email or username and password for each account, like Gmail, Outlook or any website. Ultron fills them only when Full access mode is on.
         </div>
         {state && !state.vault_ready && (
           <div className="text-xs mb-2" style={{ color: 'var(--color-error)' }}>
             The vault needs the cryptography package. Install it with: uv sync --extra security-signing
           </div>
         )}
-        {!!state?.vault.length && (
+        {!!state?.vault_entries?.length && (
           <div className="flex flex-wrap gap-1.5 mb-2">
-            {state.vault.map((name) => (
+            {state.vault_entries.map((entry) => (
               <span
-                key={name}
+                key={entry.name}
                 className="flex items-center gap-1 px-2 py-1 rounded-md text-[11px]"
                 style={{ background: 'var(--color-bg-secondary)', color: 'var(--color-text-secondary)', border: '1px solid var(--color-border)' }}
+                title={entry.username || entry.name}
               >
-                {name}
+                <span className="flex flex-col leading-tight">
+                  <span>{entry.name}</span>
+                  {entry.username && (
+                    <span className="text-[10px]" style={{ color: 'var(--color-text-tertiary)' }}>
+                      {entry.username}
+                    </span>
+                  )}
+                </span>
                 <button
                   type="button"
-                  onClick={() => void removePassword(name)}
-                  disabled={busy === `vault:${name}`}
-                  title={`Remove ${name}`}
+                  onClick={() => void removePassword(entry.name)}
+                  disabled={busy === `vault:${entry.name}`}
+                  title={`Remove ${entry.name}`}
                   className="cursor-pointer"
                   style={{ color: 'var(--color-error)' }}
                 >
@@ -576,6 +591,15 @@ function FullAccessSection() {
             autoComplete="off"
           />
           <input
+            aria-label="Email or username"
+            value={pwUsername}
+            onChange={(e) => setPwUsername(e.target.value)}
+            placeholder="you@example.com"
+            className={`${inputCls} w-48`}
+            style={inputStyle}
+            autoComplete="off"
+          />
+          <input
             aria-label="Password value"
             type="password"
             value={pwValue}
@@ -592,7 +616,7 @@ function FullAccessSection() {
             disabled={busy === 'vault' || !pwName.trim() || !pwValue}
             onClick={() => void addPassword()}
           >
-            {busy === 'vault' ? 'Saving' : 'Add password'}
+            {busy === 'vault' ? 'Saving' : 'Add login'}
           </button>
         </div>
       </div>

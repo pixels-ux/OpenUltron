@@ -305,24 +305,25 @@ TOOLS = [
     ),
     _fn(
         "save_password",
-        "Save a password in Ultron's encrypted vault on this PC. Only works when "
-        "Full access mode is on. Use the site or app name the user says, like 'gmail'.",
-        {"name": _S, "value": _S},
+        "Save a login in Ultron's encrypted vault on this PC: a name (the site or "
+        "account, like 'gmail' or 'outlook'), the email or username, and the "
+        "password. Only works when Full access mode is on.",
+        {"name": _S, "value": _S, "username": _S, "site": _S},
         ["name", "value"],
     ),
     _fn(
         "get_password",
-        "Read a saved password from Ultron's encrypted vault. Only works when Full "
-        "access mode is on, and only with a local Ollama model. To log in with a "
-        "saved password, use browser_type_password or desktop_type with "
-        "saved_password instead; the password stays hidden.",
+        "Read a saved login (email and password) from Ultron's encrypted vault. "
+        "Only works when Full access mode is on, and only with a local Ollama "
+        "model. To log in with a saved password, use browser_login or "
+        "browser_type_password so the password stays hidden.",
         {"name": _S},
         ["name"],
     ),
     _fn(
         "list_passwords",
-        "List the names of saved passwords in Ultron's vault. Only works when Full "
-        "access mode is on.",
+        "List saved logins with their email or username (never the password). "
+        "Only works when Full access mode is on.",
     ),
     _fn(
         "delete_password",
@@ -2178,28 +2179,39 @@ def _full_access_tool(name: str, args: dict[str, Any]) -> str:
         )
     if name == "save_password":
         value = str(args.get("value") or "")
+        username = " ".join(
+            str(args.get("username") or args.get("email") or "").split()
+        )[:200]
+        site = str(args.get("site") or "").strip()[:300]
         if not value:
             return "I need the password value to save."
         try:
-            vault.vault_set(key, value)
+            vault.vault_set_login(key, username, value, site)
         except Exception as exc:
-            return f"Could not save the password: {exc}"
-        return f"Saved the password for {key} in the encrypted vault."
+            return f"Could not save the login: {exc}"
+        return f"Saved the login for {key} in the encrypted vault."
     if name == "get_password":
         try:
-            value = vault.vault_get(key)
+            entry = vault.vault_entry(key)
         except Exception as exc:
             return f"Could not read the vault: {exc}"
-        if value is None:
+        if entry is None:
             names = ", ".join(vault.vault_names()) or "none"
-            return f"No saved password called {key}. Saved names: {names}."
-        return f"Password for {key}: {value}"
+            return f"No saved login called {key}. Saved names: {names}."
+        who = f" (email or username: {entry['username']})" if entry["username"] else ""
+        return f"Login for {key}{who}: {entry['password']}"
     if name == "list_passwords":
         try:
-            names = vault.vault_names()
+            entries = vault.vault_entries()
         except Exception as exc:
             return f"Could not read the vault: {exc}"
-        return "Saved passwords: " + (", ".join(names) if names else "none.")
+        if not entries:
+            return "Saved logins: none."
+        parts = [
+            f"{e['name']} ({e['username']})" if e["username"] else e["name"]
+            for e in entries
+        ]
+        return "Saved logins: " + ", ".join(parts)
     if name == "delete_password":
         try:
             removed = vault.vault_delete(key)

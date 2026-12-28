@@ -124,6 +124,27 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "browser_login",
+            "description": (
+                "Fill a saved login on the current sign-in page: type the saved email or username and the saved password. "
+                "Works only when Full access mode is on. The password is never shown to you or written to logs. "
+                "Use list_passwords to see saved names. Pass username_field and password_field if their labels are unusual."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "username_field": {"type": "string"},
+                    "password_field": {"type": "string"},
+                    "press_enter": {"type": "boolean"},
+                },
+                "required": ["name"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "browser_key",
             "description": "Press a key in the page, e.g. Enter, Tab, Escape, PageDown, PageUp, ArrowDown.",
             "parameters": {
@@ -545,6 +566,97 @@ def _run(name: str, args: dict[str, Any], said: str) -> Any:
             return f"Typed the saved password for {key} into the password field."
 
         return _w().call(fill)
+
+    if name == "browser_login":
+        if not _full_access_on():
+            return (
+                "Full access mode is off. Turn it on in Settings > Full access "
+                "mode to let me fill saved logins."
+            )
+        from ultron.core import vault
+
+        key = " ".join(str(args.get("name", "")).split())[:80]
+        if not key:
+            return "Which saved login? Give its name, like 'gmail'."
+        try:
+            entry = vault.vault_entry(key)
+        except Exception as exc:
+            return f"Could not read the vault: {exc}"
+        if entry is None:
+            names = ", ".join(vault.vault_names()) or "none"
+            return f"No saved login called {key}. Saved names: {names}."
+        secret = entry["password"]
+        username = entry["username"]
+        username_field = str(args.get("username_field", "") or "").strip()[:100]
+        password_field = str(args.get("password_field", "") or "").strip()[:100]
+        press_enter = bool(args.get("press_enter"))
+
+        def login(w: _Worker) -> str:
+            page = w._page()
+            pw = None
+            if password_field:
+                pat = re.compile(re.escape(password_field), re.I)
+                for cand in (
+                    page.get_by_label(pat),
+                    page.get_by_placeholder(pat),
+                    page.get_by_role("textbox", name=pat),
+                ):
+                    if cand.count():
+                        pw = cand.first
+                        break
+            if pw is None:
+                box = page.locator('input[type="password"]')
+                if box.count():
+                    pw = box.first
+            if pw is None:
+                return (
+                    "I couldn't find the password field on this page. Open the "
+                    "sign-in page first, then try again."
+                )
+            email = None
+            if username:
+                if username_field:
+                    pat = re.compile(re.escape(username_field), re.I)
+                    for cand in (
+                        page.get_by_label(pat),
+                        page.get_by_placeholder(pat),
+                        page.get_by_role("textbox", name=pat),
+                        page.get_by_role("combobox", name=pat),
+                    ):
+                        if cand.count():
+                            email = cand.first
+                            break
+                else:
+                    for cand in (
+                        page.get_by_label(
+                            re.compile(
+                                r"e[- ]?mail|username|user id|phone|login", re.I
+                            )
+                        ),
+                        page.get_by_placeholder(
+                            re.compile(r"e[- ]?mail|username|phone", re.I)
+                        ),
+                        page.locator('input[type="email"]'),
+                        page.locator('input[autocomplete="username"]'),
+                    ):
+                        if cand.count():
+                            email = cand.first
+                            break
+                if email is not None:
+                    email.fill(username)
+            pw.fill(secret)
+            if press_enter:
+                pw.press("Enter")
+            if username and email is None:
+                return (
+                    f"Typed the saved password for {key}. I couldn't find the "
+                    "email box, so fill your email yourself."
+                )
+            if username:
+                return f"Filled the saved email and password for {key}."
+            return f"Typed the saved password for {key}."
+
+        return _w().call(login)
 
     if name == "browser_key":
         key = str(args.get("key", "")).strip().lower().replace(" ", "")

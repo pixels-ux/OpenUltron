@@ -1,8 +1,13 @@
 """Encrypted credential vault shared by ``ultron vault`` and Full access mode.
 
-The vault is a Fernet-encrypted JSON map of name -> value at
+Each entry stores a login like Apple Passwords or Google Password Manager:
+the site or account name, the email/username, the password and an optional
+site address. The vault is a Fernet-encrypted JSON map at
 ``~/.openjarvis/vault.enc``. The key lives next to it in ``.vault_key`` with
 owner-only permissions. Both files stay on this PC.
+
+Old vault files that map a name straight to a password still load: they get an
+empty username and site.
 """
 
 from __future__ import annotations
@@ -42,8 +47,25 @@ def _fernet() -> Any:
     return Fernet(key)
 
 
-def load_vault() -> dict[str, str]:
-    """Read and decrypt the vault. Returns {} when it is missing or unreadable."""
+def _normalize(raw: dict[str, Any]) -> dict[str, dict[str, str]]:
+    """Make old (name -> password) and new (login record) files one shape."""
+    out: dict[str, dict[str, str]] = {}
+    for key, value in raw.items():
+        name = str(key)
+        if isinstance(value, dict):
+            record = {
+                "password": str(value.get("password") or ""),
+                "username": str(value.get("username") or ""),
+                "site": str(value.get("site") or ""),
+            }
+        else:
+            record = {"password": str(value or ""), "username": "", "site": ""}
+        out[name] = record
+    return out
+
+
+def load_records() -> dict[str, dict[str, str]]:
+    """Read and decrypt the vault as login records. Empty when unreadable."""
     data_file, _key_file = vault_paths()
     if not data_file.exists():
         return {}
@@ -54,15 +76,20 @@ def load_vault() -> dict[str, str]:
         return {}
     if not isinstance(data, dict):
         return {}
-    return {str(k): str(v) for k, v in data.items()}
+    return _normalize(data)
 
 
-def save_vault(data: dict[str, str]) -> None:
-    """Encrypt and save the vault contents."""
+def load_vault() -> dict[str, str]:
+    """Read the vault as name -> password, for callers that only need that."""
+    return {name: record["password"] for name, record in load_records().items()}
+
+
+def save_records(records: dict[str, dict[str, str]]) -> None:
+    """Encrypt and save login records."""
     data_file, _key_file = vault_paths()
     data_file.parent.mkdir(parents=True, exist_ok=True)
     tmp = data_file.with_name(f".{data_file.name}.tmp")
-    tmp.write_bytes(_fernet().encrypt(json.dumps(data).encode()))
+    tmp.write_bytes(_fernet().encrypt(json.dumps(records).encode()))
     tmp.replace(data_file)
     try:
         data_file.chmod(0o600)
@@ -70,24 +97,68 @@ def save_vault(data: dict[str, str]) -> None:
         pass
 
 
+def save_vault(data: dict[str, Any]) -> None:
+    """Encrypt and save a name -> password map (old interface)."""
+    records = _normalize(data)
+    save_records(records)
+
+
 def vault_set(name: str, value: str) -> None:
-    data = load_vault()
-    data[name] = value
-    save_vault(data)
+    """Set or change only the password of a login, keeping its username."""
+    records = load_records()
+    record = records.get(name, {"password": "", "username": "", "site": ""})
+    record["password"] = value
+    records[name] = record
+    save_records(records)
+
+
+def vault_set_login(
+    name: str, username: str, password: str, site: str = ""
+) -> None:
+    """Save a full login: email or username, password and an optional site."""
+    records = load_records()
+    records[name] = {
+        "password": password,
+        "username": username,
+        "site": site,
+    }
+    save_records(records)
 
 
 def vault_get(name: str) -> str | None:
-    return load_vault().get(name)
+    """Return the password for a saved login."""
+    record = load_records().get(name)
+    return None if record is None else record["password"]
+
+
+def vault_entry(name: str) -> dict[str, str] | None:
+    """Return one login record with name, username, password and site."""
+    record = load_records().get(name)
+    if record is None:
+        return None
+    return {"name": name, **record}
+
+
+def vault_entries() -> list[dict[str, str]]:
+    """List saved logins without their password values."""
+    return [
+        {
+            "name": name,
+            "username": record["username"],
+            "site": record["site"],
+        }
+        for name, record in sorted(load_records().items())
+    ]
 
 
 def vault_names() -> list[str]:
-    return sorted(load_vault())
+    return sorted(load_records())
 
 
 def vault_delete(name: str) -> bool:
-    data = load_vault()
-    if name not in data:
+    records = load_records()
+    if name not in records:
         return False
-    del data[name]
-    save_vault(data)
+    del records[name]
+    save_records(records)
     return True

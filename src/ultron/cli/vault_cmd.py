@@ -19,13 +19,18 @@ def vault() -> None:
 @vault.command("set")
 @click.argument("key")
 @click.argument("value")
-def vault_set(key: str, value: str) -> None:
+@click.option(
+    "--username",
+    "username",
+    default="",
+    help="Email or username for this login.",
+)
+@click.option("--site", "site", default="", help="Website address for this login.")
+def vault_set(key: str, value: str, username: str, site: str) -> None:
     """Store a credential in the vault."""
     console = Console(stderr=True)
     try:
-        data = vault_store.load_vault()
-        data[key] = value
-        vault_store.save_vault(data)
+        vault_store.vault_set_login(key, username.strip(), value, site.strip())
         console.print(f"[green]Stored credential: {key}[/green]")
     except (ImportError, RuntimeError) as exc:
         console.print(f"[red]{exc}[/red]")
@@ -57,12 +62,14 @@ def vault_list() -> None:
         if not data:
             console.print("[dim]Vault is empty.[/dim]")
             return
-        table = Table(title="Vault Keys")
-        table.add_column("Key", style="cyan")
+        table = Table(title="Vault Logins")
+        table.add_column("Name", style="cyan")
+        table.add_column("Email or username", style="dim")
         table.add_column("Value Preview", style="dim")
-        for k, v in sorted(data.items()):
-            preview = v[:4] + "****" if len(v) > 4 else "****"
-            table.add_row(k, preview)
+        for entry in vault_store.vault_entries():
+            password = data.get(entry["name"], "")
+            preview = password[:4] + "****" if len(password) > 4 else "****"
+            table.add_row(entry["name"], entry["username"], preview)
         console.print(table)
     except (ImportError, RuntimeError) as exc:
         console.print(f"[red]{exc}[/red]")

@@ -49,25 +49,33 @@ The model cannot turn the mode on by itself. Only you can, in Settings.
 
 ## Log in to a website or class
 
-Put the password in **Saved passwords** first (for example the name `gmail`).
-Then ask, for example: "Open Google Classroom, log in with my Gmail account,
-find the latest assignment and summarize it." With Full access mode on, Ultron
-opens the site, types your email, fills the password for you, clicks sign in,
-reads the page and gives you the summary. If Google asks for a code, captcha or
-passkey, Ultron stops and asks you to finish that step.
+Add the login in **Saved logins** first: a name (for example `gmail`), the email
+or username, and the password. You can add Gmail, Outlook, Yahoo or any other
+mail account and any website. Then ask, for example: "Open Google Classroom, log
+in with my Gmail account, find the latest assignment and summarize it." With
+Full access mode on, Ultron opens the site, fills your saved email and password
+with `browser_login`, clicks sign in, reads the page and gives you the summary.
+If Google asks for a code, captcha or passkey, Ultron stops and asks you to
+finish that step.
 
-## Saved passwords
+## Saved logins
 
-Passwords live in an encrypted vault on this PC at `~/.openjarvis/vault.enc`.
-The key is in `~/.openjarvis/.vault_key` with owner-only permissions. Add a
-password in **Settings > Full access mode** under **Saved passwords**, or with
-the CLI:
+Logins live in an encrypted vault on this PC at `~/.openjarvis/vault.enc`.
+The key is in `~/.openjarvis/.vault_key` with owner-only permissions. Each
+login stores the name, the email or username, the password and an optional
+site. Add them in **Settings > Full access mode** under **Saved logins**, or
+with the CLI:
 
 ```bash
-ultron vault set gmail
+ultron vault set gmail --username you@gmail.com
+ultron vault set outlook --username you@outlook.com
 ultron vault list
+ultron vault get gmail
 ultron vault remove gmail
 ```
+
+Old entries that have only a password still work. Add an email or username to
+them by saving the entry again.
 
 ## Turn it off
 

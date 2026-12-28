@@ -43,11 +43,30 @@ def test_mode_is_off_by_default_and_needs_acknowledge(access, tmp_path):
 
 
 def test_vault_roundtrip_keeps_values_encrypted(access, tmp_path):
-    vault.vault_set("gmail", "s3cret-pass")
+    vault.vault_set_login("gmail", "you@gmail.com", "s3cret-pass", "https://gmail.com")
     assert vault.vault_get("gmail") == "s3cret-pass"
     assert vault.vault_names() == ["gmail"]
+    entry = vault.vault_entry("gmail")
+    assert entry == {
+        "name": "gmail",
+        "username": "you@gmail.com",
+        "password": "s3cret-pass",
+        "site": "https://gmail.com",
+    }
+    listed = vault.vault_entries()
+    assert listed == [
+        {"name": "gmail", "username": "you@gmail.com", "site": "https://gmail.com"}
+    ]
+    assert "s3cret-pass" not in str(listed)
     raw = (tmp_path / "vault.enc").read_bytes()
     assert b"s3cret-pass" not in raw
+    assert b"you@gmail.com" not in raw
+    # Old password-only files still load.
+    data_file, _key_file = vault.vault_paths()
+    data_file.write_bytes(vault._fernet().encrypt(b'{"gmail": "old-pass"}'))
+    old = vault.vault_entry("gmail")
+    assert old is not None
+    assert old["password"] == "old-pass" and old["username"] == ""
     assert vault.vault_delete("gmail") is True
     assert vault.vault_delete("gmail") is False
     assert vault.vault_get("gmail") is None
@@ -68,11 +87,15 @@ def test_tools_refuse_when_mode_is_off(access):
 
 def test_tools_work_when_mode_is_on(access):
     access.set_enabled(True, acknowledge=True)
-    assert "Saved the password for gmail" in assistant_tools.run(
-        "save_password", {"name": "gmail", "value": "hunter2"}, "save it"
+    assert "Saved the login for gmail" in assistant_tools.run(
+        "save_password",
+        {"name": "gmail", "value": "hunter2", "username": "you@gmail.com"},
+        "save it",
     )
     assert vault.vault_get("gmail") == "hunter2"
-    assert "gmail" in assistant_tools.run("list_passwords", {}, "list passwords")
+    assert vault.vault_entry("gmail")["username"] == "you@gmail.com"
+    listed = assistant_tools.run("list_passwords", {}, "list passwords")
+    assert "gmail" in listed and "you@gmail.com" in listed and "hunter2" not in listed
     got = assistant_tools.run(
         "get_password", {"name": "gmail"}, "get gmail password"
     )
@@ -102,7 +125,7 @@ def test_saved_passwords_stay_out_of_cloud_and_logs(access, monkeypatch):
     saved = assistant_tools.run(
         "save_password", {"name": "bank", "value": "pin-9999"}, "save it"
     )
-    assert "Saved the password for bank" in saved
+    assert "Saved the login for bank" in saved
     assert "pin-9999" not in saved
     vault.vault_delete("bank")
 
@@ -191,7 +214,9 @@ class _FakePage:
 
     def get_by_label(self, pattern):
         text = getattr(pattern, "pattern", str(pattern))
-        return _FakeLocator(self, 1 if "password" in text.lower() else 0)
+        low = text.lower()
+        hit = any(word in low for word in ("mail", "username", "password"))
+        return _FakeLocator(self, 1 if hit else 0)
 
     def get_by_placeholder(self, _pattern):
         return _FakeLocator(self, 0)
@@ -243,6 +268,30 @@ def test_browser_type_password_fills_without_showing_it(access, monkeypatch):
         "browser_type_password", {"name": "nope"}, "log in"
     )
     assert "No saved password called nope" in missing
+
+
+def test_browser_login_fills_saved_email_and_password(access, monkeypatch):
+    from ultron.server import browser_control
+
+    access.set_enabled(True, acknowledge=True)
+    vault.vault_set_login("gmail", "you@gmail.com", "hunter2-secret")
+    page = _FakePage()
+    monkeypatch.setattr(browser_control, "_w", lambda: _FakeWorker(page))
+
+    out = browser_control.run(
+        "browser_login", {"name": "gmail", "press_enter": True}, "log in"
+    )
+    assert "Filled the saved email and password for gmail" in out
+    assert page.filled == ["you@gmail.com", "hunter2-secret"]
+    assert page.pressed == ["Enter"]
+    assert "hunter2" not in out and "you@gmail.com" not in out
+
+
+def test_browser_login_needs_full_access(access):
+    from ultron.server import browser_control
+
+    out = browser_control.run("browser_login", {"name": "gmail"}, "log in")
+    assert "Full access mode is off" in out
 
 
 def test_browser_type_allows_password_field_in_full_access(access, monkeypatch):
@@ -362,10 +411,18 @@ def test_full_access_api_routes(access):
 
     saved = client.post(
         "/v1/ultron/vault",
-        json={"action": "set", "name": "bank", "value": "pin-9999"},
+        json={
+            "action": "set",
+            "name": "bank",
+            "value": "pin-9999",
+            "username": "you@bank.example",
+        },
     )
     assert saved.status_code == 200
     assert saved.json()["vault"] == ["bank"]
+    assert saved.json()["vault_entries"] == [
+        {"name": "bank", "username": "you@bank.example", "site": ""}
+    ]
     assert "pin-9999" not in saved.text
 
     removed = client.post(

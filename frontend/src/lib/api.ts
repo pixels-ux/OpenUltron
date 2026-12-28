@@ -1406,11 +1406,18 @@ export async function getCallRecording(callSid: string): Promise<Blob> {
   return res.blob();
 }
 
+export interface FullAccessLogin {
+  name: string;
+  username: string;
+  site: string;
+}
+
 export interface FullAccessState {
   enabled: boolean;
   acknowledged_at: string;
   warnings: string[];
   vault: string[];
+  vault_entries: FullAccessLogin[];
   vault_ready: boolean;
 }
 
@@ -1436,6 +1443,8 @@ export const updateVault = (payload: {
   action: 'set' | 'remove';
   name: string;
   value?: string;
+  username?: string;
+  site?: string;
 }) =>
   fullAccessRequest('/v1/ultron/vault', {
     method: 'POST',

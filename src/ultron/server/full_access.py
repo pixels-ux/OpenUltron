@@ -37,10 +37,10 @@ WARNINGS: list[str] = [
     "Does risky laptop actions without asking: quits apps, cleans temporary "
     "files, changes startup apps, edits, renames, moves and deletes files, and "
     "locks, sleeps, restarts or shuts down the laptop.",
-    "Logs in for you with the passwords you saved in the Ultron vault, on "
-    "websites like Gmail or Google Classroom and in desktop apps. It types the "
-    "saved password for you; the password value never goes to the cloud model "
-    "or the action log.",
+    "Logs in for you with the logins you saved in the Ultron vault, on "
+    "websites like Gmail, Outlook or Google Classroom and in desktop apps. It "
+    "types the saved email or username and the saved password for you; the "
+    "password value never goes to the cloud model or the action log.",
     "Acts in your logged-in apps and in the Ultron browser, including accounts "
     "that are already signed in.",
     "The AI model can see command output and files when it uses these tools. "
@@ -103,13 +103,16 @@ def state() -> dict[str, Any]:
     data = load()
     try:
         names = vault.vault_names()
+        entries = vault.vault_entries()
     except Exception:
         names = []
+        entries = []
     return {
         "enabled": data["enabled"],
         "acknowledged_at": data["acknowledged_at"],
         "warnings": list(WARNINGS),
         "vault": names,
+        "vault_entries": entries,
         "vault_ready": vault_ready(),
     }
 

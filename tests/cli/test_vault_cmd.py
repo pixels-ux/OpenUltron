@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-from unittest import mock
 
 import pytest
 from click.testing import CliRunner
@@ -28,45 +27,35 @@ class TestVaultCmd:
         result = CliRunner().invoke(vault, ["get", "--help"])
         assert result.exit_code == 0
 
-    def test_vault_list_empty(self) -> None:
-        with mock.patch(
-            "ultron.cli.vault_cmd._VAULT_FILE",
-            Path("/nonexistent/vault.enc"),
-        ):
-            result = CliRunner().invoke(vault, ["list"])
-            assert result.exit_code == 0
-            assert "empty" in result.output.lower()
+    def test_vault_list_empty(self, tmp_path: Path, monkeypatch) -> None:
+        monkeypatch.setenv("OPENJARVIS_HOME", str(tmp_path))
+        result = CliRunner().invoke(vault, ["list"])
+        assert result.exit_code == 0
+        assert "empty" in result.output.lower()
 
-    def test_vault_roundtrip(self, tmp_path: Path) -> None:
+    def test_vault_roundtrip(self, tmp_path: Path, monkeypatch) -> None:
         pytest.importorskip("cryptography")
+        monkeypatch.setenv("OPENJARVIS_HOME", str(tmp_path))
+        runner = CliRunner()
 
-        vault_file = tmp_path / "vault.enc"
-        key_file = tmp_path / ".vault_key"
+        result = runner.invoke(
+            vault,
+            ["set", "MY_API_KEY", "secret123", "--username", "you@example.com"],
+        )
+        assert result.exit_code == 0
 
-        with (
-            mock.patch("ultron.cli.vault_cmd._VAULT_FILE", vault_file),
-            mock.patch("ultron.cli.vault_cmd._VAULT_KEY_FILE", key_file),
-            mock.patch(
-                "ultron.cli.vault_cmd.DEFAULT_CONFIG_DIR",
-                tmp_path,
-            ),
-        ):
-            runner = CliRunner()
+        result = runner.invoke(vault, ["get", "MY_API_KEY"])
+        assert result.exit_code == 0
+        assert "secret123" in result.output
 
-            # Set a credential
-            result = runner.invoke(vault, ["set", "MY_API_KEY", "secret123"])
-            assert result.exit_code == 0
+        result = runner.invoke(vault, ["list"])
+        assert result.exit_code == 0
+        assert "MY_API_KEY" in result.output
+        assert "you@example.com" in result.output
+        assert "secret123" not in result.output
 
-            # Get it back
-            result = runner.invoke(vault, ["get", "MY_API_KEY"])
-            assert result.exit_code == 0
-            assert "secret123" in result.output
-
-    def test_vault_remove_not_found(self) -> None:
-        with mock.patch(
-            "ultron.cli.vault_cmd._VAULT_FILE",
-            Path("/nonexistent/vault.enc"),
-        ):
-            result = CliRunner().invoke(vault, ["remove", "nonexistent"])
-            assert result.exit_code == 0
-            assert "not found" in result.output.lower()
+    def test_vault_remove_not_found(self, tmp_path: Path, monkeypatch) -> None:
+        monkeypatch.setenv("OPENJARVIS_HOME", str(tmp_path))
+        result = CliRunner().invoke(vault, ["remove", "nonexistent"])
+        assert result.exit_code == 0
+        assert "not found" in result.output.lower()
