@@ -293,6 +293,25 @@ def test_desktop_type_saved_password_keeps_it_hidden(access, monkeypatch):
     assert "hunter2" not in out
 
 
+def test_desktop_type_saved_password_missing_field_types_nothing(access, monkeypatch):
+    from ultron.server import mac_desktop
+
+    access.set_enabled(True, acknowledge=True)
+    vault.vault_set("gmail", "hunter2")
+    monkeypatch.setattr(mac_desktop.shutil, "which", lambda _name: "/usr/bin/osascript")
+    monkeypatch.setattr(mac_desktop, "_app", lambda _name: "Safari")
+    monkeypatch.setattr(mac_desktop, "_focus", lambda _app: None)
+    monkeypatch.setattr(mac_desktop, "_names", lambda _app: ([], None))
+    typed = []
+    monkeypatch.setattr(mac_desktop, "_type", lambda text: typed.append(text))
+
+    out = mac_desktop.run(
+        "desktop_type", {"saved_password": "gmail", "field": "Nope"}, "log in"
+    )
+    assert "couldn't find a field" in out
+    assert typed == []
+
+
 def test_desktop_type_refuses_saved_password_when_mode_is_off(access, monkeypatch):
     from ultron.server import mac_desktop
 

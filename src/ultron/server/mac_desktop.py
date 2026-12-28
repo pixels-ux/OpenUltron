@@ -716,12 +716,11 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
                 (n for n in elements if n.lower() == field.lower()), None
             ) or next((n for n in elements if field.lower() in n.lower()), None)
             if match is None:
-                if not saved:
-                    return (
-                        f"I couldn't find a field called {field} in {app}. If it is "
-                        "on a web page, click it first and ask me to type without "
-                        "the field name."
-                    )
+                return (
+                    f"I couldn't find a field called {field} in {app}. If it is "
+                    "on a web page, click it first and ask me to type without "
+                    "the field name."
+                )
             else:
                 clicked = _click_element(app, match)
                 if not clicked.startswith("Clicked"):

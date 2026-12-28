@@ -2,7 +2,8 @@
 
 Full access mode lets Ultron work on this laptop without stopping to ask, and
 lets it use passwords you save in Ultron's vault. It is off by default. You
-turn it on yourself in **Settings > Full access mode**.
+turn it on yourself in **Settings > Full access mode**. It works on macOS and
+Windows.
 
 ## What it can do while it is on
 

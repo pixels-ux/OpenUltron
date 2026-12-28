@@ -469,9 +469,7 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             if field:
                 ctrl = _find(win, field)
                 if ctrl is None:
-                    if not saved:
-                        return f"I couldn't find a field called {field} in {win.Name}."
-                    focus(win.NativeWindowHandle)
+                    return f"I couldn't find a field called {field} in {win.Name}."
                 else:
                     if ctrl.password and not full:
                         return "That's a password field, so I won't type into it. Please type it yourself."
