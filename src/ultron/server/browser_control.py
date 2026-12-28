@@ -16,8 +16,11 @@ the browser and other threads hand it jobs through a queue.
 
 from __future__ import annotations
 
+import os
 import queue
 import re
+import shutil
+import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -139,6 +142,23 @@ TOOLS = [
                     "press_enter": {"type": "boolean"},
                 },
                 "required": ["name"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "browser_sign_in",
+            "description": (
+                "Open a normal Chrome window with Ultron's browser profile for a sign-in by hand. "
+                "Use this when Google says 'This browser or app may not be secure', or when a site refuses "
+                "an automated sign-in. Google blocks passwords typed by an automated browser, so the user "
+                "must finish the sign-in in this normal window. After the user closes it, continue with "
+                "browser_open; the login stays in the profile."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {"url": {"type": "string"}},
             },
         },
     },
@@ -282,6 +302,7 @@ class _Worker:
 _worker: _Worker | None = None
 _wlock = threading.Lock()
 _last_f12 = 0.0
+_manual: subprocess.Popen[Any] | None = None
 
 
 def _w() -> _Worker:
@@ -377,6 +398,67 @@ def _full_access_on() -> bool:
     return full_access.is_enabled()
 
 
+def _signin_browser() -> str | None:
+    """A normal Chrome, Edge or Chromium to open by hand for a sign-in."""
+    override = os.environ.get("ULTRON_SIGNIN_BROWSER", "").strip()
+    if override and Path(override).exists():
+        return override
+    if sys.platform == "win32":
+        paths = (
+            Path(os.environ.get("ProgramFiles", ""))
+            / "Google/Chrome/Application/chrome.exe",
+            Path(os.environ.get("ProgramFiles(x86)", ""))
+            / "Google/Chrome/Application/chrome.exe",
+            Path(os.environ.get("ProgramFiles", ""))
+            / "Microsoft/Edge/Application/msedge.exe",
+            Path(os.environ.get("ProgramFiles(x86)", ""))
+            / "Microsoft/Edge/Application/msedge.exe",
+        )
+    elif sys.platform == "darwin":
+        paths = (
+            Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+            Path("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
+            Path("/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"),
+            Path("/Applications/Chromium.app/Contents/MacOS/Chromium"),
+        )
+    else:
+        paths = (
+            Path("/usr/bin/google-chrome"),
+            Path("/usr/bin/chromium"),
+            Path("/usr/bin/chromium-browser"),
+        )
+    for path in paths:
+        if path.is_file():
+            return str(path)
+    for name in ("google-chrome", "chrome", "msedge", "chromium"):
+        found = shutil.which(name)
+        if found:
+            return found
+    return None
+
+
+def _manual_open() -> bool:
+    """True while the user's sign-in window is still open."""
+    global _manual
+    if _manual is not None and _manual.poll() is None:
+        return True
+    _manual = None
+    return False
+
+
+def _close_playwright() -> None:
+    """Let the normal sign-in window use the profile alone."""
+    worker = _worker
+    if worker is None:
+        return
+    try:
+        worker.call(
+            lambda w: w._ctx.close() if w._ctx is not None else None, timeout=15
+        )
+    except Exception:  # closing is best effort; the next call relaunches
+        pass
+
+
 def _named_by_user(host: str, said: str) -> bool:
     base = host.lower().removeprefix("www.")
     return bool(base) and (base in said.lower() or base.split(".")[0] in said.lower())
@@ -414,6 +496,54 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
 
 
 def _run(name: str, args: dict[str, Any], said: str) -> Any:
+    if name == "browser_sign_in":
+        global _manual
+        if _manual_open():
+            return (
+                "The sign-in window is still open. Finish signing in there and "
+                "close it, then ask me to continue."
+            )
+        exe = _signin_browser()
+        if not exe:
+            return (
+                "I couldn't find Chrome, Edge or Chromium to open a normal "
+                "sign-in window."
+            )
+        raw = str(args.get("url") or "").strip()[:500]
+        url = (
+            raw
+            if raw.startswith(("http://", "https://"))
+            else (f"https://{raw}" if raw else "https://accounts.google.com/")
+        )
+        _close_playwright()
+        PROFILE_DIR.mkdir(parents=True, exist_ok=True)
+        try:
+            _manual = subprocess.Popen(
+                [
+                    exe,
+                    f"--user-data-dir={PROFILE_DIR}",
+                    "--no-first-run",
+                    "--no-default-browser-check",
+                    url,
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except OSError as exc:
+            return f"I couldn't open the sign-in window: {exc}"
+        return (
+            "Opened a normal Chrome window for sign-in. Google allows sign-in "
+            "there because the window is not controlled by software. Sign in by "
+            "hand, close the window, then ask me to continue. The login stays in "
+            "the Ultron browser profile."
+        )
+
+    if _manual_open():
+        return (
+            "The sign-in window is still open. Finish signing in there and close "
+            "it, then ask me to continue."
+        )
+
     if name == "browser_open":
         raw = str(args.get("url", "")).strip()[:500]
         url = raw if raw.startswith(("http://", "https://")) else f"https://{raw}"
@@ -691,6 +821,11 @@ def execute(action: str, args: dict[str, Any]) -> str:
 
 
 def _execute(action: str, args: dict[str, Any]) -> str:
+    if action == "browser_goto" and _manual_open():
+        return (
+            "The sign-in window is still open. Finish signing in there and close "
+            "it, then ask me to continue."
+        )
     if action == "browser_goto":
 
         def go(w: _Worker) -> str:

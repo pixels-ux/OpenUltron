@@ -58,6 +58,20 @@ with `browser_login`, clicks sign in, reads the page and gives you the summary.
 If Google asks for a code, captcha or passkey, Ultron stops and asks you to
 finish that step.
 
+### If Google blocks the login
+
+Google blocks passwords typed by software-controlled browsers. It shows
+"This browser or app may not be secure". Ultron cannot change that rule.
+
+When this happens, Ultron uses `browser_sign_in` to open a normal Chrome
+window with the same Ultron profile. Google allows sign-in there because no
+debugging connection controls the window. Ultron can try to fill the saved
+email and password with real keyboard input (`desktop_type` with
+`saved_password`). If Google still blocks, or asks for a code, captcha or
+passkey, finish it by hand. Then close the window and ask Ultron to continue.
+The login stays in the Ultron browser, so Ultron can open Google Classroom and
+read the page without signing in again.
+
 ## Saved logins
 
 Logins live in an encrypted vault on this PC at `~/.openjarvis/vault.enc`.

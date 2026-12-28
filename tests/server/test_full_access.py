@@ -294,6 +294,44 @@ def test_browser_login_needs_full_access(access):
     assert "Full access mode is off" in out
 
 
+class _FakePopen:
+    def __init__(self, args):
+        self.args = args
+
+    def poll(self):
+        return None
+
+
+def test_browser_sign_in_opens_normal_browser(access, monkeypatch, tmp_path):
+    from ultron.server import browser_control
+
+    monkeypatch.setattr(browser_control, "_manual", None)
+    monkeypatch.setattr(browser_control, "_signin_browser", lambda: "/fake/chrome")
+    monkeypatch.setattr(browser_control, "_close_playwright", lambda: None)
+    monkeypatch.setattr(browser_control, "PROFILE_DIR", tmp_path / "profile")
+    seen = {}
+
+    def fake_popen(args, **_kwargs):
+        seen["args"] = args
+        return _FakePopen(args)
+
+    monkeypatch.setattr(browser_control.subprocess, "Popen", fake_popen)
+    out = browser_control.run(
+        "browser_sign_in", {"url": "accounts.google.com"}, "sign in"
+    )
+    assert "normal Chrome window" in out
+    args = seen["args"]
+    assert args[0] == "/fake/chrome"
+    assert any(arg.startswith("--user-data-dir=") for arg in args)
+    assert not any("remote-debugging" in arg for arg in args)
+    assert args[-1] == "https://accounts.google.com"
+
+    blocked = browser_control.run(
+        "browser_open", {"url": "https://example.com"}, "open example.com"
+    )
+    assert "still open" in blocked
+
+
 def test_browser_type_allows_password_field_in_full_access(access, monkeypatch):
     from ultron.server import browser_control
 
