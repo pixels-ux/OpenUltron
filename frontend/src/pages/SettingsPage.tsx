@@ -451,15 +451,18 @@ function CallAssistantSection() {
     try {
       const saved = await saveCallAssistantSettings(body);
       setState((prev) => (prev ? { ...prev, settings: saved } : prev));
-      setModelDraft(saved.model || '');
-      setPublicUrlDraft(saved.public_url || '');
-      setForwardDraft(saved.forward_to || '');
-      setNotifyDraft(saved.notify_phone || '');
-      setQuietStartDraft(saved.quiet_start || '');
-      setQuietEndDraft(saved.quiet_end || '');
-      setOwnerDraft(saved.owner_name || '');
-      setGreetingDraft(saved.greeting || '');
-      setVoicemailDraft(saved.voicemail_prompt || '');
+      // Reset only the saved field, so other unsaved drafts stay.
+      if ('model' in body) setModelDraft(saved.model || '');
+      if ('public_url' in body) setPublicUrlDraft(saved.public_url || '');
+      if ('forward_to' in body) setForwardDraft(saved.forward_to || '');
+      if ('notify_phone' in body) setNotifyDraft(saved.notify_phone || '');
+      if ('quiet_start' in body || 'quiet_end' in body) {
+        setQuietStartDraft(saved.quiet_start || '');
+        setQuietEndDraft(saved.quiet_end || '');
+      }
+      if ('owner_name' in body) setOwnerDraft(saved.owner_name || '');
+      if ('greeting' in body) setGreetingDraft(saved.greeting || '');
+      if ('voicemail_prompt' in body) setVoicemailDraft(saved.voicemail_prompt || '');
       setNotice('Saved');
       window.setTimeout(() => setNotice(''), 2000);
       void load(false);
@@ -1172,7 +1175,7 @@ function CallAssistantSection() {
                         : 'var(--color-text-secondary)',
                     }}
                   >
-                    Answer: {m.answer === 'yes' ? 'Yes' : m.answer === 'no' ? 'No' : 'Unclear'}
+                    Answer: {m.answer === 'yes' ? 'Yes' : m.answer === 'no' ? 'No' : m.answer === 'unanswered' ? 'Not answered' : 'Unclear'}
                   </div>
                 )}
                 {detail && (

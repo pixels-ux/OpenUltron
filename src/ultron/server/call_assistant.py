@@ -106,10 +106,7 @@ _VOICEMAIL_RE = re.compile(
     r"tell (him|her|them|your boss|the owner)|message for)\b",
     re.I,
 )
-_URGENT_RE = re.compile(
-    r"\b(urgent|emergency|right now|important|asap)\b",
-    re.I,
-)
+_URGENT_RE = re.compile(r"\b(urgent|emergency|asap)\b", re.I)
 _BYE_RE = re.compile(
     r"^[\s,.-]*(ok(ay)?|alright|all right|yes|yeah|no|well)?[\s,.-]*"
     r"(bye|goodbye|good bye|that'?s all|nothing else|no,? thanks?|"
@@ -172,6 +169,8 @@ def load_settings() -> dict[str, Any]:
         for key in ("quiet_start", "quiet_end"):
             if settings[key] and not _HHMM_RE.match(settings[key]):
                 settings[key] = ""
+        if bool(settings["quiet_start"]) != bool(settings["quiet_end"]):
+            settings["quiet_start"] = settings["quiet_end"] = ""
         blocked = data.get("blocked")
         if isinstance(blocked, list):
             clean_blocked: list[str] = []
@@ -230,9 +229,11 @@ def save_settings(patch: dict[str, Any]) -> dict[str, Any]:
                     "like +15551234567"
                 )
             if phone not in clean_blocked:
+                if len(clean_blocked) >= _MAX_CONTACTS:
+                    raise ValueError(
+                        f"You can block up to {_MAX_CONTACTS} numbers"
+                    )
                 clean_blocked.append(phone)
-            if len(clean_blocked) >= _MAX_CONTACTS:
-                raise ValueError(f"You can block up to {_MAX_CONTACTS} numbers")
         settings["blocked"] = clean_blocked
     if "public_url" in patch and patch["public_url"] is not None:
         url = str(patch["public_url"]).strip().rstrip("/")
@@ -276,6 +277,8 @@ def save_settings(patch: dict[str, Any]) -> dict[str, Any]:
             if text and not _HHMM_RE.match(text):
                 raise ValueError("quiet hours must use HH:MM, like 22:00")
             settings[key] = text
+    if bool(settings["quiet_start"]) != bool(settings["quiet_end"]):
+        raise ValueError("quiet hours need both a start and an end time")
     if "max_turns" in patch and patch["max_turns"] is not None:
         try:
             turns = int(patch["max_turns"])
@@ -390,10 +393,11 @@ def mark_heard(call_sid: str = "") -> int:
         return changed
 
 
-def update_transcription(call_sid: str, text: str) -> None:
+def update_transcription(call_sid: str, text: str) -> str:
+    """Set the voicemail text. Returns the cleaned text, or "" when empty."""
     clean = " ".join(str(text or "").split())[:2000]
     if not clean:
-        return
+        return ""
     with _LOCK:
         items = _messages()
         for item in reversed(items):
@@ -403,8 +407,9 @@ def update_transcription(call_sid: str, text: str) -> None:
             ):
                 item["transcription"] = clean
                 _save_messages(items)
-                return
+                return clean
     add_message(call_sid, "", transcription=clean)
+    return clean
 
 
 def recording_audio(call_sid: str) -> bytes:
@@ -507,9 +512,9 @@ def resolve_contact(contact: str = "", phone: str = "") -> tuple[str, str]:
     return "", ""
 
 
-def status() -> dict[str, Any]:
+def status(settings: dict[str, Any] | None = None) -> dict[str, Any]:
     """Setup status for the call assistant. No secret values are returned."""
-    settings = load_settings()
+    settings = settings or load_settings()
     sid, token, number = _twilio_env()
     try:
         import twilio  # noqa: F401
@@ -549,14 +554,15 @@ def status() -> dict[str, Any]:
 
 
 def state() -> dict[str, Any]:
+    settings = load_settings()
     with _LOCK:
         active = len(_SESSIONS)
     return {
-        "settings": load_settings(),
+        "settings": settings,
         "messages": recent_messages(20),
         "active_calls": active,
         "unheard": unheard_count(),
-        "setup": status(),
+        "setup": status(settings),
     }
 
 
@@ -577,6 +583,16 @@ def _send_sms(text: str, settings: dict[str, Any] | None = None) -> None:
         )
     except Exception:
         logger.warning("Could not send call SMS alert", exc_info=True)
+
+
+def _push_call_event(text: str) -> None:
+    """Send a call event to the HUD. Never raises."""
+    try:
+        from ultron.server import assistant_tools
+
+        assistant_tools.push_event("call", text)
+    except Exception:
+        logger.debug("Could not push call event", exc_info=True)
 
 
 def _notify(text: str) -> None:
@@ -646,6 +662,7 @@ def _gather(
         f'method="POST" language={quoteattr(language)} speechTimeout="auto" '
         'timeout="6" actionOnEmptyResult="true">'
         f"{_say(text, voice)}"
+        "</Gather>"
         f"<Say voice={quoteattr(voice)}>I did not hear anything. Goodbye.</Say>"
         "</Response>"
     )
@@ -678,6 +695,17 @@ def _dial_forward(number: str, voice: str = VOICE) -> str:
         '<?xml version="1.0" encoding="UTF-8"?>'
         f"<Response>{_say('Please hold while I connect you.', voice)}"
         f'<Dial timeout="30">{escape(number)}</Dial></Response>'
+    )
+
+
+def _closed_twiml(
+    settings: dict[str, Any], voice: str, language: str
+) -> str:
+    """Reply while calls are paused (quiet hours): voicemail or a goodbye."""
+    if settings["take_messages"]:
+        return _voicemail(settings["voicemail_prompt"], voice, language)
+    return _hangup(
+        "Sorry, the assistant is not taking calls right now. Goodbye.", voice
     )
 
 
@@ -769,12 +797,8 @@ def incoming_twiml(call_sid: str, caller: str = "", to: str = "") -> str:
             "Sorry, the assistant is not taking calls right now. Goodbye.", voice
         )
     if _in_quiet_hours(settings):
-        logger.info("Quiet hours: sending %s to voicemail", caller)
-        if settings["take_messages"]:
-            return _voicemail(settings["voicemail_prompt"], voice, language)
-        return _hangup(
-            "Sorry, the assistant is not taking calls right now. Goodbye.", voice
-        )
+        logger.info("Quiet hours: call from %s goes to voicemail", caller)
+        return _closed_twiml(settings, voice, language)
     with _LOCK:
         session = _session(call_sid, caller)
         session["history"] = []
@@ -798,11 +822,7 @@ def answer_twiml(
             "Sorry, the call assistant is now off. Goodbye.", voice
         )
     if _in_quiet_hours(settings):
-        if settings["take_messages"]:
-            return _voicemail(settings["voicemail_prompt"], voice, language)
-        return _hangup(
-            "Sorry, the assistant is not taking calls right now. Goodbye.", voice
-        )
+        return _closed_twiml(settings, voice, language)
     text = " ".join(str(speech or "").split())[:1000]
     with _LOCK:
         session = _session(call_sid, caller)
@@ -851,24 +871,19 @@ def answer_twiml(
 def recording_twiml(
     call_sid: str, caller: str = "", recording_url: str = ""
 ) -> str:
-    """Store a finished voicemail recording and end the call."""
+    """Store a finished voicemail recording and end the call.
+
+    The HUD gets the notice at once. Telegram and SMS get the message text
+    when the transcript arrives in ``transcript_callback``.
+    """
     add_message(call_sid, caller, recording_url=recording_url)
     label = caller or "an unknown caller"
-    try:
-        from ultron.server import assistant_tools
-
-        assistant_tools.push_event(
-            "call", f"New voicemail from {label}. Check your calls."
-        )
-    except Exception:
-        logger.debug("Could not push voicemail event", exc_info=True)
-    _notify(f"\U0001f4de New voicemail from {label}. Check your calls.")
+    _push_call_event(f"New voicemail from {label}. Check your calls.")
     return _hangup("Thank you. Goodbye.", _voice(load_settings()))
 
 
 def transcript_callback(call_sid: str, text: str) -> None:
-    clean = " ".join(str(text or "").split())[:2000]
-    update_transcription(call_sid, clean)
+    clean = update_transcription(call_sid, text)
     if not clean:
         return
     with _LOCK:
@@ -997,7 +1012,7 @@ def place_call(
             "ok": False,
             "error": "That phone number needs a country code, like +15551234567.",
         }
-    if number in set(settings.get("blocked") or []):
+    if _is_blocked(number, settings):
         return {
             "ok": False,
             "error": (
@@ -1136,16 +1151,9 @@ def outbound_status_twiml(cid: str, call_status: str = "") -> str:
     _record_outbound(snapshot, "", "unanswered")
     done.set()
     if not waiting:
-        label = snapshot["label"]
-        try:
-            from ultron.server import assistant_tools
-
-            assistant_tools.push_event(
-                "call", f"Call to {label} was not answered ({status})."
-            )
-        except Exception:
-            logger.debug("Could not push call event", exc_info=True)
-        _notify(f"\U0001f4de Call to {label} was not answered ({status}).")
+        line = f"Call to {snapshot['label']} was not answered ({status})."
+        _push_call_event(line)
+        _notify(f"\U0001f4de {line}")
     return empty
 
 
@@ -1168,17 +1176,10 @@ def outbound_answer_twiml(cid: str, speech: str = "") -> str:
     _record_outbound(snapshot, clean, answer)
     done.set()
     if not waiting:
-        label = snapshot["label"]
         said = f' They said: "{clean}".' if clean else ""
-        try:
-            from ultron.server import assistant_tools
-
-            assistant_tools.push_event(
-                "call", f"Call to {label}: answer was {answer}.{said}"
-            )
-        except Exception:
-            logger.debug("Could not push call event", exc_info=True)
-        _notify(f"\U0001f4de Call to {label}: answer was {answer}.{said}")
+        line = f"Call to {snapshot['label']}: answer was {answer}.{said}"
+        _push_call_event(line)
+        _notify(f"\U0001f4de {line}")
     if clean:
         return _hangup("Thank you. Goodbye.", voice)
     return _hangup("Sorry, I did not catch that. Goodbye.", voice)

@@ -187,9 +187,10 @@ def command_simulate(base: str) -> int:
         )
         replied = "<Gather" in resp.text
         handled = "<Gather" in resp.text or "<Record" in resp.text
-        ok = ok and resp.status_code == 200 and handled
+        step_ok = resp.status_code == 200 and handled
+        ok = ok and step_ok
         print(
-            f"[{'ok' if ok else 'FAIL'}] answer turn: "
+            f"[{'ok' if step_ok else 'FAIL'}] answer turn: "
             + ("brain replied" if replied else "fell back to voicemail")
         )
     if ok:

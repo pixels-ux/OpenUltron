@@ -1372,7 +1372,6 @@ export async function markCallHeard(
 
 export async function testCallAssistant(payload: {
   contact?: string;
-  phone?: string;
   message: string;
   question?: string;
 }): Promise<string> {

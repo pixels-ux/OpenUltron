@@ -1820,7 +1820,6 @@ class _CallHeardRequest(BaseModel):
 
 class _CallTestRequest(BaseModel):
     contact: str = ""
-    phone: str = ""
     message: str = ""
     question: str = ""
 
@@ -1871,7 +1870,6 @@ def ultron_calls_test(req: _CallTestRequest, request: Request) -> dict[str, Any]
     result = call_assistant.call_contact_tool(
         {
             "contact": req.contact,
-            "phone": req.phone,
             "message": req.message,
             "question": req.question,
         }

@@ -513,7 +513,7 @@ def test_recent_calls_helper_lists_for_brief(calls):
     assert out[0]["text"] == "Hi there"
 
 
-def test_voicemail_notice_goes_to_telegram(calls, monkeypatch):
+def test_voicemail_alert_goes_out_once_with_transcript(calls, monkeypatch):
     import threading
 
     from ultron.server import assistant_tools
@@ -531,8 +531,11 @@ def test_voicemail_notice_goes_to_telegram(calls, monkeypatch):
     calls.incoming_twiml("CA23", "+15550001111")
     calls.answer_twiml("CA23", "+15550001111", "Please take a message")
     calls.recording_twiml("CA23", "+15550001111", "https://api.twilio.com/r/RE10")
+    assert not sent  # one alert only, when the text is ready
+    calls.transcript_callback("CA23", "Please call me back tomorrow.")
     assert done.wait(2)
-    assert sent and "New voicemail from +15550001111" in sent[0]
+    assert sent and "Voicemail from +15550001111" in sent[0]
+    assert "Please call me back tomorrow." in sent[0]
 
 
 def test_quiet_hours_send_calls_to_voicemail(calls, monkeypatch):
@@ -548,21 +551,14 @@ def test_quiet_hours_send_calls_to_voicemail(calls, monkeypatch):
     assert calls._in_quiet_hours(day, datetime(2026, 1, 1, 18, 0)) is False
     with pytest.raises(ValueError):
         calls.save_settings({"quiet_start": "10pm"})
+    with pytest.raises(ValueError):
+        calls.save_settings({"quiet_start": "22:00", "quiet_end": ""})
 
     monkeypatch.setattr(calls, "_in_quiet_hours", lambda _settings, _now=None: True)
     xml = calls.incoming_twiml("CA60", "+15550001111")
     assert "<Record" in xml and "<Gather" not in xml
     turn = calls.answer_twiml("CA60", "+15550001111", "Hello?")
     assert "<Record" in turn
-
-
-def test_transcript_callback_notifies_with_text(calls, monkeypatch):
-    calls.add_message("CA61", "+15550001111")
-    sent = []
-    monkeypatch.setattr(calls, "_notify", lambda text: sent.append(text))
-    calls.transcript_callback("CA61", "Please call me back tomorrow.")
-    assert sent and "+15550001111" in sent[0]
-    assert "Please call me back tomorrow." in sent[0]
 
 
 def test_urgent_call_forwards_when_number_is_set(calls):
@@ -575,6 +571,36 @@ def test_urgent_call_forwards_when_number_is_set(calls):
     calls.incoming_twiml("CA51", "+15550001111")
     normal = calls.answer_twiml("CA51", "+15550001111", "Please take a message")
     assert "<Record" in normal and "<Dial" not in normal
+    assert calls._URGENT_RE.search("ASAP please")
+    assert not calls._URGENT_RE.search("I have an important question")
+
+
+def test_twiml_replies_are_well_formed_xml(calls, monkeypatch):
+    import xml.etree.ElementTree as ET
+
+    monkeypatch.setattr(calls, "_brain_reply", lambda _h, _s: "Yes & no <ok>.")
+    calls.save_settings({"forward_to": "+15559998888"})
+    calls.incoming_twiml("CA70", "+15550001111")
+    replies = [
+        calls.answer_twiml("CA70", "+15550001111", "What is the time?"),
+        calls.answer_twiml("CA70", "+15550001111", "This is urgent"),
+        calls.answer_twiml("CA70", "+15550001111", "Please take a message"),
+        calls._gather("Hi", "Polly.Aditi", "en-IN"),
+        calls._hangup("Bye"),
+    ]
+    calls.save_settings({"quiet_start": "22:00", "quiet_end": "07:00"})
+    monkeypatch.setattr(calls, "_in_quiet_hours", lambda _s, _n=None: True)
+    replies.append(calls.incoming_twiml("CA71", "+15550001111"))
+    for xml in replies:
+        assert ET.fromstring(xml).tag == "Response"
+
+
+def test_blocked_list_allows_the_full_limit(calls):
+    numbers = [f"+1555{i:07d}" for i in range(100)]
+    saved = calls.save_settings({"blocked": numbers})
+    assert len(saved["blocked"]) == 100
+    with pytest.raises(ValueError):
+        calls.save_settings({"blocked": numbers + ["+15559999999"]})
 
 
 def test_sms_alert_uses_notify_phone_and_twilio(calls, monkeypatch):

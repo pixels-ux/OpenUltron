@@ -107,15 +107,15 @@ just opens the app first.
   the alert phone by SMS.
 - **Voicemails**: stored in `~/.openjarvis/call_messages.json`. New voicemails
   show a New badge in Settings until played or marked heard. The HUD announces
-  them, Telegram and the alert phone get a notice, and the morning brief
-  includes recent calls. Say "check my voicemails" for a fast spoken summary.
+  them at once. When the transcription is ready, Telegram and the alert phone
+  get one alert with the message text. The morning brief includes recent
+  calls. Say "check my voicemails" for a fast spoken summary.
 - **Voice and language**: the chosen Twilio Polly voice sets the spoken voice
   and the speech language (for example Aditi uses en-IN).
 - **Urgent calls**: when a forward number is set, a caller who says urgent or
   emergency is connected to it. Blocked numbers are refused, both ways.
 - **Quiet hours**: inside the quiet window, calls go straight to voicemail
   without ringing the brain. The window may cross midnight (22:00 to 07:00).
-- **Voicemail text alerts**: when Twilio finishes the transcription, the text
-  is sent to Telegram and the alert phone by SMS.
+  Set both times, or clear both.
 - **Privacy**: the caller never gets tools, so a stranger cannot control the PC.
   Recordings play through the local server so Twilio login stays on this PC.
