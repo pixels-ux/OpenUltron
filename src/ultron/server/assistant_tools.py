@@ -303,6 +303,40 @@ TOOLS = [
         {"contact": _S, "phone": _S, "message": _S, "question": _S},
         ["message"],
     ),
+    _fn(
+        "save_password",
+        "Save a password in Ultron's encrypted vault on this PC. Only works when "
+        "Full access mode is on. Use the site or app name the user says, like 'gmail'.",
+        {"name": _S, "value": _S},
+        ["name", "value"],
+    ),
+    _fn(
+        "get_password",
+        "Read a saved password from Ultron's encrypted vault. Only works when Full "
+        "access mode is on.",
+        {"name": _S},
+        ["name"],
+    ),
+    _fn(
+        "list_passwords",
+        "List the names of saved passwords in Ultron's vault. Only works when Full "
+        "access mode is on.",
+    ),
+    _fn(
+        "delete_password",
+        "Delete a saved password from Ultron's vault. Only works when Full access "
+        "mode is on.",
+        {"name": _S},
+        ["name"],
+    ),
+    _fn(
+        "run_shell",
+        "Run a terminal command on this laptop and return its output. Only works "
+        "when Full access mode is on. Use for tasks the other tools cannot do, "
+        "like installing a package or checking a service.",
+        {"command": _S},
+        ["command"],
+    ),
 ]
 NAMES = {t["function"]["name"] for t in TOOLS}
 
@@ -2110,8 +2144,97 @@ def _clipboard() -> str:
 
 # -- dispatcher ------------------------------------------------------------------------
 
+_FULL_ACCESS_TOOLS = {
+    "save_password",
+    "get_password",
+    "list_passwords",
+    "delete_password",
+    "run_shell",
+}
+_MAX_SHELL_OUTPUT = 6000
+
+
+def _full_access_tool(name: str, args: dict[str, Any]) -> str:
+    """Password vault and shell tools. They work only in Full access mode."""
+    from ultron.core import vault
+    from ultron.server import full_access
+
+    if not full_access.is_enabled():
+        return (
+            "Full access mode is off. Ask the user to turn it on in Settings > "
+            "Full access mode if they want this."
+        )
+    key = " ".join(str(args.get("name") or "").split())[:80]
+    if name in ("save_password", "get_password", "delete_password") and not key:
+        return "Which saved password? Give its name, like 'gmail'."
+    if name in ("save_password", "get_password") and not full_access.local_model_active():
+        return (
+            "Saved passwords work only with a local Ollama model, never with "
+            "the cloud model. Switch the model to local to use saved passwords."
+        )
+    if name == "save_password":
+        value = str(args.get("value") or "")
+        if not value:
+            return "I need the password value to save."
+        try:
+            vault.vault_set(key, value)
+        except Exception as exc:
+            return f"Could not save the password: {exc}"
+        return f"Saved the password for {key} in the encrypted vault."
+    if name == "get_password":
+        try:
+            value = vault.vault_get(key)
+        except Exception as exc:
+            return f"Could not read the vault: {exc}"
+        if value is None:
+            names = ", ".join(vault.vault_names()) or "none"
+            return f"No saved password called {key}. Saved names: {names}."
+        return f"Password for {key}: {value}"
+    if name == "list_passwords":
+        try:
+            names = vault.vault_names()
+        except Exception as exc:
+            return f"Could not read the vault: {exc}"
+        return "Saved passwords: " + (", ".join(names) if names else "none.")
+    if name == "delete_password":
+        try:
+            removed = vault.vault_delete(key)
+        except Exception as exc:
+            return f"Could not update the vault: {exc}"
+        return (
+            f"Deleted the saved password for {key}."
+            if removed
+            else f"No saved password called {key}."
+        )
+    command = str(args.get("command") or "").strip()[:4000]
+    if not command:
+        return "Tell me which command to run."
+    try:
+        proc = subprocess.run(  # noqa: S602 -- Full access mode only
+            command,
+            shell=True,
+            cwd=str(Path.home()),
+            capture_output=True,
+            text=True,
+            timeout=90,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except subprocess.TimeoutExpired:
+        return "The command took too long and I stopped it (90 second limit)."
+    except OSError as exc:
+        return f"Could not run the command: {exc}"
+    out = "\n".join(p for p in (proc.stdout.strip(), proc.stderr.strip()) if p)
+    if len(out) > _MAX_SHELL_OUTPUT:
+        out = out[:_MAX_SHELL_OUTPUT] + "\n...output cut."
+    if not out:
+        return f"The command finished with exit code {proc.returncode} and no output."
+    return f"Exit code {proc.returncode}.\n{out}"
+
 
 def run(name: str, args: dict[str, Any], said: str) -> Any:
+    if name in _FULL_ACCESS_TOOLS:
+        return _full_access_tool(name, args)
+
     if name == "remember":
         fact = re.sub(r"\s+", " ", str(args.get("fact", ""))).strip()[:300]
         if not _asked(

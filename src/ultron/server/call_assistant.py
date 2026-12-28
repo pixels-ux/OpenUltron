@@ -21,6 +21,7 @@ import re
 import threading
 import time
 import uuid
+import webbrowser
 from datetime import datetime
 from typing import Any
 from xml.sax.saxutils import escape, quoteattr
@@ -728,23 +729,35 @@ def _clean_for_speech(text: str) -> str:
 def _brain_reply(history: list[dict[str, str]], settings: dict[str, Any]) -> str:
     """Answer a caller with the Ultron model, with no tools available.
 
-    A blank model setting uses the cloud brain with local Ollama fallback. A
-    model name (for example ``qwen3.5:2b``) answers with that local Ollama
-    model directly. Answers are short so slow models still finish in time.
+    Calls use the local Ollama model (``model`` setting, ``ULTRON_CALL_MODEL``
+    or the default local model). When no model was chosen and Ollama fails or
+    gives no text, the cloud brain is the backup. Answers are short so slow
+    models still finish in time.
     """
     from ultron.server import ultron_brain
 
     owner = settings.get("owner_name") or "the person you are calling for"
     system = _CALL_SYSTEM.format(owner=owner)
     messages = [{"role": "system", "content": system}, *history]
-    model = (
-        str(settings.get("model") or os.environ.get("ULTRON_CALL_MODEL", "")).strip()
-        or None
-    )
-    msg = ultron_brain._chat(
-        messages, tools=False, model=model, max_tokens=220
-    )
-    return str(msg.get("content") or "")
+    chosen = str(
+        settings.get("model") or os.environ.get("ULTRON_CALL_MODEL", "")
+    ).strip()
+    text = ""
+    try:
+        msg = ultron_brain._chat(
+            messages,
+            tools=False,
+            model=chosen or ultron_brain.LOCAL_MODEL,
+            max_tokens=220,
+        )
+        text = str(msg.get("content") or "").strip()
+    except Exception:
+        logger.warning("Local call answer failed", exc_info=True)
+    if not text and not chosen:
+        # The user did not pick a model: the cloud brain is the backup.
+        msg = ultron_brain._chat(messages, tools=False, max_tokens=220)
+        text = str(msg.get("content") or "").strip()
+    return text
 
 
 def answer_timeout() -> float:
@@ -1185,8 +1198,36 @@ def outbound_answer_twiml(cid: str, speech: str = "") -> str:
     return _hangup("Sorry, I did not catch that. Goodbye.", voice)
 
 
+def _needs_chat_fallback(error: str) -> bool:
+    low = error.lower()
+    return any(
+        hint in low
+        for hint in (
+            "twilio is not configured",
+            "twilio sdk is not installed",
+            "public url",
+        )
+    )
+
+
+def _open_whatsapp_chat(number: str) -> bool:
+    """Open the WhatsApp chat with a number (app or logged-in WhatsApp Web)."""
+    digits = re.sub(r"\D", "", number)
+    if not digits:
+        return False
+    try:
+        return bool(webbrowser.open(f"https://wa.me/{digits}"))
+    except Exception:
+        logger.debug("Could not open WhatsApp", exc_info=True)
+        return False
+
+
 def call_contact_tool(args: dict[str, Any]) -> str:
-    """Brain tool: call a saved contact, say a message, report the yes/no answer."""
+    """Brain tool: call a saved contact, say a message, report the yes/no answer.
+
+    Without Twilio keys, this opens the WhatsApp chat for the number so the
+    user can press the voice call button. Ultron cannot join that call.
+    """
     contact = str(args.get("contact") or "").strip()
     phone_arg = str(args.get("phone") or "").strip()
     message = " ".join(str(args.get("message") or "").split())
@@ -1203,7 +1244,15 @@ def call_contact_tool(args: dict[str, Any]) -> str:
         )
     result = place_call(number, label, message, question)
     if not result.get("ok"):
-        return str(result.get("error") or "The call could not be started.")
+        error = str(result.get("error") or "The call could not be started.")
+        if _needs_chat_fallback(error) and _open_whatsapp_chat(number):
+            name = label or number
+            return (
+                f"Twilio is not set up, so I opened WhatsApp chat with {name} "
+                f"({number}). Press the voice call button there. I can't join a "
+                "WhatsApp call, so ask the user what was said."
+            )
+        return error
     name = str(result.get("label") or number)
     if result.get("pending"):
         return (

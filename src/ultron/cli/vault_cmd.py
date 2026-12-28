@@ -2,65 +2,13 @@
 
 from __future__ import annotations
 
-import json
 import sys
 
 import click
 from rich.console import Console
 from rich.table import Table
 
-from ultron.core.config import DEFAULT_CONFIG_DIR
-
-_VAULT_FILE = DEFAULT_CONFIG_DIR / "vault.enc"
-_VAULT_KEY_FILE = DEFAULT_CONFIG_DIR / ".vault_key"
-
-
-def _get_or_create_key() -> bytes:
-    """Get or create a Fernet encryption key."""
-    try:
-        from cryptography.fernet import Fernet
-    except ImportError:
-        raise ImportError(
-            "cryptography not installed. Install with: uv sync --extra security-signing"
-        )
-
-    if _VAULT_KEY_FILE.exists():
-        return _VAULT_KEY_FILE.read_bytes().strip()
-
-    key = Fernet.generate_key()
-    DEFAULT_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    _VAULT_KEY_FILE.write_bytes(key)
-    _VAULT_KEY_FILE.chmod(0o600)
-    return key
-
-
-def _load_vault() -> dict:
-    """Load and decrypt vault contents."""
-    if not _VAULT_FILE.exists():
-        return {}
-    try:
-        from cryptography.fernet import Fernet
-
-        key = _get_or_create_key()
-        f = Fernet(key)
-        encrypted = _VAULT_FILE.read_bytes()
-        decrypted = f.decrypt(encrypted)
-        return json.loads(decrypted.decode())
-    except Exception:
-        return {}
-
-
-def _save_vault(data: dict) -> None:
-    """Encrypt and save vault contents."""
-    from cryptography.fernet import Fernet
-
-    key = _get_or_create_key()
-    f = Fernet(key)
-    plaintext = json.dumps(data).encode()
-    encrypted = f.encrypt(plaintext)
-    DEFAULT_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    _VAULT_FILE.write_bytes(encrypted)
-    _VAULT_FILE.chmod(0o600)
+from ultron.core import vault as vault_store
 
 
 @click.group()
@@ -75,11 +23,11 @@ def vault_set(key: str, value: str) -> None:
     """Store a credential in the vault."""
     console = Console(stderr=True)
     try:
-        data = _load_vault()
+        data = vault_store.load_vault()
         data[key] = value
-        _save_vault(data)
+        vault_store.save_vault(data)
         console.print(f"[green]Stored credential: {key}[/green]")
-    except ImportError as exc:
+    except (ImportError, RuntimeError) as exc:
         console.print(f"[red]{exc}[/red]")
         sys.exit(1)
 
@@ -90,12 +38,12 @@ def vault_get(key: str) -> None:
     """Retrieve a credential from the vault."""
     console = Console(stderr=True)
     try:
-        data = _load_vault()
+        data = vault_store.load_vault()
         if key in data:
             console.print(data[key])
         else:
             console.print(f"[yellow]Key not found: {key}[/yellow]")
-    except ImportError as exc:
+    except (ImportError, RuntimeError) as exc:
         console.print(f"[red]{exc}[/red]")
         sys.exit(1)
 
@@ -105,7 +53,7 @@ def vault_list() -> None:
     """List all stored credential keys."""
     console = Console(stderr=True)
     try:
-        data = _load_vault()
+        data = vault_store.load_vault()
         if not data:
             console.print("[dim]Vault is empty.[/dim]")
             return
@@ -116,7 +64,7 @@ def vault_list() -> None:
             preview = v[:4] + "****" if len(v) > 4 else "****"
             table.add_row(k, preview)
         console.print(table)
-    except ImportError as exc:
+    except (ImportError, RuntimeError) as exc:
         console.print(f"[red]{exc}[/red]")
 
 
@@ -126,15 +74,13 @@ def vault_remove(key: str) -> None:
     """Remove a credential from the vault."""
     console = Console(stderr=True)
     try:
-        data = _load_vault()
-        if key in data:
-            del data[key]
-            _save_vault(data)
+        if vault_store.vault_delete(key):
             console.print(f"[green]Removed: {key}[/green]")
         else:
             console.print(f"[yellow]Key not found: {key}[/yellow]")
-    except ImportError as exc:
+    except (ImportError, RuntimeError) as exc:
         console.print(f"[red]{exc}[/red]")
+        sys.exit(1)
 
 
 __all__ = ["vault"]

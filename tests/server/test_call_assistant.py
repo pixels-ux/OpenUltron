@@ -171,6 +171,48 @@ def test_brain_reply_uses_local_model_with_short_limit(calls, monkeypatch):
     assert seen["max_tokens"] == 220
 
 
+def test_brain_reply_defaults_to_local_ollama(calls, monkeypatch):
+    from ultron.server import ultron_brain
+
+    monkeypatch.delenv("ULTRON_CALL_MODEL", raising=False)
+    monkeypatch.setattr(ultron_brain, "LOCAL_MODEL", "qwen3.5:2b")
+    seen = []
+
+    def fake_chat(messages, tools, model=None, max_tokens=700):
+        seen.append(model)
+        return {"content": "Local answer."}
+
+    monkeypatch.setattr(ultron_brain, "_chat", fake_chat)
+    calls.save_settings({"model": ""})
+    out = calls._brain_reply(
+        [{"role": "user", "content": "hi"}], calls.load_settings()
+    )
+    assert out == "Local answer."
+    assert seen == ["qwen3.5:2b"]
+
+
+def test_brain_reply_uses_cloud_backup_when_local_fails(calls, monkeypatch):
+    from ultron.server import ultron_brain
+
+    monkeypatch.delenv("ULTRON_CALL_MODEL", raising=False)
+    monkeypatch.setattr(ultron_brain, "LOCAL_MODEL", "qwen3.5:2b")
+    seen = []
+
+    def fake_chat(messages, tools, model=None, max_tokens=700):
+        seen.append(model)
+        if model is not None:
+            raise RuntimeError("ollama is off")
+        return {"content": "Cloud answer."}
+
+    monkeypatch.setattr(ultron_brain, "_chat", fake_chat)
+    calls.save_settings({"model": ""})
+    out = calls._brain_reply(
+        [{"role": "user", "content": "hi"}], calls.load_settings()
+    )
+    assert out == "Cloud answer."
+    assert seen == ["qwen3.5:2b", None]
+
+
 def test_contacts_are_saved_and_resolved(calls):
     saved = calls.save_settings(
         {"contacts": {"Mummy": "+91 98765 43210"}, "public_url": "https://t.example/"}
@@ -657,6 +699,20 @@ def test_live_test_script_signs_twilio_webhooks():
     sig = mod.twilio_signature("secret_token", url, params)
     assert RequestValidator("secret_token").validate(url, params, sig)
     assert not RequestValidator("other_token").validate(url, params, sig)
+
+
+def test_call_without_twilio_opens_whatsapp_chat(calls, monkeypatch):
+    calls.save_settings({"contacts": {"Mummy": "+919876543210"}})
+    for key in ("TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_PHONE_NUMBER"):
+        monkeypatch.delenv(key, raising=False)
+    opened = []
+    monkeypatch.setattr(
+        calls, "_open_whatsapp_chat", lambda number: opened.append(number) or True
+    )
+    out = calls.call_contact_tool({"contact": "mummy", "message": "hi"})
+    assert opened == ["+919876543210"]
+    assert "WhatsApp" in out and "+919876543219" not in out
+    assert "voice call button" in out and "can't join" in out
 
 
 def test_call_contact_without_saved_contact_asks_for_number(calls, monkeypatch):

@@ -42,12 +42,16 @@ import {
   markCallHeard,
   saveCallAssistantSettings,
   testCallAssistant,
+  getFullAccess,
+  setFullAccess,
+  updateVault,
   type CloudKeyProvider,
   type InferenceSource,
   type MemoryStats,
   type CallAssistantState,
   type CallAssistantSettings,
   type CallMessage,
+  type FullAccessState,
 } from '../lib/api';
 import { isAutoUpdateDisabled, setAutoUpdateDisabled } from '../components/Desktop/UpdateChecker';
 
@@ -378,6 +382,221 @@ function SettingRow({ label, description, children }: { label: string; descripti
 function formatCallTime(at: string): string {
   const d = new Date(at);
   return Number.isNaN(d.getTime()) ? at : d.toLocaleString();
+}
+
+function FullAccessSection() {
+  const [state, setState] = useState<FullAccessState | null>(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState('');
+  const [sure, setSure] = useState(false);
+  const [pwName, setPwName] = useState('');
+  const [pwValue, setPwValue] = useState('');
+
+  const load = useCallback(async () => {
+    try {
+      setState(await getFullAccess());
+      setError('');
+    } catch (e: any) {
+      setError(e?.message || 'Could not load Full access mode');
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const toggle = async (enabled: boolean) => {
+    setBusy('toggle');
+    setError('');
+    try {
+      setState(await setFullAccess(enabled, enabled && sure));
+      if (!enabled) setSure(false);
+    } catch (e: any) {
+      setError(e?.message || 'Could not change Full access mode');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const addPassword = async () => {
+    const name = pwName.trim();
+    if (!name || !pwValue) return;
+    setBusy('vault');
+    setError('');
+    try {
+      setState(await updateVault({ action: 'set', name, value: pwValue }));
+      setPwName('');
+      setPwValue('');
+    } catch (e: any) {
+      setError(e?.message || 'Could not save the password');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const removePassword = async (name: string) => {
+    setBusy(`vault:${name}`);
+    setError('');
+    try {
+      setState(await updateVault({ action: 'remove', name }));
+    } catch (e: any) {
+      setError(e?.message || 'Could not remove the password');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const enabled = !!state?.enabled;
+  const inputCls = 'text-xs px-2 py-1.5 rounded-lg outline-none';
+  const inputStyle: React.CSSProperties = {
+    background: 'var(--color-bg-secondary)',
+    color: 'var(--color-text)',
+    border: '1px solid var(--color-border)',
+  };
+  const btnCls = 'px-2.5 py-1.5 rounded-lg text-[11px] cursor-pointer disabled:opacity-50';
+  const btnStyle: React.CSSProperties = {
+    background: 'var(--color-bg-tertiary)',
+    color: 'var(--color-text)',
+    border: '1px solid var(--color-border)',
+  };
+
+  return (
+    <>
+      {error && (
+        <div className="text-xs mb-2" style={{ color: 'var(--color-error)' }}>{error}</div>
+      )}
+      <div
+        className="rounded-lg p-3 mb-3 text-xs"
+        style={{
+          background: 'var(--color-bg-secondary)',
+          border: `1px solid ${enabled ? 'var(--color-error)' : 'var(--color-border)'}`,
+        }}
+      >
+        <div
+          className="font-medium mb-1"
+          style={{ color: enabled ? 'var(--color-error)' : 'var(--color-text)' }}
+        >
+          {enabled ? 'Full access mode is ON' : 'Full access mode is OFF'}
+        </div>
+        <div className="mb-1.5" style={{ color: 'var(--color-text-secondary)' }}>
+          With Full access mode on, Ultron can do all of this on this laptop without asking:
+        </div>
+        <ul className="list-disc pl-5 space-y-1" style={{ color: 'var(--color-text-secondary)' }}>
+          {(state?.warnings || []).map((w) => (
+            <li key={w}>{w}</li>
+          ))}
+        </ul>
+      </div>
+      {enabled ? (
+        <SettingRow
+          label="Turn off Full access mode"
+          description="Risky actions ask you first again, and shell and password tools stop."
+        >
+          <button
+            type="button"
+            onClick={() => void toggle(false)}
+            disabled={busy === 'toggle'}
+            className={btnCls}
+            style={btnStyle}
+          >
+            {busy === 'toggle' ? 'Turning off...' : 'Turn off'}
+          </button>
+        </SettingRow>
+      ) : (
+        <SettingRow
+          label="Enable Full access mode"
+          description="Read the warning list above before you turn this on."
+        >
+          <div className="flex flex-col items-end gap-1.5">
+            <label
+              className="flex items-center gap-1.5 text-xs cursor-pointer"
+              style={{ color: 'var(--color-text-secondary)' }}
+            >
+              <input
+                type="checkbox"
+                checked={sure}
+                onChange={(e) => setSure(e.target.checked)}
+              />
+              I read the warnings and I understand
+            </label>
+            <button
+              type="button"
+              onClick={() => void toggle(true)}
+              disabled={!state || !sure || busy === 'toggle'}
+              className={btnCls}
+              style={{ ...btnStyle, color: 'var(--color-error)' }}
+            >
+              {busy === 'toggle' ? 'Turning on...' : 'Turn on Full access mode'}
+            </button>
+          </div>
+        </SettingRow>
+      )}
+      <div className="py-3" style={{ borderBottom: '1px solid var(--color-border-subtle)' }}>
+        <div className="text-sm" style={{ color: 'var(--color-text)' }}>Saved passwords</div>
+        <div className="text-xs mt-0.5 mb-2" style={{ color: 'var(--color-text-tertiary)' }}>
+          Stored encrypted on this PC in Ultron's vault. Ultron reads them only when Full access mode is on.
+        </div>
+        {state && !state.vault_ready && (
+          <div className="text-xs mb-2" style={{ color: 'var(--color-error)' }}>
+            The vault needs the cryptography package. Install it with: uv sync --extra security-signing
+          </div>
+        )}
+        {!!state?.vault.length && (
+          <div className="flex flex-wrap gap-1.5 mb-2">
+            {state.vault.map((name) => (
+              <span
+                key={name}
+                className="flex items-center gap-1 px-2 py-1 rounded-md text-[11px]"
+                style={{ background: 'var(--color-bg-secondary)', color: 'var(--color-text-secondary)', border: '1px solid var(--color-border)' }}
+              >
+                {name}
+                <button
+                  type="button"
+                  onClick={() => void removePassword(name)}
+                  disabled={busy === `vault:${name}`}
+                  title={`Remove ${name}`}
+                  className="cursor-pointer"
+                  style={{ color: 'var(--color-error)' }}
+                >
+                  <Trash2 size={10} />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <input
+            aria-label="Password name"
+            value={pwName}
+            onChange={(e) => setPwName(e.target.value)}
+            placeholder="gmail"
+            className={`${inputCls} w-36`}
+            style={inputStyle}
+            autoComplete="off"
+          />
+          <input
+            aria-label="Password value"
+            type="password"
+            value={pwValue}
+            onChange={(e) => setPwValue(e.target.value)}
+            placeholder="password"
+            className={`${inputCls} w-48`}
+            style={inputStyle}
+            autoComplete="new-password"
+          />
+          <button
+            type="button"
+            className={btnCls}
+            style={btnStyle}
+            disabled={busy === 'vault' || !pwName.trim() || !pwValue}
+            onClick={() => void addPassword()}
+          >
+            {busy === 'vault' ? 'Saving' : 'Add password'}
+          </button>
+        </div>
+      </div>
+    </>
+  );
 }
 
 function CallAssistantSection() {
@@ -766,7 +985,7 @@ function CallAssistantSection() {
 
       <SettingRow
         label="Call model"
-        description="Cloud first falls back to local Ollama. Pick a local Ollama model to answer calls on this PC. Slow answers go to voicemail before Twilio times out."
+        description="Calls use the local Ollama model first. If Ollama is off or gives no answer, the cloud model is the backup. Pick a local Ollama model to answer calls on this PC. Slow answers go to voicemail before Twilio times out."
       >
         <select
           aria-label="Call model"
@@ -780,7 +999,7 @@ function CallAssistantSection() {
           className={`${inputCls} cursor-pointer max-w-[16rem]`}
           style={inputStyle}
         >
-          <option value="">Cloud first (auto local fallback)</option>
+          <option value="">Ollama first (cloud backup)</option>
           {models.map((m) => (
             <option key={m} value={m}>{m} (local)</option>
           ))}
@@ -1898,6 +2117,11 @@ export function SettingsPage() {
                 See the <a href="https://pixels-ux.github.io/OpenUltron/user-guide/tools/" target="_blank" rel="noopener noreferrer" style={{ color: 'var(--color-accent)' }}>documentation</a> for details.
               </div>
             )}
+          </Section>
+
+          {/* Full access mode */}
+          <Section title="Full access mode">
+            <FullAccessSection />
           </Section>
 
           {/* Call assistant */}

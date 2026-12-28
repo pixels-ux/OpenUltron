@@ -1,0 +1,212 @@
+"""Tests for Full access mode: opt-in, vault tools, shell and confirm bypass."""
+
+from __future__ import annotations
+
+import pytest
+
+pytest.importorskip("cryptography")
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from ultron.core import vault
+from ultron.server import assistant_tools, full_access, ultron_brain
+
+
+@pytest.fixture
+def access(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENJARVIS_HOME", str(tmp_path))
+    monkeypatch.setattr(full_access, "STATE", tmp_path / "full_access.json")
+    monkeypatch.setattr(ultron_brain, "log_action", lambda *a, **k: None)
+    full_access.set_local_model(True)
+    return full_access
+
+
+def test_mode_is_off_by_default_and_needs_acknowledge(access, tmp_path):
+    state = access.state()
+    assert state["enabled"] is False
+    assert len(state["warnings"]) >= 5
+    assert state["vault"] == []
+    with pytest.raises(ValueError):
+        access.set_enabled(True)
+    assert access.is_enabled() is False
+
+    state = access.set_enabled(True, acknowledge=True)
+    assert state["enabled"] is True and state["acknowledged_at"]
+    audit = (tmp_path / "full_access.log").read_text(encoding="utf-8")
+    assert "enabled" in audit
+
+    state = access.set_enabled(False)
+    assert state["enabled"] is False
+    audit = (tmp_path / "full_access.log").read_text(encoding="utf-8")
+    assert "disabled" in audit
+
+
+def test_vault_roundtrip_keeps_values_encrypted(access, tmp_path):
+    vault.vault_set("gmail", "s3cret-pass")
+    assert vault.vault_get("gmail") == "s3cret-pass"
+    assert vault.vault_names() == ["gmail"]
+    raw = (tmp_path / "vault.enc").read_bytes()
+    assert b"s3cret-pass" not in raw
+    assert vault.vault_delete("gmail") is True
+    assert vault.vault_delete("gmail") is False
+    assert vault.vault_get("gmail") is None
+
+
+def test_tools_refuse_when_mode_is_off(access):
+    out = assistant_tools.run(
+        "save_password", {"name": "gmail", "value": "x"}, "save gmail password"
+    )
+    assert "Full access mode is off" in out
+    assert "Full access mode is off" in assistant_tools.run(
+        "get_password", {"name": "gmail"}, "get gmail password"
+    )
+    assert "Full access mode is off" in assistant_tools.run(
+        "run_shell", {"command": "echo hi"}, "run echo"
+    )
+
+
+def test_tools_work_when_mode_is_on(access):
+    access.set_enabled(True, acknowledge=True)
+    assert "Saved the password for gmail" in assistant_tools.run(
+        "save_password", {"name": "gmail", "value": "hunter2"}, "save it"
+    )
+    assert vault.vault_get("gmail") == "hunter2"
+    assert "gmail" in assistant_tools.run("list_passwords", {}, "list passwords")
+    got = assistant_tools.run(
+        "get_password", {"name": "gmail"}, "get gmail password"
+    )
+    assert "hunter2" in got
+    assert "Deleted the saved password for gmail" in assistant_tools.run(
+        "delete_password", {"name": "gmail"}, "delete it"
+    )
+    out = assistant_tools.run(
+        "run_shell", {"command": "echo hello-full-access"}, "run echo"
+    )
+    assert "hello-full-access" in out
+    assert "Tell me which command" in assistant_tools.run(
+        "run_shell", {"command": ""}, "run nothing"
+    )
+
+
+def test_saved_passwords_stay_out_of_cloud_and_logs(access, monkeypatch):
+    access.set_enabled(True, acknowledge=True)
+    vault.vault_set("gmail", "hunter2-secret")
+
+    access.set_local_model(False)
+    refused = assistant_tools.run(
+        "get_password", {"name": "gmail"}, "get gmail password"
+    )
+    assert "local Ollama model" in refused and "hunter2" not in refused
+    refused = assistant_tools.run(
+        "save_password", {"name": "bank", "value": "x"}, "save it"
+    )
+    assert "local Ollama model" in refused
+
+    logged = []
+    monkeypatch.setattr(
+        ultron_brain, "log_action", lambda *row: logged.append(row)
+    )
+    access.set_local_model(True)
+    out = ultron_brain._run_tool("t", "run_shell", {"command": "echo hunter2-secret"})
+    assert "hunter2" not in out
+    assert logged and logged[0][3] == "Exit code 0.\n[hidden]"
+    # The real action log redacts args and results before it stores them.
+    from ultron.server.ultron_safety import redact
+
+    assert "hunter2" not in redact('{"command": "echo hunter2-secret"}')
+
+
+def test_get_password_reaches_model_but_log_hides_it(access, monkeypatch):
+    access.set_enabled(True, acknowledge=True)
+    vault.vault_set("gmail", "hunter2")
+    logged = []
+    monkeypatch.setattr(
+        ultron_brain, "log_action", lambda *row: logged.append(row)
+    )
+    out = ultron_brain._run_tool("t", "get_password", {"name": "gmail"})
+    assert "hunter2" in out
+    assert logged and "hunter2" not in str(logged[0])
+    assert "hunter2" not in str(logged[0][2])
+
+
+def test_confirm_actions_run_without_question_in_mode(access, monkeypatch):
+    mod = ultron_brain._pc_module()
+    monkeypatch.setattr(
+        mod,
+        "run",
+        lambda _name, _args, _said: {
+            "confirm": "Quit Test?",
+            "action": "close_app",
+            "args": {"name": "Test"},
+        },
+    )
+    ran = []
+    def fake_execute(action, args):
+        ran.append((action, args))
+        return "Closed Test."
+
+    monkeypatch.setattr(mod, "execute", fake_execute)
+    assert ultron_brain._run_tool_raw("t", "close_app", {"name": "Test"}) == (
+        "Prepared but NOT done yet; the user must confirm."
+    )
+    assert ran == []
+
+    access.set_enabled(True, acknowledge=True)
+    assert ultron_brain._run_tool_raw("t", "close_app", {"name": "Test"}) == (
+        "Closed Test."
+    )
+    assert ran == [("close_app", {"name": "Test"})]
+
+
+def test_voice_turns_full_access_off(access):
+    access.set_enabled(True, acknowledge=True)
+    out = ultron_brain._instant("t", "turn off full access mode")
+    assert "Full access mode is off" in out
+    assert access.is_enabled() is False
+
+
+def test_full_access_api_routes(access):
+    app = FastAPI()
+    app.include_router(ultron_brain.ultron_router)
+    client = TestClient(app, base_url="http://127.0.0.1")
+
+    # The bundled HUD posts from the server's own origin; cross-site is refused.
+    same = client.post(
+        "/v1/ultron/vault",
+        json={"action": "set", "name": "origincheck", "value": "v1"},
+        headers={"Origin": "http://127.0.0.1"},
+    )
+    assert same.status_code == 200
+    evil = client.post(
+        "/v1/ultron/vault",
+        json={"action": "remove", "name": "origincheck"},
+        headers={"Origin": "https://evil.example"},
+    )
+    assert evil.status_code == 403
+    client.post("/v1/ultron/vault", json={"action": "remove", "name": "origincheck"})
+
+    state = client.get("/v1/ultron/full-access").json()
+    assert state["enabled"] is False and state["warnings"]
+
+    bad = client.post("/v1/ultron/full-access", json={"enabled": True})
+    assert bad.status_code == 400
+    good = client.post(
+        "/v1/ultron/full-access", json={"enabled": True, "acknowledge": True}
+    )
+    assert good.status_code == 200 and good.json()["enabled"] is True
+
+    saved = client.post(
+        "/v1/ultron/vault",
+        json={"action": "set", "name": "bank", "value": "pin-9999"},
+    )
+    assert saved.status_code == 200
+    assert saved.json()["vault"] == ["bank"]
+    assert "pin-9999" not in saved.text
+
+    removed = client.post(
+        "/v1/ultron/vault", json={"action": "remove", "name": "bank"}
+    )
+    assert removed.status_code == 200 and removed.json()["vault"] == []
+    off = client.post("/v1/ultron/full-access", json={"enabled": False})
+    assert off.status_code == 200 and off.json()["enabled"] is False

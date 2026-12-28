@@ -83,10 +83,24 @@ def _env_secrets() -> list[str]:
     )
 
 
+def _vault_secrets() -> list[str]:
+    """Saved password values, so they never show up in tool results or logs."""
+    try:
+        from ultron.core import vault
+
+        return sorted(
+            {v for v in vault.load_vault().values() if len(v.strip()) >= 4},
+            key=len,
+            reverse=True,
+        )
+    except Exception:
+        return []
+
+
 def redact(text: str) -> str:
     if not text:
         return text
-    for value in _env_secrets():
+    for value in (*_env_secrets(), *_vault_secrets()):
         text = text.replace(value, HIDDEN)
     for pat in _PATTERNS:
         text = pat.sub(HIDDEN, text)

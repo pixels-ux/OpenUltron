@@ -1397,3 +1397,40 @@ export async function getCallRecording(callSid: string): Promise<Blob> {
   }
   return res.blob();
 }
+
+export interface FullAccessState {
+  enabled: boolean;
+  acknowledged_at: string;
+  warnings: string[];
+  vault: string[];
+  vault_ready: boolean;
+}
+
+async function fullAccessRequest(path: string, init?: RequestInit): Promise<FullAccessState> {
+  const res = await apiFetch(path, init);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error((data as { detail?: string })?.detail || 'Full access request failed');
+  }
+  return data as FullAccessState;
+}
+
+export const getFullAccess = () => fullAccessRequest('/v1/ultron/full-access');
+
+export const setFullAccess = (enabled: boolean, acknowledge = false) =>
+  fullAccessRequest('/v1/ultron/full-access', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled, acknowledge }),
+  });
+
+export const updateVault = (payload: {
+  action: 'set' | 'remove';
+  name: string;
+  value?: string;
+}) =>
+  fullAccessRequest('/v1/ultron/vault', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });

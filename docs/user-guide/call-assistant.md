@@ -32,8 +32,9 @@ and Windows because the server does the call work.
    - Set **Owner name**, **Greeting** and **Voicemail prompt** if you want
      your own words.
    - Paste the tunnel address into **Public URL** and click **Save**.
-   - Pick a local Ollama model in **Call model** to answer on this PC, or keep
-     Cloud first (it falls back to Ollama).
+   - Calls answer with the local Ollama model on this PC by default. Keep
+     **Ollama first (cloud backup)**, or pick a different local model in
+     **Call model**. If Ollama is off, the cloud model answers as the backup.
    - Pick a **Voice** (for example Aditi for en-IN, or Matthew for en-US).
    - Add contacts under **Contacts**, for example `mummy` and `+919876543210`
      (always with the country code).
@@ -97,8 +98,35 @@ WhatsApp Web (`https://web.whatsapp.com`) in the default browser instead. That
 works when you are already logged in to WhatsApp Web in that browser. Say
 "open WhatsApp Web" to go straight to the browser.
 
+## No Twilio account
+
+Twilio Voice is a paid service. A real phone call needs some phone service
+with an account. Ultron has no way to place a real call with no account and
+no keys.
+
+Without Twilio keys, "call mummy" still helps: Ultron opens the WhatsApp chat
+with that number (`https://wa.me/<number>`). If WhatsApp Desktop is installed
+it opens the app; otherwise it opens WhatsApp Web in the default browser,
+where you are logged in. You press the voice call button there. Ultron cannot
+join a WhatsApp voice call and cannot hear the answer, so it asks you what
+was said. Tell Ultron the facts after the call and it can remember them.
+
+You can test the whole call and voicemail flow for free, with no account, by
+starting the server with any local test token and running the signed webhook
+simulation:
+
+```bash
+TWILIO_AUTH_TOKEN=local-test-token .venv/bin/python scripts/test_call_assistant.py simulate
+```
+
+Start the server with the same `TWILIO_AUTH_TOKEN=local-test-token` value.
+
 ## How it works
 
+- **Answer model**: calls use the local Ollama model first (`ULTRON_CALL_MODEL`
+  overrides the default local model). The cloud model answers only when no
+  model was chosen and Ollama fails or gives no text. Pick a model in
+  **Call model** to use that model and no cloud backup.
 - **Answer time limit**: the brain gets 8 seconds by default
   (`ULTRON_CALL_ANSWER_TIMEOUT`, 1 to 12 seconds) so the reply arrives before
   Twilio's about 15 second limit. A slow or failed brain falls back to

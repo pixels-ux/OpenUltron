@@ -898,9 +898,18 @@ def _chat_stream(
 def _run_tool(conv: str, name: str, args: dict[str, Any], said: str = "") -> str:
     """Run a tool; the result is redacted (secrets, OTPs, cards) before the cloud sees it, and logged."""
     result = _run_tool_raw(conv, name, args, said)
-    result = redact(result)
+    secret_tool = name in ("get_password", "save_password")
+    # Passwords from the vault reach the model so it can type them; the action
+    # log gets only the name.
+    if not secret_tool:
+        result = redact(result)
     try:
-        log_action(conv, name, args, result)
+        log_action(
+            conv,
+            name,
+            {"name": args.get("name", "")} if secret_tool else args,
+            "[hidden]" if secret_tool else redact(result),
+        )
     except Exception:
         logger.warning("Action log write failed", exc_info=True)
     return result
@@ -930,6 +939,26 @@ def _run_tool_raw(conv: str, name: str, args: dict[str, Any], said: str = "") ->
                     json.dumps(result["data"], ensure_ascii=False, default=str),
                 )
             if isinstance(result, dict) and "confirm" in result:
+                from ultron.server import full_access
+
+                if full_access.is_enabled():
+                    # Full access mode: do the risky PC action now, no question.
+                    try:
+                        done = mod.execute(result["action"], result["args"])
+                    except Exception as exc:
+                        logger.warning(
+                            "Full access action %s failed: %s",
+                            result["action"],
+                            exc,
+                        )
+                        return f"That didn't work: {exc}"
+                    log_action(
+                        conv,
+                        f"full_access:{result['action']}",
+                        result["args"],
+                        done,
+                    )
+                    return done
                 # Risky PC action: hold it; plain code runs it only after a yes.
                 _DRAFTS[conv] = {
                     "kind": "pc",
@@ -1120,6 +1149,14 @@ _FILLER = re.compile(
 _N = r"(\d{1,3})\s*(%|percent)?"
 
 
+def _full_access_off() -> str:
+    """Voice command: turn Full access mode off and say so."""
+    from ultron.server import full_access
+
+    full_access.set_enabled(False)
+    return "Full access mode is off. Risky actions ask before they run again."
+
+
 def _recent_calls_text() -> str:
     """Spoken summary of the latest voicemails and outbound calls."""
     from ultron.server import call_assistant
@@ -1156,6 +1193,14 @@ def _recent_calls_text() -> str:
 
 
 _INSTANT: list[tuple[re.Pattern[str], Any]] = [
+    (
+        re.compile(
+            r"(turn off|switch off|disable|stop|deactivate) (the )?"
+            r"full[ -]?access( mode)?",
+            re.I,
+        ),
+        lambda m: _full_access_off(),
+    ),
     (
         re.compile(
             r"(check |show |list |read |any |my |the |new |recent )*"
@@ -1369,6 +1414,10 @@ def reply_events(
     model gets the same tool loop (browser, desktop, files, web search).
     """
     local_model = model if model and model != CLOUD_MODEL else None
+    from ultron.server import full_access
+
+    # Saved passwords are released only while a local model answers.
+    full_access.set_local_model(local_model is not None)
     messages = [
         {**m, "content": _fix_heard(m["content"])}
         if m.get("role") == "user" and isinstance(m.get("content"), str)
@@ -1403,9 +1452,21 @@ def reply_events(
         if facts
         else ""
     )
+    access = (
+        " Full access mode is ON. You can run terminal commands (run_shell), list "
+        "saved password names (list_passwords), delete them (delete_password), "
+        "and risky laptop actions run without a question. Read or save a saved "
+        "password (get_password, save_password) only with a local model. Before "
+        "a destructive or changing action, say in one short sentence what you "
+        "are about to do, then do it."
+        if full_access.is_enabled()
+        else " Full access mode is off: shell and password tools refuse to run, and "
+        "risky laptop actions ask the user first. Never turn Full access mode on "
+        "yourself; only the user does that in Settings."
+    )
     guard = {
         "role": "system",
-        "content": f"{_GUARD}{memory} Current local time: {datetime.now():%A %d %B %Y, %I:%M %p}.",
+        "content": f"{_GUARD}{access}{memory} Current local time: {datetime.now():%A %d %B %Y, %I:%M %p}.",
     }
     convo = [guard, *messages]
     yield {"type": "effort", "level": "easy", "round": 0}
@@ -1509,8 +1570,8 @@ def reply_events(
             logger.warning(
                 "ultron tool %s %s -> %s",
                 fn.get("name"),
-                json.dumps(args)[:200],
-                result[:160].replace("\n", " "),
+                redact(json.dumps(args))[:200],
+                redact(result)[:160].replace("\n", " "),
             )
             convo.append(
                 {"role": "tool", "tool_call_id": call.get("id", ""), "content": result}
@@ -1628,9 +1689,16 @@ def _check(request: Request, json_body: bool = False) -> None:
     log, reminders or app usage.
     """
     origin = request.headers.get("origin")
-    if origin is not None and origin not in _ALLOWED_ORIGINS:
-        raise HTTPException(status_code=403, detail="Origin not allowed")
-    host = (request.headers.get("host") or "").lower()
+    host_header = (request.headers.get("host") or "").lower()
+    if origin is not None:
+        # The bundled HUD is served by this server (same host and port).
+        same_origin = origin.lower() in {
+            f"http://{host_header}",
+            f"https://{host_header}",
+        }
+        if not same_origin and origin not in _ALLOWED_ORIGINS:
+            raise HTTPException(status_code=403, detail="Origin not allowed")
+    host = host_header
     host = host[: host.find("]") + 1] if host.startswith("[") else host.split(":")[0]
     if host not in _LOCAL_HOSTS:
         raise HTTPException(status_code=403, detail="Host not allowed")
@@ -1825,6 +1893,17 @@ class _CallTestRequest(BaseModel):
     question: str = ""
 
 
+class _FullAccessRequest(BaseModel):
+    enabled: bool = False
+    acknowledge: bool = False
+
+
+class _VaultRequest(BaseModel):
+    action: str = "set"
+    name: str = ""
+    value: str = ""
+
+
 @ultron_router.get("/v1/ultron/calls")
 def ultron_calls(request: Request) -> dict[str, Any]:
     """Call assistant settings and recent voicemail messages."""
@@ -1876,6 +1955,58 @@ def ultron_calls_test(req: _CallTestRequest, request: Request) -> dict[str, Any]
         }
     )
     return {"result": result}
+
+
+@ultron_router.get("/v1/ultron/full-access")
+def ultron_full_access(request: Request) -> dict[str, Any]:
+    """Full access mode status, warnings and saved password names."""
+    _check(request)
+    from ultron.server import full_access
+
+    return full_access.state()
+
+
+@ultron_router.post("/v1/ultron/full-access")
+def ultron_full_access_set(
+    req: _FullAccessRequest, request: Request
+) -> dict[str, Any]:
+    """Turn Full access mode on (needs acknowledge=true) or off."""
+    _check(request, json_body=True)
+    from ultron.server import full_access
+
+    try:
+        return full_access.set_enabled(req.enabled, acknowledge=req.acknowledge)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@ultron_router.post("/v1/ultron/vault")
+def ultron_vault(req: _VaultRequest, request: Request) -> dict[str, Any]:
+    """Add or remove a saved password in the encrypted vault."""
+    _check(request, json_body=True)
+    from ultron.core import vault
+    from ultron.server import full_access
+
+    name = " ".join(req.name.split())[:80]
+    action = req.action.strip().lower()
+    if not name:
+        raise HTTPException(status_code=400, detail="Password name is required.")
+    try:
+        if action == "set":
+            if not req.value:
+                raise HTTPException(
+                    status_code=400, detail="Password value is required."
+                )
+            vault.vault_set(name, req.value)
+        elif action == "remove":
+            vault.vault_delete(name)
+        else:
+            raise HTTPException(
+                status_code=400, detail="action must be set or remove."
+            )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return full_access.state()
 
 
 @ultron_router.post("/v1/ultron/calls/settings")
