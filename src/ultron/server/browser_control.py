@@ -23,6 +23,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
@@ -130,6 +131,7 @@ TOOLS = [
             "name": "browser_login",
             "description": (
                 "Fill a saved login on the current sign-in page: type the saved email or username and the saved password. "
+                "If the page asks for the email first, it fills the email, clicks Next or Continue, then fills the password on the next page. "
                 "Works when Full access mode or the saved-logins permission is on. The password is never shown to you or written to logs. "
                 "Use list_passwords to see saved names. Pass username_field and password_field if their labels are unusual."
             ),
@@ -516,6 +518,109 @@ def _locate(page: Any, text: str) -> Any:
 # -- tools ------------------------------------------------------------------------
 
 
+_NEXT_BUTTON = re.compile(
+    r"^\s*(next|continue|go on|proceed)(\s*[→>›»])?\s*$", re.I
+)
+
+
+def _find_username_field(page: Any, username_field: str, recipe: Any) -> Any:
+    """Find the email or username box; accept explicit labels and recipes."""
+    patterns: list[re.Pattern[str]] = []
+    if username_field:
+        patterns.append(re.compile(re.escape(username_field), re.I))
+    else:
+        patterns.append(
+            re.compile(r"e[- ]?mail|username|user id|phone|login", re.I)
+        )
+        if recipe:
+            patterns += [
+                re.compile(re.escape(label), re.I)
+                for label in recipe.get("username_labels", [])
+            ]
+    for pat in patterns:
+        for cand in (
+            page.get_by_label(pat),
+            page.get_by_placeholder(pat),
+            page.get_by_role("textbox", name=pat),
+            page.get_by_role("combobox", name=pat),
+        ):
+            if cand.count():
+                return cand.first
+    if not username_field:
+        for cand in (
+            page.locator('input[type="email"]'),
+            page.locator('input[autocomplete="username"]'),
+        ):
+            if cand.count():
+                return cand.first
+    return None
+
+
+def _find_password_field(page: Any, password_field: str, recipe: Any) -> Any:
+    """Find the visible password box on the current page."""
+    if password_field:
+        pat = re.compile(re.escape(password_field), re.I)
+        for cand in (
+            page.get_by_label(pat),
+            page.get_by_placeholder(pat),
+            page.get_by_role("textbox", name=pat),
+        ):
+            if cand.count():
+                return cand.first
+    elif recipe:
+        for label in recipe.get("password_labels", []):
+            pat = re.compile(re.escape(label), re.I)
+            for cand in (
+                page.get_by_label(pat),
+                page.get_by_placeholder(pat),
+            ):
+                if cand.count():
+                    return cand.first
+    box = page.locator('input[type="password"]:visible')
+    if box.count():
+        return box.first
+    return None
+
+
+def _find_next_button(page: Any) -> Any:
+    """Find an exact Next/Continue button, never a social sign-in button."""
+    for role in ("button", "link"):
+        try:
+            loc = page.get_by_role(role, name=_NEXT_BUTTON)
+            if loc.count():
+                return loc.first
+        except Exception:
+            continue
+    return None
+
+
+def _wait_after_next(page: Any) -> None:
+    try:
+        page.wait_for_load_state("domcontentloaded", timeout=15000)
+    except Exception:
+        pass
+
+
+def _wait_for_login_field(
+    page: Any, finder: Callable[[], Any], timeout: float = 10.0
+) -> Any:
+    """Wait for the next step to show its field (navigation or in-page swap)."""
+    end = time.monotonic() + timeout
+    while True:
+        try:
+            found = finder()
+        except Exception:
+            found = None
+        if found is not None:
+            return found
+        if time.monotonic() >= end:
+            return None
+        try:
+            page.wait_for_timeout(200)
+        except Exception:
+            time.sleep(0.2)
+
+
 def _error(exc: Exception) -> str:
     """A clear reply for a browser failure instead of a crash."""
     lines = str(exc).strip().splitlines()
@@ -811,98 +916,80 @@ def _run(name: str, args: dict[str, Any], said: str) -> Any:
                     "browser_sign_in to open a normal Chrome window, then call "
                     "browser_check_login after the user closes it."
                 )
-            pw = None
-            if password_field:
-                pat = re.compile(re.escape(password_field), re.I)
-                for cand in (
-                    page.get_by_label(pat),
-                    page.get_by_placeholder(pat),
-                    page.get_by_role("textbox", name=pat),
-                ):
-                    if cand.count():
-                        pw = cand.first
-                        break
-            elif recipe:
-                for label in recipe.get("password_labels", []):
-                    pat = re.compile(re.escape(label), re.I)
-                    for cand in (
-                        page.get_by_label(pat),
-                        page.get_by_placeholder(pat),
-                    ):
-                        if cand.count():
-                            pw = cand.first
-                            break
-                    if pw is not None:
-                        break
-            if pw is None:
-                box = page.locator('input[type="password"]')
-                if box.count():
-                    pw = box.first
-            if pw is None:
+            pw = _find_password_field(page, password_field, recipe)
+            email = (
+                _find_username_field(page, username_field, recipe)
+                if username
+                else None
+            )
+            if pw is not None:
+                if email is not None:
+                    email.fill(username)
+                pw.fill(secret)
+                if press_enter:
+                    pw.press("Enter")
+                if username and email is None:
+                    login_history.record(
+                        key, page_url, "partial", "email box not found"
+                    )
+                    return (
+                        f"Typed the saved password for {key}. I couldn't find the "
+                        "email box, so fill your email yourself."
+                    )
+                if username:
+                    login_history.record(
+                        key, page_url, "filled", "email and password"
+                    )
+                    return f"Filled the saved email and password for {key}."
+                login_history.record(key, page_url, "filled", "password")
+                return f"Typed the saved password for {key}."
+
+            # Two-step sign-in: fill the email, click Next, then find the
+            # password box on the next page.
+            if not username or email is None:
                 return (
                     "I couldn't find the password field on this page. Open the "
                     "sign-in page first, then try again."
                 )
-            email = None
-            if username:
-                if username_field:
-                    pat = re.compile(re.escape(username_field), re.I)
-                    for cand in (
-                        page.get_by_label(pat),
-                        page.get_by_placeholder(pat),
-                        page.get_by_role("textbox", name=pat),
-                        page.get_by_role("combobox", name=pat),
-                    ):
-                        if cand.count():
-                            email = cand.first
-                            break
-                else:
-                    user_patterns = [
-                        re.compile(
-                            r"e[- ]?mail|username|user id|phone|login", re.I
-                        )
-                    ]
-                    if recipe:
-                        user_patterns += [
-                            re.compile(re.escape(label), re.I)
-                            for label in recipe.get("username_labels", [])
-                        ]
-                    for pat in user_patterns:
-                        for cand in (
-                            page.get_by_label(pat),
-                            page.get_by_placeholder(pat),
-                            page.get_by_role("textbox", name=pat),
-                            page.get_by_role("combobox", name=pat),
-                        ):
-                            if cand.count():
-                                email = cand.first
-                                break
-                        if email is not None:
-                            break
-                    if email is None:
-                        for cand in (
-                            page.locator('input[type="email"]'),
-                            page.locator('input[autocomplete="username"]'),
-                        ):
-                            if cand.count():
-                                email = cand.first
-                                break
-                if email is not None:
-                    email.fill(username)
+            email.fill(username)
+            next_button = _find_next_button(page)
+            if next_button is None:
+                login_history.record(
+                    key, page_url, "partial", "email filled; Next button not found"
+                )
+                return (
+                    f"Filled the saved email for {key}, but I couldn't find a "
+                    "Next button on this page. Click Next yourself, then ask me "
+                    "to fill the password."
+                )
+            next_button.click(timeout=10000)
+            _wait_after_next(page)
+            pw = _wait_for_login_field(
+                page, lambda: _find_password_field(page, password_field, recipe)
+            )
+            final_url = getattr(page, "url", "") or page_url
+            if pw is None:
+                login_history.record(
+                    key,
+                    final_url,
+                    "partial",
+                    "email filled; password box not found after Next",
+                )
+                return (
+                    f"Filled the saved email for {key} and clicked Next, but I "
+                    "couldn't find the password box on the next page. Finish "
+                    "that step yourself, or pass password_field."
+                )
             pw.fill(secret)
             if press_enter:
                 pw.press("Enter")
-            if username and email is None:
-                login_history.record(key, page_url, "partial", "email box not found")
-                return (
-                    f"Typed the saved password for {key}. I couldn't find the "
-                    "email box, so fill your email yourself."
-                )
-            if username:
-                login_history.record(key, page_url, "filled", "email and password")
-                return f"Filled the saved email and password for {key}."
-            login_history.record(key, page_url, "filled", "password")
-            return f"Typed the saved password for {key}."
+            login_history.record(
+                key, final_url, "filled", "email, Next and password"
+            )
+            return (
+                f"Filled the saved email for {key}, clicked Next, and filled "
+                "the saved password on the next page."
+            )
 
         return _w().call(login)
 

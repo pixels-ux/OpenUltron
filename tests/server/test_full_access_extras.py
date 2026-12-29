@@ -338,6 +338,80 @@ class _Worker:
         return fn(self)
 
 
+class _StepLocator:
+    def __init__(self, page, kind, count=1):
+        self.page = page
+        self.kind = kind
+        self._count = count
+
+    @property
+    def first(self):
+        return self
+
+    def count(self):
+        return self._count
+
+    def fill(self, text):
+        if not self._count:
+            raise AssertionError("filled an empty locator")
+        self.page.filled.append(text)
+
+    def press(self, key):
+        if not self._count:
+            raise AssertionError("pressed an empty locator")
+        self.page.pressed.append(key)
+
+    def click(self, timeout=None):
+        if not self._count:
+            raise AssertionError("clicked an empty locator")
+        self.page.clicks.append(self.kind)
+        self.page.step = 2
+        self.page.url = "https://login.live.com/password"
+
+
+class _TwoStepPage:
+    def __init__(self, next_button=True):
+        self.url = "https://login.live.com/"
+        self.step = 1
+        self.next_button = next_button
+        self.filled = []
+        self.pressed = []
+        self.clicks = []
+
+    def get_by_label(self, pattern):
+        low = pattern.pattern.lower()
+        if self.step == 1 and "mail" in low:
+            return _StepLocator(self, "email")
+        if self.step == 2 and "password" in low:
+            return _StepLocator(self, "password")
+        return _StepLocator(self, "", 0)
+
+    def get_by_placeholder(self, pattern):
+        return _StepLocator(self, "", 0)
+
+    def get_by_role(self, role, name=None, **kwargs):
+        low = getattr(name, "pattern", str(name or "")).lower()
+        if (
+            role == "button"
+            and self.step == 1
+            and self.next_button
+            and "next" in low
+        ):
+            return _StepLocator(self, "Next")
+        return _StepLocator(self, "", 0)
+
+    def locator(self, selector):
+        if self.step == 2 and "password" in selector:
+            return _StepLocator(self, "password")
+        return _StepLocator(self, "", 0)
+
+    def wait_for_load_state(self, *args, **kwargs):
+        return None
+
+    def wait_for_timeout(self, ms):
+        return None
+
+
 def test_saved_logins_permission_alone_allows_browser_login(isolated, monkeypatch):
     from ultron.server import browser_control
 
@@ -369,6 +443,56 @@ def test_browser_login_google_manual_block(isolated, monkeypatch):
     assert "browser_sign_in" in out
     assert page.filled == []
     assert login_history.recent(1)[0]["result"] == "blocked"
+
+
+def test_browser_login_two_step_fills_email_clicks_next_then_password(
+    isolated, monkeypatch
+):
+    from ultron.server import browser_control
+
+    vault.vault_set_login(
+        "outlook", "you@outlook.com", "s3cret-pass", "https://login.live.com"
+    )
+    full_access.set_enabled(True, acknowledge=True)
+    page = _TwoStepPage()
+    monkeypatch.setattr(browser_control, "_w", lambda: _Worker(page))
+
+    out = browser_control.run(
+        "browser_login", {"name": "outlook", "press_enter": True}, "log in"
+    )
+    assert "Filled the saved email for outlook, clicked Next" in out
+    assert "filled the saved password on the next page" in out
+    assert page.clicks == ["Next"]
+    assert page.filled == ["you@outlook.com", "s3cret-pass"]
+    assert page.pressed == ["Enter"]
+    entry = login_history.recent(1)[0]
+    assert entry["result"] == "filled"
+    assert entry["detail"] == "email, Next and password"
+    assert "s3cret-pass" not in out and "you@outlook.com" not in out
+    assert "s3cret-pass" not in str(entry)
+
+
+def test_browser_login_two_step_without_next_button_is_clear(
+    isolated, monkeypatch
+):
+    from ultron.server import browser_control
+
+    vault.vault_set_login(
+        "outlook", "you@outlook.com", "s3cret-pass", "https://login.live.com"
+    )
+    full_access.set_enabled(True, acknowledge=True)
+    page = _TwoStepPage(next_button=False)
+    monkeypatch.setattr(browser_control, "_w", lambda: _Worker(page))
+
+    out = browser_control.run("browser_login", {"name": "outlook"}, "log in")
+    assert "Filled the saved email for outlook" in out
+    assert "couldn't find a Next button" in out
+    assert page.filled == ["you@outlook.com"]
+    assert page.clicks == []
+    entry = login_history.recent(1)[0]
+    assert entry["result"] == "partial"
+    assert entry["detail"] == "email filled; Next button not found"
+    assert "s3cret-pass" not in out and "s3cret-pass" not in str(entry)
 
 
 def test_browser_launch_uses_system_cookie_store(isolated):
