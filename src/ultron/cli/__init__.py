@@ -116,13 +116,13 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     from ultron.cli.gateway_cmd import gateway
     from ultron.cli.gui_cmd import gui
     from ultron.cli.host_cmd import host
-    from ultron.cli.orbit_cmd import orbit
     from ultron.cli.init_cmd import init
     from ultron.cli.memory_cmd import memory
     from ultron.cli.mine_cmd import mine
     from ultron.cli.model import model
     from ultron.cli.operators_cmd import operators
     from ultron.cli.optimize_cmd import optimize_group
+    from ultron.cli.orbit_cmd import orbit
     from ultron.cli.pearl_cmd import pearl
     from ultron.cli.quickstart_cmd import quickstart
     from ultron.cli.registry_cmd import registry

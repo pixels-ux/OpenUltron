@@ -39,6 +39,7 @@ import {
   isTauri,
   getCallAssistant,
   getCallModels,
+  fetchModels,
   getCallRecording,
   markCallHeard,
   saveCallAssistantSettings,
@@ -59,21 +60,24 @@ import { isAutoUpdateDisabled, setAutoUpdateDisabled } from '../components/Deskt
 const CLOUD_KEY_STATUS_CHANGED = 'openjarvis-cloud-key-status-changed';
 
 function OllamaModelList() {
-  const [models, setModels] = useState<Array<{ name: string; size: number }>>([]);
+  const [models, setModels] = useState<string[]>([]);
   useEffect(() => {
-    fetch('http://localhost:11434/api/tags')
-      .then(r => r.json())
-      .then(data => setModels((data.models || []).map((m: any) => ({ name: m.name, size: m.size }))))
-      .catch(() => setModels([]));
+    let active = true;
+    // The browser cannot call Ollama on port 11434 directly (CSP and CORS).
+    // The local server lists the models for it.
+    fetchModels()
+      .then(list => { if (active) setModels(list.map(m => m.id).filter(Boolean)); })
+      .catch(() => { if (active) setModels([]); });
+    return () => { active = false; };
   }, []);
   if (models.length === 0) return <span className="text-xs" style={{ color: 'var(--color-text-tertiary)' }}>No models loaded</span>;
   return (
     <div className="flex flex-wrap gap-1">
-      {models.map(m => (
-        <span key={m.name} className="flex items-center gap-1 px-2 py-0.5 rounded text-[10px]"
+      {models.map(name => (
+        <span key={name} className="flex items-center gap-1 px-2 py-0.5 rounded text-[10px]"
           style={{ background: 'var(--color-bg-tertiary)', color: 'var(--color-text)' }}>
           <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--color-success)', display: 'inline-block' }} />
-          {m.name} ({(m.size / 1e9).toFixed(1)} GB)
+          {name}
         </span>
       ))}
     </div>

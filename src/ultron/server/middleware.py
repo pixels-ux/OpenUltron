@@ -51,15 +51,20 @@ def create_security_middleware() -> Any:
                 "camera=(), microphone=(self), geolocation=()"
             )
             # media-src blob: lets the UI play synthesized speech, which arrives
-            # as a blob URL; default-src alone refused it.
-            response.headers["Content-Security-Policy"] = (
-                "default-src 'self' 'unsafe-inline' 'unsafe-eval'; "
-                "media-src 'self' blob:"
-            )
+            # as a blob URL; default-src alone refused it. data: fonts and inline
+            # SVG images come from the bundled CSS, so allow them too.
+            response.headers["Content-Security-Policy"] = _CSP
             return response
 
     return SecurityHeadersMiddleware
 
+
+_CSP = (
+    "default-src 'self' 'unsafe-inline' 'unsafe-eval'; "
+    "media-src 'self' blob:; "
+    "font-src 'self' data:; "
+    "img-src 'self' data: blob:"
+)
 
 # Also export the header values as constants for testing
 SECURITY_HEADERS = {
@@ -69,7 +74,5 @@ SECURITY_HEADERS = {
     "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
     "Referrer-Policy": "strict-origin-when-cross-origin",
     "Permissions-Policy": "camera=(), microphone=(self), geolocation=()",
-    "Content-Security-Policy": (
-        "default-src 'self' 'unsafe-inline' 'unsafe-eval'; media-src 'self' blob:"
-    ),
+    "Content-Security-Policy": _CSP,
 }

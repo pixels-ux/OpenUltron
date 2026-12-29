@@ -1253,6 +1253,43 @@ async def pull_model(request: Request):
     return {"status": "ok", "model": model_name}
 
 
+@router.post("/v1/models/preload")
+async def preload_model(request: Request):
+    """Load an Ollama model into memory with an empty prompt."""
+    body = await request.json()
+    model_name = str(body.get("model", "")).strip()
+    if not model_name:
+        raise HTTPException(status_code=400, detail="'model' field is required")
+
+    import httpx as _httpx
+
+    from ultron.server.cloud_router import _ollama_host, is_cloud_model
+
+    if is_cloud_model(model_name):
+        return {"status": "skipped", "model": model_name}
+
+    engine = request.app.state.engine
+    host = getattr(engine, "_host", "")
+    if not isinstance(host, str) or not host:
+        host = _ollama_host()
+    try:
+        async with _httpx.AsyncClient(base_url=host, timeout=120.0) as client:
+            resp = await client.post(
+                "/api/generate",
+                json={"model": model_name, "prompt": "", "keep_alive": "5m"},
+            )
+        resp.raise_for_status()
+    except (_httpx.ConnectError, _httpx.TimeoutException) as exc:
+        raise HTTPException(status_code=502, detail=f"Ollama unreachable: {exc}")
+    except _httpx.HTTPStatusError as exc:
+        raise HTTPException(
+            status_code=exc.response.status_code,
+            detail=f"Ollama error: {exc.response.text[:300]}",
+        )
+
+    return {"status": "ok", "model": model_name}
+
+
 @router.delete("/v1/models/{model_name:path}")
 async def delete_model(model_name: str, request: Request):
     """Delete a model from Ollama."""

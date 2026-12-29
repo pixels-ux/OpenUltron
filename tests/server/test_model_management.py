@@ -116,6 +116,61 @@ class TestModelPull:
 
 
 # ---------------------------------------------------------------------------
+# Model preload endpoint
+# ---------------------------------------------------------------------------
+
+
+class TestModelPreload:
+    def test_preload_requires_model_field(self):
+        engine = _make_ollama_engine()
+        client = TestClient(_app(engine, engine_name="ollama"))
+        resp = client.post("/v1/models/preload", json={})
+        assert resp.status_code == 400
+
+    def test_preload_success(self):
+        engine = _make_ollama_engine()
+        client = TestClient(_app(engine, engine_name="ollama"))
+        mock_resp = MagicMock()
+        mock_resp.raise_for_status = MagicMock()
+
+        with patch("httpx.AsyncClient") as MockClient:
+            instance = MockClient.return_value.__aenter__.return_value
+            instance.post = AsyncMock(return_value=mock_resp)
+            resp = client.post("/v1/models/preload", json={"model": "qwen3.5:2b"})
+
+        assert resp.status_code == 200
+        assert resp.json() == {"status": "ok", "model": "qwen3.5:2b"}
+        instance.post.assert_awaited_once_with(
+            "/api/generate",
+            json={"model": "qwen3.5:2b", "prompt": "", "keep_alive": "5m"},
+        )
+
+    def test_preload_skips_cloud_model(self):
+        engine = _make_ollama_engine()
+        client = TestClient(_app(engine, engine_name="ollama"))
+
+        with patch("httpx.AsyncClient") as MockClient:
+            resp = client.post("/v1/models/preload", json={"model": "gpt-5.6"})
+
+        assert resp.status_code == 200
+        assert resp.json()["status"] == "skipped"
+        MockClient.assert_not_called()
+
+    def test_preload_ollama_unreachable(self):
+        engine = _make_ollama_engine()
+        client = TestClient(_app(engine, engine_name="ollama"))
+
+        import httpx
+
+        with patch("httpx.AsyncClient") as MockClient:
+            instance = MockClient.return_value.__aenter__.return_value
+            instance.post = AsyncMock(side_effect=httpx.ConnectError("refused"))
+            resp = client.post("/v1/models/preload", json={"model": "foo"})
+
+        assert resp.status_code == 502
+
+
+# ---------------------------------------------------------------------------
 # Model delete endpoint
 # ---------------------------------------------------------------------------
 
