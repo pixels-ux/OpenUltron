@@ -255,8 +255,14 @@ class _Worker:
             # this browser visits untrusted pages.
             "chromium_sandbox": True,
             # Google and other sites refuse sign-in when the browser says it is
-            # automated. Hide that flag so the user can log in here.
-            "ignore_default_args": ["--enable-automation"],
+            # automated. Hide that flag so the user can log in here. Keep the OS
+            # keychain and password store: browser_sign_in uses normal Chrome,
+            # so both windows must read the same saved cookies.
+            "ignore_default_args": [
+                "--enable-automation",
+                "--password-store=basic",
+                "--use-mock-keychain",
+            ],
             # No "Restore pages" bubble after an unclean exit: it's a separate
             # window that can steal keys meant for the page.
             "args": [

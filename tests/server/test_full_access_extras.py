@@ -371,6 +371,29 @@ def test_browser_login_google_manual_block(isolated, monkeypatch):
     assert login_history.recent(1)[0]["result"] == "blocked"
 
 
+def test_browser_launch_uses_system_cookie_store(isolated):
+    from ultron.server import browser_control
+
+    seen = {}
+
+    class FakeChromium:
+        def launch_persistent_context(self, profile, **kwargs):
+            seen["profile"] = profile
+            seen["kwargs"] = kwargs
+            return object()
+
+    worker = object.__new__(browser_control._Worker)
+    worker._pw = type("FakePW", (), {"chromium": FakeChromium()})()
+    worker._launch("chrome", False)
+    ignored = seen["kwargs"]["ignore_default_args"]
+    # Normal Chrome and browser_sign_in must share the same keychain, or a
+    # sign-in finished by hand is lost when the Ultron browser opens again.
+    assert "--enable-automation" in ignored
+    assert "--password-store=basic" in ignored
+    assert "--use-mock-keychain" in ignored
+    assert seen["kwargs"]["channel"] == "chrome"
+
+
 def test_browser_check_login_blank_page_is_clear(isolated, monkeypatch):
     from ultron.server import browser_control
 
