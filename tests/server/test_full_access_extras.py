@@ -251,3 +251,150 @@ def test_full_access_off_keeps_recipe_steps_visible(isolated):
     assert entry["recipe"] == "Bank portal"
     assert entry["login_steps"]
     assert "pin-9999" not in str(state)
+
+
+def test_risky_actions_keeps_payment_and_click_confirmation(isolated, monkeypatch):
+    mod = ultron_brain._pc_module()
+    result = {
+        "confirm": "Quit Test?",
+        "action": "close_app",
+        "args": {"name": "Test"},
+    }
+    ran = []
+    monkeypatch.setattr(mod, "run", lambda *a: result)
+    monkeypatch.setattr(
+        mod, "execute", lambda action, args: ran.append(action) or "Ran."
+    )
+    tool_permissions.set_enabled("risky_actions", True)
+    assert ultron_brain._run_tool_raw("t", "close_app", {"name": "Test"}) == "Ran."
+
+    result = {
+        "confirm": "Pay now?",
+        "action": "approve_payment",
+        "args": {"order_id": "o1"},
+    }
+    out = ultron_brain._run_tool_raw("t", "close_app", {})
+    assert out == "Prepared but NOT done yet; the user must confirm."
+    assert ran == ["close_app"]
+
+
+def test_login_history_drops_query_and_fragment(isolated):
+    login_history.record(
+        "example", "https://example.com/login?token=secret#frag", "filled"
+    )
+    entry = login_history.recent(1)[0]
+    assert entry["site"] == "https://example.com/login"
+    assert "token" not in str(entry)
+
+
+class _Loc:
+    def __init__(self, page, count):
+        self.page = page
+        self._count = count
+
+    @property
+    def first(self):
+        return self
+
+    def count(self):
+        return self._count
+
+    def fill(self, text):
+        self.page.filled.append(text)
+
+    def press(self, key):
+        self.page.pressed.append(key)
+
+
+class _Page:
+    def __init__(self, url):
+        self.url = url
+        self.filled = []
+        self.pressed = []
+
+    def get_by_label(self, pattern):
+        low = pattern.pattern.lower()
+        hit = any(w in low for w in ("mail", "username", "password"))
+        return _Loc(self, 1 if hit else 0)
+
+    def get_by_placeholder(self, pattern):
+        return _Loc(self, 0)
+
+    def get_by_role(self, *args, **kwargs):
+        return _Loc(self, 0)
+
+    def locator(self, selector):
+        return _Loc(self, 1 if "password" in selector else 0)
+
+
+class _Worker:
+    def __init__(self, page):
+        self.page = page
+
+    def _page(self):
+        return self.page
+
+    def call(self, fn, timeout=60):
+        return fn(self)
+
+
+def test_saved_logins_permission_alone_allows_browser_login(isolated, monkeypatch):
+    from ultron.server import browser_control
+
+    vault.vault_set_login("gmail", "you@gmail.com", "s3cret-pass", "")
+    tool_permissions.set_enabled("passwords", True)
+    page = _Page("https://mail.google.com")
+    monkeypatch.setattr(
+        browser_control, "_w", lambda: _Worker(page)
+    )
+    out = browser_control.run("browser_login", {"name": "gmail"}, "log in")
+    assert "Filled the saved email and password for gmail." in out
+    assert page.filled == ["you@gmail.com", "s3cret-pass"]
+    assert "s3cret-pass" not in out
+    assert login_history.recent(1)[0]["name"] == "gmail"
+    assert "s3cret-pass" not in str(login_history.recent(5))
+    assert full_access.is_enabled() is False
+
+
+def test_browser_login_google_manual_block(isolated, monkeypatch):
+    from ultron.server import browser_control
+
+    vault.vault_set_login("gmail", "you@gmail.com", "s3cret-pass", "")
+    full_access.set_enabled(True, acknowledge=True)
+    page = _Page("https://accounts.google.com/signin/v2/identifier")
+    monkeypatch.setattr(
+        browser_control, "_w", lambda: _Worker(page)
+    )
+    out = browser_control.run("browser_login", {"name": "gmail"}, "log in")
+    assert "browser_sign_in" in out
+    assert page.filled == []
+    assert login_history.recent(1)[0]["result"] == "blocked"
+
+
+def test_browser_check_login_blank_page_is_clear(isolated, monkeypatch):
+    from ultron.server import browser_control
+
+    page = _Page("about:blank")
+    monkeypatch.setattr(
+        browser_control, "_w", lambda: _Worker(page)
+    )
+    out = browser_control.execute("browser_check_login", {})
+    assert "No page is open" in out
+
+
+def test_passwords_permission_alone_refuses_raw_secret_typing(isolated, monkeypatch):
+    from ultron.server import browser_control, mac_desktop
+
+    tool_permissions.set_enabled("passwords", True)
+    page = _Page("https://example.com")
+    monkeypatch.setattr(browser_control, "_w", lambda: _Worker(page))
+    out = browser_control.run(
+        "browser_type", {"field": "Password", "text": "raw-secret"}, "log in"
+    )
+    assert "unless Full access mode is on" in out
+    assert page.filled == []
+
+    out = mac_desktop.run(
+        "desktop_type", {"text": "raw-secret", "field": "Password"}, ""
+    )
+    assert "unless Full access mode is on" in out

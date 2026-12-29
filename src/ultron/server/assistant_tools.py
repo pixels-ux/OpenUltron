@@ -307,15 +307,15 @@ TOOLS = [
         "save_password",
         "Save a login in Ultron's encrypted vault on this PC: a name (the site or "
         "account, like 'gmail' or 'outlook'), the email or username, and the "
-        "password. Only works when Full access mode is on.",
+        "password. Needs Full access mode or the saved-logins permission.",
         {"name": _S, "value": _S, "username": _S, "site": _S},
         ["name", "value"],
     ),
     _fn(
         "get_password",
         "Read a saved login (email and password) from Ultron's encrypted vault. "
-        "Only works when Full access mode is on, and only with a local Ollama "
-        "model. To log in with a saved password, use browser_login or "
+        "Needs Full access mode or the saved-logins permission, and only works "
+        "with a local Ollama model. To log in with a saved password, use browser_login or "
         "browser_type_password so the password stays hidden.",
         {"name": _S},
         ["name"],
@@ -323,19 +323,19 @@ TOOLS = [
     _fn(
         "list_passwords",
         "List saved logins with their email or username (never the password). "
-        "Only works when Full access mode is on.",
+        "Needs Full access mode or the saved-logins permission.",
     ),
     _fn(
         "delete_password",
-        "Delete a saved password from Ultron's vault. Only works when Full access "
-        "mode is on.",
+        "Delete a saved password from Ultron's vault. Needs Full access mode or "
+        "the saved-logins permission.",
         {"name": _S},
         ["name"],
     ),
     _fn(
         "run_shell",
-        "Run a terminal command on this laptop and return its output. Only works "
-        "when Full access mode is on. Use for tasks the other tools cannot do, "
+        "Run a terminal command on this laptop and return its output. Needs Full "
+        "access mode or the run-commands permission. Use for tasks the other tools cannot do, "
         "like installing a package or checking a service.",
         {"command": _S},
         ["command"],

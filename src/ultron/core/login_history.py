@@ -16,10 +16,13 @@ _LIMIT = 50
 
 def record(name: str, site: str, result: str, detail: str = "") -> None:
     """Add one login event to the local history."""
+    site_text = str(site or "").strip()
+    # Never keep query strings or fragments; they can hold sign-in tokens.
+    site_text = site_text.split("#", 1)[0].split("?", 1)[0]
     entry = {
         "at": datetime.now().isoformat(timespec="seconds"),
         "name": str(name or "").strip()[:80],
-        "site": str(site or "").strip()[:300],
+        "site": site_text[:300],
         "result": str(result or "").strip()[:120],
         "detail": str(detail or "").strip()[:200],
     }

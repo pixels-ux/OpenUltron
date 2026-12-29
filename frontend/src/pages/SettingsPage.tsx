@@ -111,7 +111,7 @@ function OllamaModelList() {
           <button
             type="button"
             onClick={() => void load(m.name)}
-            disabled={loadingModel === m.name}
+            disabled={!!loadingModel}
             className="cursor-pointer underline disabled:opacity-50"
             style={{ color: 'var(--color-accent)' }}
           >
@@ -725,6 +725,28 @@ function FullAccessSection() {
             ))}
           </div>
         )}
+        {state?.vault_entries?.some((e) => e.login_steps?.length) && (
+          <div className="mb-2 space-y-1">
+            {state.vault_entries
+              .filter((e) => e.login_steps?.length)
+              .map((e) => (
+                <details
+                  key={`steps-${e.name}`}
+                  className="text-[11px]"
+                  style={{ color: 'var(--color-text-secondary)' }}
+                >
+                  <summary className="cursor-pointer">
+                    Login steps for {e.name}{e.recipe ? ` · ${e.recipe}` : ''}
+                  </summary>
+                  <ol className="list-decimal pl-4 mt-1 space-y-0.5">
+                    {(e.login_steps || []).map((step) => (
+                      <li key={step}>{step}</li>
+                    ))}
+                  </ol>
+                </details>
+              ))}
+          </div>
+        )}
         <div className="flex flex-wrap items-center gap-1.5">
           <input
             aria-label="Password name"
@@ -845,10 +867,16 @@ function FullAccessSection() {
               aria-label="Restore backup file"
               className="text-[11px]"
               style={{ color: 'var(--color-text-secondary)' }}
-              disabled={busy === 'restore'}
+              disabled={busy === 'restore' || restorePass.length < 8}
               onChange={(e) => {
                 const file = e.target.files?.[0];
-                if (file) void restoreFile(file);
+                if (!file) return;
+                if (restorePass.length < 8) {
+                  setError('Type the backup passphrase first (8 or more characters).');
+                  if (restoreRef.current) restoreRef.current.value = '';
+                  return;
+                }
+                void restoreFile(file);
               }}
             />
             <button
@@ -890,7 +918,7 @@ function FullAccessSection() {
               <input
                 type="checkbox"
                 checked={g.enabled}
-                disabled={busy === `perm:${g.key}`}
+                disabled={busy.startsWith('perm:')}
                 onChange={(e) => void togglePermission(g.key, e.target.checked)}
                 className="mt-0.5"
               />

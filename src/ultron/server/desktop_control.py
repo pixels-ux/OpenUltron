@@ -61,7 +61,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "desktop_type",
-            "description": "Type text with the real keyboard into a field (by its name) or the focused field of a desktop app. To type a saved password, pass saved_password with its vault name instead of text; this needs Full access mode and keeps the password hidden.",
+            "description": "Type text with the real keyboard into a field (by its name) or the focused field of a desktop app. To type a saved password, pass saved_password with its vault name instead of text; this needs Full access mode or the saved-logins permission and keeps the password hidden.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -440,9 +440,10 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             saved = " ".join(str(args.get("saved_password", "") or "").split())[:80]
             from ultron.server import full_access, tool_permissions
 
-            full = full_access.is_enabled() or tool_permissions.enabled("passwords")
+            saved_ok = full_access.is_enabled() or tool_permissions.enabled("passwords")
+            full = full_access.is_enabled()
             if saved:
-                if not full:
+                if not saved_ok:
                     return (
                         "Full access mode is off and the saved-logins permission is "
                         "off. Turn one on in Settings to type a saved password."
@@ -460,7 +461,9 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             if not text:
                 return "There is nothing to type."
             is_secret = bool(saved) or bool(_SECRET_FIELD.search(field))
-            if _CARD_FIELD.search(field) or (is_secret and not full):
+            if _CARD_FIELD.search(field) or (
+                not saved and is_secret and not full
+            ):
                 return (
                     "I don't type card numbers, CVV codes, passwords, PINs or "
                     "codes unless Full access mode is on. Turn it on in Settings, "
@@ -471,7 +474,7 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
                 if ctrl is None:
                     return f"I couldn't find a field called {field} in {win.Name}."
                 else:
-                    if ctrl.password and not full:
+                    if ctrl.password and not (full or saved):
                         return "That's a password field, so I won't type into it. Please type it yourself."
                     focus(win.NativeWindowHandle)
                     click_at(ctrl.x, ctrl.y)
@@ -481,7 +484,7 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             if (
                 focused is not None
                 and getattr(focused, "IsPassword", False)
-                and not full
+                and not (full or saved)
             ):
                 return "The focused field is a password field, so I won't type into it."
             type_text(text)

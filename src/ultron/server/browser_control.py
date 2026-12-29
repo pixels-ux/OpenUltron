@@ -110,7 +110,7 @@ TOOLS = [
             "name": "browser_type_password",
             "description": (
                 "Type a saved password from Ultron's vault into the password field of the current page. "
-                "Works only when Full access mode is on. The password is never shown to you or written to logs. "
+                "Works when Full access mode or the saved-logins permission is on. The password is never shown to you or written to logs. "
                 "Use list_passwords to see saved names. Pass field to pick a field by its label, or leave it out to use the password box."
             ),
             "parameters": {
@@ -130,7 +130,7 @@ TOOLS = [
             "name": "browser_login",
             "description": (
                 "Fill a saved login on the current sign-in page: type the saved email or username and the saved password. "
-                "Works only when Full access mode is on. The password is never shown to you or written to logs. "
+                "Works when Full access mode or the saved-logins permission is on. The password is never shown to you or written to logs. "
                 "Use list_passwords to see saved names. Pass username_field and password_field if their labels are unusual."
             ),
             "parameters": {
@@ -658,14 +658,16 @@ def _run(name: str, args: dict[str, Any], said: str) -> Any:
             str(args.get("field", "")).strip()[:100],
             str(args.get("text", ""))[:2000],
         )
-        allow_secret = _saved_login_allowed()
+        # Saved passwords use browser_login / browser_type_password. Raw
+        # secret text typed into a password field still needs Full access mode.
+        allow_secret = _full_access_on()
         if _CARD_FIELD.search(field) or (
             not allow_secret and _SECRET_FIELD.search(field)
         ):
             return (
                 "I don't type card numbers, CVV codes, passwords, PINs or codes "
-                "unless Full access mode or the saved-logins permission is on. "
-                "Turn it on in Settings, or type that yourself."
+                "unless Full access mode is on. Turn it on in Settings, or type "
+                "that yourself."
             )
 
         def type_(w: _Worker) -> str:
@@ -940,23 +942,27 @@ def _execute(action: str, args: dict[str, Any]) -> str:
                 page.goto(raw, wait_until="domcontentloaded", timeout=30000)
                 page.bring_to_front()
             url = getattr(page, "url", "") or raw
+            if not url or url == "about:blank":
+                return (
+                    "No page is open. Open the site in the Ultron browser first, "
+                    "or pass url, then try again."
+                )
             host = urlparse(url).hostname or ""
             title = ""
             text = ""
             pw_fields = 0
-            if url and url != "about:blank":
-                try:
-                    title = page.title()
-                except Exception:
-                    title = ""
-                try:
-                    pw_fields = page.locator('input[type="password"]').count()
-                except Exception:
-                    pw_fields = 0
-                try:
-                    text = page.inner_text("body", timeout=10000)[:1200]
-                except Exception:
-                    text = ""
+            try:
+                title = page.title()
+            except Exception:
+                title = ""
+            try:
+                pw_fields = page.locator('input[type="password"]:visible').count()
+            except Exception:
+                pw_fields = 0
+            try:
+                text = page.inner_text("body", timeout=10000)[:1200]
+            except Exception:
+                text = ""
             signed_out = bool(
                 re.search(
                     r"accounts\.google\.com|login\.(live|microsoftonline)\.com"

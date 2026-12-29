@@ -223,21 +223,39 @@ def import_backup(data: bytes, passphrase: str) -> int:
 # -- login check --------------------------------------------------------------
 
 
+def _probe_site(url: str) -> tuple[bool | None, str]:
+    """Open a saved site without reading the body. Returns (reachable, issue)."""
+    try:
+        import httpx
+    except ImportError:
+        return None, "Could not check the site (httpx is missing)"
+    try:
+        with httpx.Client(
+            follow_redirects=True,
+            timeout=4.0,
+            headers={"User-Agent": "UltronLoginCheck/1.0"},
+        ) as client:
+            with client.stream("GET", url) as response:
+                code = response.status_code
+        if code < 500:
+            return True, ""
+        return False, f"Site returned HTTP {code}"
+    except Exception:
+        return False, "Site did not answer"
+
+
 def check_logins() -> list[dict[str, Any]]:
     """Check saved logins for missing fields and reachable sites.
 
     This never logs in. It checks the saved data and opens the site address
     without sending any login details. Password values never leave the vault.
     """
+    from concurrent.futures import ThreadPoolExecutor
+
     from ultron.server.login_recipes import for_site
 
-    try:
-        import httpx
-    except ImportError:
-        httpx = None  # type: ignore[assignment]
-    records = load_records()
-    results: list[dict[str, Any]] = []
-    for name, record in sorted(records.items()):
+    prepared: list[dict[str, Any]] = []
+    for name, record in sorted(load_records().items()):
         issues: list[str] = []
         if not record["password"]:
             issues.append("No password saved")
@@ -245,39 +263,50 @@ def check_logins() -> list[dict[str, Any]]:
             issues.append("No email or username saved")
         site = record["site"].strip()
         url = ""
-        reachable: bool | None = None
         if not site:
             issues.append("No site address saved")
         else:
-            candidate = site if re.match(r"^https?://", site, re.I) else f"https://{site}"
+            candidate = (
+                site if re.match(r"^https?://", site, re.I) else f"https://{site}"
+            )
             parsed = urlparse(candidate)
             if parsed.scheme not in ("http", "https") or not parsed.hostname:
                 issues.append("Site address is not valid")
             else:
                 url = candidate
-                if httpx is None:
-                    issues.append("Could not check the site (httpx is missing)")
-                else:
-                    try:
-                        with httpx.Client(
-                            follow_redirects=True,
-                            timeout=4.0,
-                            headers={"User-Agent": "UltronLoginCheck/1.0"},
-                        ) as client:
-                            response = client.get(url)
-                            response.close()
-                        reachable = response.status_code < 500
-                        if not reachable:
-                            issues.append(f"Site returned HTTP {response.status_code}")
-                    except Exception:
-                        reachable = False
-                        issues.append("Site did not answer")
-        recipe = for_site(name, site)
+        prepared.append(
+            {
+                "name": name,
+                "record": record,
+                "site": site,
+                "issues": issues,
+                "url": url,
+            }
+        )
+
+    urls = list(dict.fromkeys(item["url"] for item in prepared if item["url"]))
+    probes: dict[str, tuple[bool | None, str]] = {}
+    if urls:
+        # Site checks run in parallel so many saved logins do not take minutes.
+        with ThreadPoolExecutor(max_workers=min(4, len(urls))) as pool:
+            probes = dict(zip(urls, pool.map(_probe_site, urls)))
+
+    results: list[dict[str, Any]] = []
+    for item in prepared:
+        name = item["name"]
+        record = item["record"]
+        issues = list(item["issues"])
+        reachable: bool | None = None
+        if item["url"]:
+            reachable, issue = probes.get(item["url"], (False, "Site did not answer"))
+            if issue:
+                issues.append(issue)
+        recipe = for_site(name, item["site"])
         results.append(
             {
                 "name": name,
                 "username": record["username"],
-                "site": site,
+                "site": item["site"],
                 "status": "ok" if not issues else "needs_attention",
                 "issues": "; ".join(issues),
                 "reachable": reachable,

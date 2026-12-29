@@ -2,7 +2,7 @@
 
 Full access mode stays the master switch. These choices let the user allow
 one area at a time. They are saved on this PC and the model cannot change
-them; only the user changes them in Settings or with ``ultron``.
+them; only the user changes them in Settings.
 """
 
 from __future__ import annotations
@@ -84,5 +84,5 @@ def state() -> dict[str, Any]:
     data = load()
     return {
         "groups": [{**group, "enabled": data[group["key"]]} for group in GROUPS],
-        "enabled": [key for key in _KEYS if data[key]],
+        "enabled": [group["key"] for group in GROUPS if data[group["key"]]],
     }
