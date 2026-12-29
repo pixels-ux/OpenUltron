@@ -7,6 +7,14 @@ from typing import Any
 __all__ = ["SECURITY_HEADERS", "create_security_middleware"]
 
 
+_CSP = (
+    "default-src 'self' 'unsafe-inline' 'unsafe-eval'; "
+    "media-src 'self' blob:; "
+    "font-src 'self' data:; "
+    "img-src 'self' data: blob:"
+)
+
+
 def create_security_middleware() -> Any:
     """Create a FastAPI middleware that adds security headers.
 
@@ -58,13 +66,6 @@ def create_security_middleware() -> Any:
 
     return SecurityHeadersMiddleware
 
-
-_CSP = (
-    "default-src 'self' 'unsafe-inline' 'unsafe-eval'; "
-    "media-src 'self' blob:; "
-    "font-src 'self' data:; "
-    "img-src 'self' data: blob:"
-)
 
 # Also export the header values as constants for testing
 SECURITY_HEADERS = {

@@ -458,9 +458,13 @@ def test_full_access_api_routes(access):
     )
     assert saved.status_code == 200
     assert saved.json()["vault"] == ["bank"]
-    assert saved.json()["vault_entries"] == [
-        {"name": "bank", "username": "you@bank.example", "site": ""}
-    ]
+    entry = saved.json()["vault_entries"][0]
+    assert {k: entry[k] for k in ("name", "username", "site")} == {
+        "name": "bank",
+        "username": "you@bank.example",
+        "site": "",
+    }
+    assert entry["recipe"] == "Bank portal" and entry["login_steps"]
     assert "pin-9999" not in saved.text
 
     removed = client.post(

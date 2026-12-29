@@ -1,0 +1,253 @@
+"""Tests for tool permissions, login history, recipes, vault extras and models."""
+
+from __future__ import annotations
+
+from unittest.mock import MagicMock
+
+import pytest
+
+pytest.importorskip("cryptography")
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from ultron.core import login_history, vault
+from ultron.server import (
+    assistant_tools,
+    full_access,
+    login_recipes,
+    tool_permissions,
+    ultron_brain,
+)
+
+
+@pytest.fixture
+def isolated(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENJARVIS_HOME", str(tmp_path))
+    monkeypatch.setattr(full_access, "STATE", tmp_path / "full_access.json")
+    monkeypatch.setattr(tool_permissions, "STATE", tmp_path / "tool_permissions.json")
+    monkeypatch.setattr(login_history, "HISTORY", tmp_path / "login_history.json")
+    monkeypatch.setattr(ultron_brain, "log_action", lambda *a, **k: None)
+    return tmp_path
+
+
+def _client() -> TestClient:
+    app = FastAPI()
+    app.include_router(ultron_brain.ultron_router)
+    return TestClient(app, base_url="http://127.0.0.1")
+
+
+def test_tool_permissions_are_off_by_default_and_gate_tools(isolated):
+    state = tool_permissions.state()
+    assert state["enabled"] == []
+    assert all(not g["enabled"] for g in state["groups"])
+    out = assistant_tools.run("run_shell", {"command": "echo hi"}, "run echo")
+    assert "Full access mode is off" in out
+
+    tool_permissions.set_enabled("shell", True)
+    out = assistant_tools.run(
+        "run_shell", {"command": "echo scoped-ok"}, "run echo"
+    )
+    assert "scoped-ok" in out
+    # The passwords group stays off while Full access mode is off.
+    assert "Full access mode is off" in assistant_tools.run(
+        "save_password", {"name": "gmail", "value": "x"}, "save gmail"
+    )
+    tool_permissions.set_enabled("shell", False)
+    assert "Full access mode is off" in assistant_tools.run(
+        "run_shell", {"command": "echo hi"}, "run echo"
+    )
+
+
+def test_vault_backup_restore_and_check(isolated):
+    vault.vault_set_login("gmail", "you@gmail.com", "s3cret-pass", "")
+    vault.vault_set_login("docs", "me", "other-pass", "http://127.0.0.1:1")
+
+    backup = vault.export_backup("long-passphrase")
+    assert b"s3cret-pass" not in backup
+    with pytest.raises(ValueError):
+        vault.export_backup("short")
+
+    vault.vault_delete("gmail")
+    with pytest.raises(ValueError):
+        vault.import_backup(backup, "wrong-passphrase")
+    assert vault.vault_get("gmail") is None
+    restored = vault.import_backup(backup, "long-passphrase")
+    assert restored == 2
+    assert vault.vault_get("gmail") == "s3cret-pass"
+
+    results = {r["name"]: r for r in vault.check_logins()}
+    gmail = results["gmail"]
+    assert gmail["status"] == "needs_attention"
+    assert "No site address saved" in gmail["issues"]
+    assert gmail["recipe"] == "Google / Gmail"
+    assert gmail["steps"]
+    docs = results["docs"]
+    assert docs["reachable"] is False
+    assert "Site did not answer" in docs["issues"]
+    assert "s3cret-pass" not in str(results)
+
+
+def test_login_recipes_and_history(isolated):
+    assert login_recipes.for_site("https://accounts.google.com/")["id"] == "google"
+    assert login_recipes.for_site("gmail")["id"] == "google"
+    assert login_recipes.for_site("https://github.com/login")["id"] == "github"
+    assert login_recipes.for_site("https://bank.example")["id"] == "bank"
+    assert login_recipes.for_site("https://example.org") is None
+    labels = [r["id"] for r in login_recipes.all_recipes()]
+    assert labels == [
+        "google",
+        "google_classroom",
+        "microsoft",
+        "github",
+        "apple",
+        "bank",
+    ]
+
+    for i in range(60):
+        login_history.record(f"site{i}", "", "filled", "test")
+    recent = login_history.recent(5)
+    assert len(recent) == 5
+    assert recent[0]["name"] == "site59"
+    assert login_history.recent(100)[0]["name"] == "site59"
+    assert len(login_history.recent(100)) == 50
+
+
+def test_full_access_account_and_browser_login_need_gate(isolated, monkeypatch):
+    from ultron.server import browser_control
+
+    out = browser_control.run(
+        "browser_login", {"name": "gmail"}, "log in to gmail"
+    )
+    assert "Full access mode is off" in out
+    out = browser_control.run(
+        "browser_type_password", {"name": "gmail"}, "type gmail password"
+    )
+    assert "Full access mode is off" in out
+
+    # The saved-logins permission alone lets saved passwords through.
+    tool_permissions.set_enabled("passwords", True)
+    assert browser_control._saved_login_allowed() is True
+
+
+def test_vault_and_history_api_routes(isolated):
+    client = _client()
+    saved = client.post(
+        "/v1/ultron/vault",
+        json={
+            "action": "set",
+            "name": "gmail",
+            "value": "s3cret-pass",
+            "username": "you@gmail.com",
+            "site": "",
+        },
+    )
+    assert saved.status_code == 200
+    entry = saved.json()["vault_entries"][0]
+    assert entry["name"] == "gmail" and entry["recipe"] == "Google / Gmail"
+    assert entry["login_steps"]
+
+    backup = client.post(
+        "/v1/ultron/vault/backup", json={"passphrase": "long-passphrase"}
+    )
+    assert backup.status_code == 200
+    b64 = backup.json()["backup"]
+    assert "s3cret-pass" not in b64
+
+    removed = client.post(
+        "/v1/ultron/vault", json={"action": "remove", "name": "gmail"}
+    )
+    assert removed.status_code == 200
+    wrong = client.post(
+        "/v1/ultron/vault/restore",
+        json={"backup": b64, "passphrase": "wrong-passphrase"},
+    )
+    assert wrong.status_code == 400
+    good = client.post(
+        "/v1/ultron/vault/restore",
+        json={"backup": b64, "passphrase": "long-passphrase"},
+    )
+    assert good.status_code == 200 and good.json()["restored"] == 1
+    assert good.json()["vault"] == ["gmail"]
+
+    checked = client.post("/v1/ultron/vault/check")
+    assert checked.status_code == 200
+    assert checked.json()["results"][0]["name"] == "gmail"
+
+    login_history.record("gmail", "", "filled", "test")
+    hist = client.get("/v1/ultron/login_history?limit=5")
+    assert hist.status_code == 200
+    assert hist.json()["history"][0]["name"] == "gmail"
+    assert "password" not in hist.text.lower()
+
+    perms = client.get("/v1/ultron/tool-permissions")
+    assert perms.status_code == 200 and perms.json()["enabled"] == []
+    changed = client.post(
+        "/v1/ultron/tool-permissions", json={"key": "passwords", "enabled": True}
+    )
+    assert changed.status_code == 200
+    assert "passwords" in changed.json()["enabled"]
+    bad = client.post(
+        "/v1/ultron/tool-permissions", json={"key": "nope", "enabled": True}
+    )
+    assert bad.status_code == 400
+
+
+def test_cloud_status_and_local_models_and_memory_backend_api(isolated, monkeypatch):
+    client = _client()
+    monkeypatch.setattr(ultron_brain, "_cloud_reachable", lambda: False)
+    status = client.get("/v1/ultron/cloud_status")
+    assert status.status_code == 200
+    data = status.json()
+    assert data["cloud_available"] is False
+    assert data["local_model"] == ultron_brain.LOCAL_MODEL
+    assert data["cloud_model"] == ultron_brain.CLOUD_MODEL
+
+    fake_resp = MagicMock()
+    fake_resp.raise_for_status = MagicMock()
+    fake_resp.json.return_value = {
+        "models": [{"name": "qwen3.5:2b", "size": 1234567890}, {"name": ""}]
+    }
+    monkeypatch.setattr(ultron_brain.httpx, "get", lambda *a, **k: fake_resp)
+    models = client.get("/v1/ultron/local_models")
+    assert models.status_code == 200
+    assert models.json() == {
+        "models": [{"name": "qwen3.5:2b", "size": 1234567890}]
+    }
+
+    import ultron._rust_bridge as bridge
+
+    monkeypatch.setattr(bridge, "RUST_AVAILABLE", True)
+    backend = client.get("/v1/ultron/memory_backend")
+    assert backend.status_code == 200 and backend.json()["available"] is True
+    built = client.post("/v1/ultron/memory_backend/build")
+    assert built.status_code == 200
+    assert built.json()["built"] is True
+
+
+def test_reply_stream_reports_local_fallback(isolated, monkeypatch):
+    def fake_stream(messages, **kwargs):
+        yield "local answer"
+        return {"role": "assistant", "content": "local answer", "fallback": True}
+
+    monkeypatch.setattr(ultron_brain, "_chat_stream", fake_stream)
+    monkeypatch.setattr(ultron_brain, "_save_exchange", lambda *a, **k: None)
+    items = list(
+        ultron_brain.reply_events(
+            "fallback-conv",
+            [{"role": "user", "content": "please answer"}],
+            model=None,
+        )
+    )
+    assert {"type": "fallback", "model": ultron_brain.LOCAL_MODEL} in items
+    assert "local answer" in "".join(i for i in items if isinstance(i, str))
+    assert ultron_brain.reply_fallback() is True
+
+
+def test_full_access_off_keeps_recipe_steps_visible(isolated):
+    vault.vault_set_login("bank", "you", "pin-9999", "https://bank.example")
+    state = full_access.state()
+    entry = state["vault_entries"][0]
+    assert entry["recipe"] == "Bank portal"
+    assert entry["login_steps"]
+    assert "pin-9999" not in str(state)

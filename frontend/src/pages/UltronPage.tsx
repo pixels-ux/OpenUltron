@@ -907,6 +907,19 @@ export function UltronPage() {
             const o = orbRef.current;
             if (ev.type === 'effort') o.effort = ev.level;
             else if (ev.type === 'tool') o.tools = Math.max(0, o.tools + (ev.phase === 'start' ? 1 : -1));
+            else if (ev.type === 'fallback') {
+              setStats((st) => ({ ...st, served: `Local fallback · ${ev.model}` }));
+              const note: Line = {
+                id: ++lineIdRef.current,
+                role: 'system',
+                text: `Cloud is offline. Using local model (${ev.model}).`,
+              };
+              setLog((l) => {
+                const idx = l.findIndex((x) => x.id === replyId);
+                if (idx < 0) return [...l.slice(-60), note];
+                return [...l.slice(0, idx), note, ...l.slice(idx)];
+              });
+            }
             else if (ev.type === 'error') {
               o.effort = 'easy';
               o.tools = 0;

@@ -79,6 +79,9 @@ class TestSecurityHeaders:
             assert resp.headers.get(header_name) == header_value, (
                 f"Missing or wrong header: {header_name}"
             )
+        csp = resp.headers.get("Content-Security-Policy", "")
+        assert "font-src 'self' data:" in csp
+        assert "img-src 'self' data: blob:" in csp
 
     def test_middleware_skips_options(self) -> None:
         """OPTIONS requests pass through without security headers."""

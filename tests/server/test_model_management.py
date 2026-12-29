@@ -145,6 +145,23 @@ class TestModelPreload:
             json={"model": "qwen3.5:2b", "prompt": "", "keep_alive": "5m"},
         )
 
+    def test_preload_uses_ollama_host_for_other_engine(self):
+        from ultron.server import cloud_router
+
+        engine = _make_engine(engine_id="vllm")
+        engine._host = "http://wrong-host:1"
+        client = TestClient(_app(engine, engine_name="vllm"))
+        mock_resp = MagicMock()
+        mock_resp.raise_for_status = MagicMock()
+
+        with patch("httpx.AsyncClient") as MockClient:
+            instance = MockClient.return_value.__aenter__.return_value
+            instance.post = AsyncMock(return_value=mock_resp)
+            resp = client.post("/v1/models/preload", json={"model": "qwen3.5:2b"})
+
+        assert resp.status_code == 200
+        assert MockClient.call_args.kwargs["base_url"] == cloud_router._ollama_host()
+
     def test_preload_skips_cloud_model(self):
         engine = _make_ollama_engine()
         client = TestClient(_app(engine, engine_name="ollama"))

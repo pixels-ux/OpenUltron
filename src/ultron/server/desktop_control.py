@@ -438,14 +438,14 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
                 str(args.get("field", "") or "").strip(),
             )
             saved = " ".join(str(args.get("saved_password", "") or "").split())[:80]
-            from ultron.server import full_access
+            from ultron.server import full_access, tool_permissions
 
-            full = full_access.is_enabled()
+            full = full_access.is_enabled() or tool_permissions.enabled("passwords")
             if saved:
                 if not full:
                     return (
-                        "Full access mode is off. Turn it on in Settings > Full "
-                        "access mode to type a saved password."
+                        "Full access mode is off and the saved-logins permission is "
+                        "off. Turn one on in Settings to type a saved password."
                     )
                 from ultron.core import vault
 
@@ -486,6 +486,11 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
                 return "The focused field is a password field, so I won't type into it."
             type_text(text)
             if saved:
+                from ultron.core import login_history
+
+                login_history.record(
+                    saved, "", "filled", f"desktop app: {win.Name}"
+                )
                 return f"Typed the saved password for {saved} into {field or win.Name}."
             return f"Typed into {field or win.Name}."
 

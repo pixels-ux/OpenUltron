@@ -109,6 +109,7 @@ export function Orbit() {
   const [notice, setNotice] = useState('');
   const [writeText, setWriteText] = useState('');
   const [writeReply, setWriteReply] = useState('');
+  const [writeNotice, setWriteNotice] = useState('');
   const [writeBusy, setWriteBusy] = useState(false);
   const [hover, setHover] = useState(false);
   const [typingMode, setTypingMode] = useState(false);
@@ -300,6 +301,7 @@ export function Orbit() {
     if (!text || writeBusy) return;
     setWriteText('');
     setWriteReply('');
+    setWriteNotice('');
     setWriteBusy(true);
     try {
       const r = await fetch('/v1/ultron/reply', {
@@ -312,6 +314,9 @@ export function Orbit() {
       });
       const data = r.ok ? await r.json() : null;
       const answer = String(data?.text ?? '').trim();
+      if (data?.fallback) {
+        setWriteNotice(`Cloud is offline. Local model ${data?.local_model || 'Ollama'} answered instead.`);
+      }
       setWriteReply(
         answer ||
           (r.ok
@@ -620,6 +625,7 @@ export function Orbit() {
                     {writeBusy ? 'Thinking…' : 'Typing mode · Enter to send · Esc to close'}
                   </div>
                 )}
+                {writeNotice && <div className="orbit-quick-write-hint" role="status">{writeNotice}</div>}
                 {writeReply && <div className="orbit-quick-reply" aria-live="polite">{writeReply}</div>}
               </form>
 

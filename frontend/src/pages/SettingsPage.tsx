@@ -39,7 +39,16 @@ import {
   isTauri,
   getCallAssistant,
   getCallModels,
-  fetchModels,
+  getLocalModels,
+  preloadModel,
+  getCloudStatus,
+  getToolPermissions,
+  setToolPermission,
+  checkVaultLogins,
+  backupVault,
+  restoreVault,
+  getLoginHistory,
+  buildMemoryBackend,
   getCallRecording,
   markCallHeard,
   saveCallAssistantSettings,
@@ -54,30 +63,60 @@ import {
   type CallAssistantSettings,
   type CallMessage,
   type FullAccessState,
+  type CloudStatus,
+  type ToolPermissionsState,
+  type LoginCheckResult,
+  type LoginHistoryEntry,
 } from '../lib/api';
 import { isAutoUpdateDisabled, setAutoUpdateDisabled } from '../components/Desktop/UpdateChecker';
 
 const CLOUD_KEY_STATUS_CHANGED = 'openjarvis-cloud-key-status-changed';
 
 function OllamaModelList() {
-  const [models, setModels] = useState<string[]>([]);
+  const [models, setModels] = useState<Array<{ name: string; size: number }>>([]);
+  const [loadingModel, setLoadingModel] = useState('');
+  const [status, setStatus] = useState<Record<string, string>>({});
   useEffect(() => {
     let active = true;
     // The browser cannot call Ollama on port 11434 directly (CSP and CORS).
     // The local server lists the models for it.
-    fetchModels()
-      .then(list => { if (active) setModels(list.map(m => m.id).filter(Boolean)); })
+    getLocalModels()
+      .then(list => { if (active) setModels(list); })
       .catch(() => { if (active) setModels([]); });
     return () => { active = false; };
   }, []);
+  const load = async (name: string) => {
+    setLoadingModel(name);
+    setStatus(s => ({ ...s, [name]: '' }));
+    try {
+      await preloadModel(name);
+      setStatus(s => ({ ...s, [name]: 'Loaded' }));
+    } catch (e: any) {
+      setStatus(s => ({ ...s, [name]: e?.message || 'Could not load' }));
+    } finally {
+      setLoadingModel('');
+    }
+  };
   if (models.length === 0) return <span className="text-xs" style={{ color: 'var(--color-text-tertiary)' }}>No models loaded</span>;
   return (
-    <div className="flex flex-wrap gap-1">
-      {models.map(name => (
-        <span key={name} className="flex items-center gap-1 px-2 py-0.5 rounded text-[10px]"
+    <div className="flex flex-wrap gap-1.5">
+      {models.map(m => (
+        <span key={m.name} className="flex items-center gap-1.5 px-2 py-0.5 rounded text-[10px]"
           style={{ background: 'var(--color-bg-tertiary)', color: 'var(--color-text)' }}>
           <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--color-success)', display: 'inline-block' }} />
-          {name}
+          {m.name}{m.size > 0 ? ` (${(m.size / 1e9).toFixed(1)} GB)` : ''}
+          {status[m.name] && status[m.name] !== 'Loaded' && (
+            <span style={{ color: 'var(--color-error)' }}>{status[m.name]}</span>
+          )}
+          <button
+            type="button"
+            onClick={() => void load(m.name)}
+            disabled={loadingModel === m.name}
+            className="cursor-pointer underline disabled:opacity-50"
+            style={{ color: 'var(--color-accent)' }}
+          >
+            {loadingModel === m.name ? 'Loading...' : status[m.name] === 'Loaded' ? 'Loaded' : 'Load'}
+          </button>
         </span>
       ))}
     </div>
@@ -396,11 +435,27 @@ function FullAccessSection() {
   const [sure, setSure] = useState(false);
   const [pwName, setPwName] = useState('');
   const [pwUsername, setPwUsername] = useState('');
+  const [pwSite, setPwSite] = useState('');
   const [pwValue, setPwValue] = useState('');
+  const [perms, setPerms] = useState<ToolPermissionsState | null>(null);
+  const [history, setHistory] = useState<LoginHistoryEntry[]>([]);
+  const [checkResults, setCheckResults] = useState<LoginCheckResult[]>([]);
+  const [checking, setChecking] = useState(false);
+  const [backupPass, setBackupPass] = useState('');
+  const [restorePass, setRestorePass] = useState('');
+  const [vaultMsg, setVaultMsg] = useState('');
+  const restoreRef = useRef<HTMLInputElement | null>(null);
 
   const load = useCallback(async () => {
     try {
-      setState(await getFullAccess());
+      const [st, tp, hist] = await Promise.all([
+        getFullAccess(),
+        getToolPermissions().catch(() => null),
+        getLoginHistory(20).catch(() => []),
+      ]);
+      setState(st);
+      if (tp) setPerms(tp);
+      setHistory(hist);
       setError('');
     } catch (e: any) {
       setError(e?.message || 'Could not load Full access mode');
@@ -435,10 +490,13 @@ function FullAccessSection() {
         name,
         value: pwValue,
         username: pwUsername.trim(),
+        site: pwSite.trim(),
       }));
       setPwName('');
       setPwUsername('');
+      setPwSite('');
       setPwValue('');
+      setCheckResults([]);
     } catch (e: any) {
       setError(e?.message || 'Could not save the password');
     } finally {
@@ -451,10 +509,88 @@ function FullAccessSection() {
     setError('');
     try {
       setState(await updateVault({ action: 'remove', name }));
+      setCheckResults((prev) => prev.filter((r) => r.name !== name));
     } catch (e: any) {
       setError(e?.message || 'Could not remove the password');
     } finally {
       setBusy('');
+    }
+  };
+
+  const togglePermission = async (key: string, value: boolean) => {
+    setBusy(`perm:${key}`);
+    setError('');
+    try {
+      setPerms(await setToolPermission(key, value));
+    } catch (e: any) {
+      setError(e?.message || 'Could not save the tool permission');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const runCheck = async () => {
+    setChecking(true);
+    setError('');
+    setVaultMsg('');
+    try {
+      setCheckResults(await checkVaultLogins());
+      setHistory(await getLoginHistory(20).catch(() => []));
+    } catch (e: any) {
+      setError(e?.message || 'Could not check saved logins');
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  const makeBackup = async () => {
+    if (backupPass.length < 8) {
+      setError('Use a backup passphrase of at least 8 characters.');
+      return;
+    }
+    setBusy('backup');
+    setError('');
+    setVaultMsg('');
+    try {
+      const b64 = await backupVault(backupPass);
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+      const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'ultron-vault-backup.uvault';
+      a.click();
+      URL.revokeObjectURL(url);
+      setBackupPass('');
+      setVaultMsg('Backup file saved. Keep the passphrase safe; it cannot be recovered.');
+    } catch (e: any) {
+      setError(e?.message || 'Could not make the backup');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const restoreFile = async (file: File) => {
+    setBusy('restore');
+    setError('');
+    setVaultMsg('');
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      let binary = '';
+      for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i]);
+      const res = await restoreVault(btoa(binary), restorePass);
+      const { restored, ...next } = res;
+      setState(next);
+      setRestorePass('');
+      setVaultMsg(`Restored ${restored} login${restored === 1 ? '' : 's'}.`);
+      setHistory(await getLoginHistory(20).catch(() => []));
+      setCheckResults([]);
+    } catch (e: any) {
+      setError(e?.message || 'Could not restore the vault');
+    } finally {
+      setBusy('');
+      if (restoreRef.current) restoreRef.current.value = '';
     }
   };
 
@@ -569,6 +705,11 @@ function FullAccessSection() {
                       {entry.username}
                     </span>
                   )}
+                  {entry.site && (
+                    <span className="text-[10px]" style={{ color: 'var(--color-text-tertiary)' }}>
+                      {entry.site.replace(/^https?:\/\//, '')}
+                    </span>
+                  )}
                 </span>
                 <button
                   type="button"
@@ -604,6 +745,15 @@ function FullAccessSection() {
             autoComplete="off"
           />
           <input
+            aria-label="Site address"
+            value={pwSite}
+            onChange={(e) => setPwSite(e.target.value)}
+            placeholder="https://example.com"
+            className={`${inputCls} w-44`}
+            style={inputStyle}
+            autoComplete="off"
+          />
+          <input
             aria-label="Password value"
             type="password"
             value={pwValue}
@@ -622,6 +772,134 @@ function FullAccessSection() {
           >
             {busy === 'vault' ? 'Saving' : 'Add login'}
           </button>
+          <button
+            type="button"
+            className={btnCls}
+            style={btnStyle}
+            disabled={checking || !state?.vault_entries?.length}
+            onClick={() => void runCheck()}
+          >
+            {checking ? 'Checking...' : 'Check saved logins'}
+          </button>
+        </div>
+        {!!checkResults.length && (
+          <div className="mt-2 space-y-1.5">
+            {checkResults.map((r) => (
+              <div key={r.name} className="text-[11px] rounded-md px-2 py-1.5" style={{ background: 'var(--color-bg-secondary)', border: `1px solid ${r.status === 'ok' ? 'var(--color-border)' : 'var(--color-error)'}` }}>
+                <span className="font-medium">{r.name}</span>
+                {' · '}
+                <span style={{ color: r.status === 'ok' ? 'var(--color-success)' : 'var(--color-error)' }}>
+                  {r.status === 'ok' ? 'Saved details look complete' : r.issues}
+                </span>
+                {r.recipe && <span style={{ color: 'var(--color-text-tertiary)' }}> · {r.recipe}</span>}
+                {!!r.steps.length && (
+                  <details className="mt-1">
+                    <summary className="cursor-pointer" style={{ color: 'var(--color-text-secondary)' }}>Login steps</summary>
+                    <ol className="list-decimal pl-4 mt-1 space-y-0.5" style={{ color: 'var(--color-text-secondary)' }}>
+                      {r.steps.map((step) => <li key={step}>{step}</li>)}
+                    </ol>
+                  </details>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+        <div className="mt-3 rounded-lg p-2.5" style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}>
+          <div className="text-xs mb-1.5" style={{ color: 'var(--color-text-secondary)' }}>Backup and restore</div>
+          <div className="flex flex-wrap items-center gap-1.5 mb-1.5">
+            <input
+              aria-label="Backup passphrase"
+              type="password"
+              value={backupPass}
+              onChange={(e) => setBackupPass(e.target.value)}
+              placeholder="Backup passphrase (8+ characters)"
+              className={`${inputCls} w-56`}
+              style={inputStyle}
+              autoComplete="new-password"
+            />
+            <button
+              type="button"
+              className={btnCls}
+              style={btnStyle}
+              disabled={busy === 'backup' || backupPass.length < 8 || !state?.vault_entries?.length}
+              onClick={() => void makeBackup()}
+            >
+              {busy === 'backup' ? 'Making backup...' : 'Download backup'}
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <input
+              aria-label="Restore passphrase"
+              type="password"
+              value={restorePass}
+              onChange={(e) => setRestorePass(e.target.value)}
+              placeholder="Passphrase for the backup file"
+              className={`${inputCls} w-56`}
+              style={inputStyle}
+              autoComplete="off"
+            />
+            <input
+              ref={restoreRef}
+              type="file"
+              accept=".uvault,application/octet-stream"
+              aria-label="Restore backup file"
+              className="text-[11px]"
+              style={{ color: 'var(--color-text-secondary)' }}
+              disabled={busy === 'restore'}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) void restoreFile(file);
+              }}
+            />
+            <button
+              type="button"
+              className={btnCls}
+              style={btnStyle}
+              disabled={busy === 'restore' || restorePass.length < 8}
+              onClick={() => restoreRef.current?.click()}
+            >
+              {busy === 'restore' ? 'Restoring...' : 'Choose backup file'}
+            </button>
+          </div>
+          {vaultMsg && (
+            <div className="text-[11px] mt-1.5" style={{ color: 'var(--color-text-secondary)' }}>{vaultMsg}</div>
+          )}
+        </div>
+        {!!history.length && (
+          <div className="mt-3">
+            <div className="text-xs mb-1" style={{ color: 'var(--color-text-secondary)' }}>Recent login activity</div>
+            <div className="space-y-0.5 text-[11px]" style={{ color: 'var(--color-text-tertiary)' }}>
+              {history.slice(0, 8).map((h, i) => (
+                <div key={`${h.at}-${i}`}>
+                  <span style={{ color: 'var(--color-text-secondary)' }}>{h.name || h.site}</span>
+                  {' · '}{h.result}{h.detail ? ` · ${h.detail}` : ''}{' · '}{formatCallTime(h.at)}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+      <div className="py-3" style={{ borderBottom: '1px solid var(--color-border-subtle)' }}>
+        <div className="text-sm" style={{ color: 'var(--color-text)' }}>Tool permissions</div>
+        <div className="text-xs mt-0.5 mb-2" style={{ color: 'var(--color-text-tertiary)' }}>
+          Allow one risky area without turning on Full access mode. Full access mode still turns all of them on. The AI model cannot change these switches.
+        </div>
+        <div className="space-y-2">
+          {(perms?.groups || []).map((g) => (
+            <label key={g.key} className="flex items-start gap-2 text-xs cursor-pointer" style={{ color: 'var(--color-text-secondary)' }}>
+              <input
+                type="checkbox"
+                checked={g.enabled}
+                disabled={busy === `perm:${g.key}`}
+                onChange={(e) => void togglePermission(g.key, e.target.checked)}
+                className="mt-0.5"
+              />
+              <span>
+                <span style={{ color: 'var(--color-text)' }}>{g.label}</span>
+                <span className="block text-[11px]" style={{ color: 'var(--color-text-tertiary)' }}>{g.description}</span>
+              </span>
+            </label>
+          ))}
         </div>
       </div>
     </>
@@ -652,6 +930,16 @@ function CallAssistantSection() {
   const [testQuestion, setTestQuestion] = useState('Is that okay?');
   const [testResult, setTestResult] = useState('');
   const [testing, setTesting] = useState(false);
+  const [cloudStatus, setCloudStatus] = useState<CloudStatus | null>(null);
+
+  useEffect(() => {
+    const refresh = () => {
+      getCloudStatus().then(setCloudStatus).catch(() => setCloudStatus(null));
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 15000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const load = useCallback(async (syncDrafts = false) => {
     try {
@@ -1036,6 +1324,11 @@ function CallAssistantSection() {
           )}
         </select>
       </SettingRow>
+      {(modelDraft || 'ultron-free') === 'ultron-free' && cloudStatus && !cloudStatus.cloud_available && (
+        <div className="text-xs px-1 -mt-1" style={{ color: 'var(--color-text-tertiary)' }}>
+          Cloud is offline. Local model {cloudStatus.local_model} answers instead.
+        </div>
+      )}
 
       <SettingRow
         label="Public URL"
@@ -1464,9 +1757,15 @@ type MemoryStatus =
 export function MemoryStatusRow({
   status,
   onRetry,
+  onBuild,
+  building = false,
+  buildMessage = '',
 }: {
   status: MemoryStatus;
   onRetry: () => void;
+  onBuild?: () => void;
+  building?: boolean;
+  buildMessage?: string;
 }) {
   const stats = status.kind === 'ready' ? status.stats : null;
   const description = status.kind === 'error'
@@ -1491,17 +1790,30 @@ export function MemoryStatusRow({
         <span className="text-xs whitespace-nowrap" style={{ color: 'var(--color-text-secondary)' }}>
           {label}
         </span>
-        {status.kind === 'error' && (
+        <button
+          type="button"
+          onClick={onRetry}
+          disabled={status.kind === 'loading' || building}
+          className="text-xs underline cursor-pointer whitespace-nowrap disabled:opacity-50"
+          style={{ color: 'var(--color-accent)' }}
+        >
+          Check again
+        </button>
+        {status.kind === 'error' && onBuild && (
           <button
             type="button"
-            onClick={onRetry}
-            className="text-xs underline cursor-pointer whitespace-nowrap"
+            onClick={onBuild}
+            disabled={building}
+            className="text-xs underline cursor-pointer whitespace-nowrap disabled:opacity-50"
             style={{ color: 'var(--color-accent)' }}
           >
-            Retry
+            {building ? 'Building...' : 'Build memory backend'}
           </button>
         )}
       </div>
+      {buildMessage && (
+        <div className="text-[11px] mt-1 max-w-xs break-words" style={{ color: 'var(--color-text-tertiary)' }}>{buildMessage}</div>
+      )}
     </SettingRow>
   );
 }
@@ -1547,6 +1859,8 @@ export function SettingsPage() {
   }, []);
 
   const [memoryStatus, setMemoryStatus] = useState<MemoryStatus>({ kind: 'loading' });
+  const [memoryBuilding, setMemoryBuilding] = useState(false);
+  const [memoryBuildMsg, setMemoryBuildMsg] = useState('');
   const memoryRequestId = useRef(0);
   const [memoryEnabled, setMemoryEnabled] = useState(() => {
     try { return localStorage.getItem('openjarvis-memory-enabled') !== 'false'; } catch { return true; }
@@ -1610,6 +1924,20 @@ export function SettingsPage() {
       }
     }
   }, []);
+
+  const buildMemoryBackendNow = useCallback(async () => {
+    setMemoryBuilding(true);
+    setMemoryBuildMsg('Building the memory backend...');
+    try {
+      const res = await buildMemoryBackend();
+      setMemoryBuildMsg(res.detail || (res.built ? 'Built.' : 'Build failed.'));
+      await refreshMemoryStatus();
+    } catch (e: any) {
+      setMemoryBuildMsg(e?.message || 'Could not build the memory backend');
+    } finally {
+      setMemoryBuilding(false);
+    }
+  }, [refreshMemoryStatus]);
 
   useEffect(() => {
     void refreshMemoryStatus();
@@ -1930,7 +2258,13 @@ export function SettingsPage() {
 
           {/* Memory */}
           <Section title="Memory">
-            <MemoryStatusRow status={memoryStatus} onRetry={() => { void refreshMemoryStatus(); }} />
+            <MemoryStatusRow
+              status={memoryStatus}
+              onRetry={() => { void refreshMemoryStatus(); }}
+              onBuild={() => { void buildMemoryBackendNow(); }}
+              building={memoryBuilding}
+              buildMessage={memoryBuildMsg}
+            />
             <SettingRow label="Use memory context" description="Automatically inject relevant memories into conversations">
               <button
                 onClick={() => {

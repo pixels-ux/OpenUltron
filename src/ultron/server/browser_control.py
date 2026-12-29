@@ -153,12 +153,34 @@ TOOLS = [
                 "Open a normal Chrome window with Ultron's browser profile for a sign-in by hand. "
                 "Use this when Google says 'This browser or app may not be secure', or when a site refuses "
                 "an automated sign-in. Google blocks passwords typed by an automated browser, so the user "
-                "must finish the sign-in in this normal window. After the user closes it, continue with "
-                "browser_open; the login stays in the profile."
+                "must finish the sign-in in this normal window. After the user closes it, call "
+                "browser_check_login to confirm the login, then continue with browser_open; the login "
+                "stays in the profile."
             ),
             "parameters": {
                 "type": "object",
-                "properties": {"url": {"type": "string"}},
+                "properties": {
+                    "url": {"type": "string"},
+                    "name": {"type": "string"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "browser_check_login",
+            "description": (
+                "Open a site in the Ultron browser and check if the user is signed in. Use this after the "
+                "user closes the browser_sign_in window, or to test a saved login. It never types a password. "
+                "Pass url (and name from list_passwords so the login history records it)."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string"},
+                    "name": {"type": "string"},
+                },
             },
         },
     },
@@ -398,6 +420,13 @@ def _full_access_on() -> bool:
     return full_access.is_enabled()
 
 
+def _saved_login_allowed() -> bool:
+    """Full access mode, or the user's saved-logins tool permission."""
+    from ultron.server import full_access, tool_permissions
+
+    return full_access.is_enabled() or tool_permissions.enabled("passwords")
+
+
 def _signin_browser() -> str | None:
     """A normal Chrome, Edge or Chromium to open by hand for a sign-in."""
     override = os.environ.get("ULTRON_SIGNIN_BROWSER", "").strip()
@@ -531,6 +560,10 @@ def _run(name: str, args: dict[str, Any], said: str) -> Any:
             )
         except OSError as exc:
             return f"I couldn't open the sign-in window: {exc}"
+        from ultron.core import login_history
+
+        name = str(args.get("name") or urlparse(url).hostname or "sign-in")
+        login_history.record(name, url, "window opened", "normal Chrome window")
         return (
             "Opened a normal Chrome window for sign-in. Google allows sign-in "
             "there because the window is not controlled by software. Sign in by "
@@ -543,6 +576,27 @@ def _run(name: str, args: dict[str, Any], said: str) -> Any:
             "The sign-in window is still open. Finish signing in there and close "
             "it, then ask me to continue."
         )
+
+    if name == "browser_check_login":
+        raw = str(args.get("url") or "").strip()[:500]
+        cleaned = {**args}
+        if raw:
+            url = raw if raw.startswith(("http://", "https://")) else f"https://{raw}"
+            host = urlparse(url).hostname or ""
+            if (
+                urlparse(url).scheme not in ("http", "https")
+                or not host
+                or not re.fullmatch(r"[A-Za-z0-9.\-]+", host)
+            ):
+                return "That isn't a web address I can check."
+            cleaned["url"] = url
+            if not _named_by_user(host, said):
+                return {
+                    "confirm": f"I'd like to open {host} and check if you are signed in. Say yes to check it, or cancel.",
+                    "action": "browser_check_login",
+                    "args": cleaned,
+                }
+        return execute("browser_check_login", cleaned)
 
     if name == "browser_open":
         raw = str(args.get("url", "")).strip()[:500]
@@ -604,14 +658,14 @@ def _run(name: str, args: dict[str, Any], said: str) -> Any:
             str(args.get("field", "")).strip()[:100],
             str(args.get("text", ""))[:2000],
         )
-        allow_secret = _full_access_on()
+        allow_secret = _saved_login_allowed()
         if _CARD_FIELD.search(field) or (
             not allow_secret and _SECRET_FIELD.search(field)
         ):
             return (
                 "I don't type card numbers, CVV codes, passwords, PINs or codes "
-                "unless Full access mode is on. Turn it on in Settings > Full "
-                "access mode, or type that yourself."
+                "unless Full access mode or the saved-logins permission is on. "
+                "Turn it on in Settings, or type that yourself."
             )
 
         def type_(w: _Worker) -> str:
@@ -647,12 +701,12 @@ def _run(name: str, args: dict[str, Any], said: str) -> Any:
         return _w().call(type_)
 
     if name == "browser_type_password":
-        if not _full_access_on():
+        if not _saved_login_allowed():
             return (
-                "Full access mode is off. Turn it on in Settings > Full access "
-                "mode to let me type saved passwords."
+                "Full access mode is off and the saved-logins permission is off. "
+                "Turn one on in Settings to let me type saved passwords."
             )
-        from ultron.core import vault
+        from ultron.core import login_history, vault
 
         key = " ".join(str(args.get("name", "")).split())[:80]
         if not key:
@@ -693,17 +747,20 @@ def _run(name: str, args: dict[str, Any], said: str) -> Any:
             loc.fill(secret)
             if press_enter:
                 loc.press("Enter")
+            login_history.record(
+                key, getattr(page, "url", "") or "", "filled", "password typed"
+            )
             return f"Typed the saved password for {key} into the password field."
 
         return _w().call(fill)
 
     if name == "browser_login":
-        if not _full_access_on():
+        if not _saved_login_allowed():
             return (
-                "Full access mode is off. Turn it on in Settings > Full access "
-                "mode to let me fill saved logins."
+                "Full access mode is off and the saved-logins permission is off. "
+                "Turn one on in Settings to let me fill saved logins."
             )
-        from ultron.core import vault
+        from ultron.core import login_history, vault
 
         key = " ".join(str(args.get("name", "")).split())[:80]
         if not key:
@@ -720,9 +777,32 @@ def _run(name: str, args: dict[str, Any], said: str) -> Any:
         username_field = str(args.get("username_field", "") or "").strip()[:100]
         password_field = str(args.get("password_field", "") or "").strip()[:100]
         press_enter = bool(args.get("press_enter"))
+        site = entry.get("site", "")
 
         def login(w: _Worker) -> str:
             page = w._page()
+            page_url = getattr(page, "url", "") or site
+            from ultron.server import login_recipes
+
+            recipe = login_recipes.for_site(page_url, key, site)
+            if (
+                recipe
+                and recipe.get("manual_only")
+                and re.search(
+                    r"accounts\.google\.com|/signin|ServiceLogin", page_url, re.I
+                )
+            ):
+                login_history.record(
+                    key,
+                    page_url,
+                    "blocked",
+                    "site blocks automated sign-in; use browser_sign_in",
+                )
+                return (
+                    "Google blocks automated password fill on this page. Use "
+                    "browser_sign_in to open a normal Chrome window, then call "
+                    "browser_check_login after the user closes it."
+                )
             pw = None
             if password_field:
                 pat = re.compile(re.escape(password_field), re.I)
@@ -733,6 +813,18 @@ def _run(name: str, args: dict[str, Any], said: str) -> Any:
                 ):
                     if cand.count():
                         pw = cand.first
+                        break
+            elif recipe:
+                for label in recipe.get("password_labels", []):
+                    pat = re.compile(re.escape(label), re.I)
+                    for cand in (
+                        page.get_by_label(pat),
+                        page.get_by_placeholder(pat),
+                    ):
+                        if cand.count():
+                            pw = cand.first
+                            break
+                    if pw is not None:
                         break
             if pw is None:
                 box = page.locator('input[type="password"]')
@@ -757,33 +849,51 @@ def _run(name: str, args: dict[str, Any], said: str) -> Any:
                             email = cand.first
                             break
                 else:
-                    for cand in (
-                        page.get_by_label(
-                            re.compile(
-                                r"e[- ]?mail|username|user id|phone|login", re.I
-                            )
-                        ),
-                        page.get_by_placeholder(
-                            re.compile(r"e[- ]?mail|username|phone", re.I)
-                        ),
-                        page.locator('input[type="email"]'),
-                        page.locator('input[autocomplete="username"]'),
-                    ):
-                        if cand.count():
-                            email = cand.first
+                    user_patterns = [
+                        re.compile(
+                            r"e[- ]?mail|username|user id|phone|login", re.I
+                        )
+                    ]
+                    if recipe:
+                        user_patterns += [
+                            re.compile(re.escape(label), re.I)
+                            for label in recipe.get("username_labels", [])
+                        ]
+                    for pat in user_patterns:
+                        for cand in (
+                            page.get_by_label(pat),
+                            page.get_by_placeholder(pat),
+                            page.get_by_role("textbox", name=pat),
+                            page.get_by_role("combobox", name=pat),
+                        ):
+                            if cand.count():
+                                email = cand.first
+                                break
+                        if email is not None:
                             break
+                    if email is None:
+                        for cand in (
+                            page.locator('input[type="email"]'),
+                            page.locator('input[autocomplete="username"]'),
+                        ):
+                            if cand.count():
+                                email = cand.first
+                                break
                 if email is not None:
                     email.fill(username)
             pw.fill(secret)
             if press_enter:
                 pw.press("Enter")
             if username and email is None:
+                login_history.record(key, page_url, "partial", "email box not found")
                 return (
                     f"Typed the saved password for {key}. I couldn't find the "
                     "email box, so fill your email yourself."
                 )
             if username:
+                login_history.record(key, page_url, "filled", "email and password")
                 return f"Filled the saved email and password for {key}."
+            login_history.record(key, page_url, "filled", "password")
             return f"Typed the saved password for {key}."
 
         return _w().call(login)
@@ -821,6 +931,65 @@ def execute(action: str, args: dict[str, Any]) -> str:
 
 
 def _execute(action: str, args: dict[str, Any]) -> str:
+    if action == "browser_check_login":
+
+        def check(w: _Worker) -> str:
+            page = w._page()
+            raw = str(args.get("url") or "").strip()
+            if raw:
+                page.goto(raw, wait_until="domcontentloaded", timeout=30000)
+                page.bring_to_front()
+            url = getattr(page, "url", "") or raw
+            host = urlparse(url).hostname or ""
+            title = ""
+            text = ""
+            pw_fields = 0
+            if url and url != "about:blank":
+                try:
+                    title = page.title()
+                except Exception:
+                    title = ""
+                try:
+                    pw_fields = page.locator('input[type="password"]').count()
+                except Exception:
+                    pw_fields = 0
+                try:
+                    text = page.inner_text("body", timeout=10000)[:1200]
+                except Exception:
+                    text = ""
+            signed_out = bool(
+                re.search(
+                    r"accounts\.google\.com|login\.(live|microsoftonline)\.com"
+                    r"|appleid\.apple\.com|/(login|signin|sign-in|auth)([/?#]|$)",
+                    url,
+                    re.I,
+                )
+            ) or pw_fields > 0 or bool(
+                re.search(
+                    r"sign in to (continue|your account)|choose an account",
+                    text,
+                    re.I,
+                )
+            )
+            from ultron.core import login_history
+
+            name = str(args.get("name") or "").strip()[:80] or host or "login check"
+            if signed_out:
+                login_history.record(name, url or host, "sign-in needed", title[:120])
+                return (
+                    f"Not signed in: {host or 'this site'} still needs a sign-in "
+                    f"(url: {url}, title: {title or 'none'}). If Google blocked it, "
+                    "use browser_sign_in and ask the user to finish in the normal "
+                    "window."
+                )
+            login_history.record(name, url or host, "signed in", title[:120])
+            return (
+                f"Signed in to {host or 'the site'} (url: {url}, title: "
+                f"{title or 'none'}). Continue with the task."
+            )
+
+        return _w().call(check)
+
     if action == "browser_goto" and _manual_open():
         return (
             "The sign-in window is still open. Finish signing in there and close "

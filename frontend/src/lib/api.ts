@@ -1410,6 +1410,8 @@ export interface FullAccessLogin {
   name: string;
   username: string;
   site: string;
+  recipe?: string;
+  login_steps?: string[];
 }
 
 export interface FullAccessState {
@@ -1451,3 +1453,149 @@ export const updateVault = (payload: {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
+
+export interface LocalModel {
+  name: string;
+  size: number;
+}
+
+export async function getLocalModels(): Promise<LocalModel[]> {
+  const res = await apiFetch('/v1/ultron/local_models');
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) return [];
+  const models = (data as { models?: LocalModel[] }).models;
+  return Array.isArray(models) ? models : [];
+}
+
+export interface CloudStatus {
+  cloud_model: string;
+  cloud_available: boolean;
+  local_model: string;
+}
+
+export async function getCloudStatus(): Promise<CloudStatus> {
+  const res = await apiFetch('/v1/ultron/cloud_status');
+  if (!res.ok) throw new Error('Could not check cloud status');
+  return res.json();
+}
+
+export interface ToolPermissionGroup {
+  key: string;
+  label: string;
+  description: string;
+  enabled: boolean;
+}
+
+export interface ToolPermissionsState {
+  groups: ToolPermissionGroup[];
+  enabled: string[];
+}
+
+export async function getToolPermissions(): Promise<ToolPermissionsState> {
+  const res = await apiFetch('/v1/ultron/tool-permissions');
+  if (!res.ok) throw new Error('Could not load tool permissions');
+  return res.json();
+}
+
+export async function setToolPermission(key: string, enabled: boolean): Promise<ToolPermissionsState> {
+  const res = await apiFetch('/v1/ultron/tool-permissions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ key, enabled }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error((data as { detail?: string })?.detail || 'Could not save tool permission');
+  }
+  return data as ToolPermissionsState;
+}
+
+export interface LoginCheckResult {
+  name: string;
+  username: string;
+  site: string;
+  status: 'ok' | 'needs_attention';
+  issues: string;
+  reachable: boolean | null;
+  recipe: string;
+  steps: string[];
+}
+
+export async function checkVaultLogins(): Promise<LoginCheckResult[]> {
+  const res = await apiFetch('/v1/ultron/vault/check', { method: 'POST' });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error((data as { detail?: string })?.detail || 'Could not check saved logins');
+  }
+  return (data as { results?: LoginCheckResult[] }).results || [];
+}
+
+export async function backupVault(passphrase: string): Promise<string> {
+  const res = await apiFetch('/v1/ultron/vault/backup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ passphrase }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error((data as { detail?: string })?.detail || 'Could not make the vault backup');
+  }
+  return String((data as { backup?: string }).backup || '');
+}
+
+export async function restoreVault(
+  backup: string,
+  passphrase: string,
+): Promise<FullAccessState & { restored: number }> {
+  const res = await apiFetch('/v1/ultron/vault/restore', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ backup, passphrase }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error((data as { detail?: string })?.detail || 'Could not restore the vault');
+  }
+  return data as FullAccessState & { restored: number };
+}
+
+export interface LoginHistoryEntry {
+  at: string;
+  name: string;
+  site: string;
+  result: string;
+  detail: string;
+}
+
+export async function getLoginHistory(limit = 20): Promise<LoginHistoryEntry[]> {
+  const res = await apiFetch(`/v1/ultron/login_history?limit=${limit}`);
+  if (!res.ok) return [];
+  const data = await res.json().catch(() => ({}));
+  return (data as { history?: LoginHistoryEntry[] }).history || [];
+}
+
+export interface MemoryBackendStatus {
+  available: boolean;
+  cargo: boolean;
+  rustc: boolean;
+  build_command: string;
+}
+
+export async function getMemoryBackend(): Promise<MemoryBackendStatus> {
+  const res = await apiFetch('/v1/ultron/memory_backend');
+  if (!res.ok) throw new Error('Could not check the memory backend');
+  return res.json();
+}
+
+export async function buildMemoryBackend(): Promise<{ built: boolean; available: boolean; detail: string }> {
+  const res = await apiFetch('/v1/ultron/memory_backend/build', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error((data as { detail?: string })?.detail || 'Could not build the memory backend');
+  }
+  return data as { built: boolean; available: boolean; detail: string };
+}

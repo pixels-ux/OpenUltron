@@ -2158,14 +2158,19 @@ _MAX_SHELL_OUTPUT = 6000
 
 
 def _full_access_tool(name: str, args: dict[str, Any]) -> str:
-    """Password vault and shell tools. They work only in Full access mode."""
-    from ultron.core import vault
-    from ultron.server import full_access
+    """Password vault and shell tools.
 
-    if not full_access.is_enabled():
+    They work in Full access mode, or when the user allowed that one group
+    in Settings > Tool permissions.
+    """
+    from ultron.core import vault
+    from ultron.server import full_access, tool_permissions
+
+    group = "shell" if name == "run_shell" else "passwords"
+    if not (full_access.is_enabled() or tool_permissions.enabled(group)):
         return (
-            "Full access mode is off. Ask the user to turn it on in Settings > "
-            "Full access mode if they want this."
+            "Full access mode is off and this tool's own permission is off. Ask "
+            "the user to turn on Full access mode or Tool permissions in Settings."
         )
     key = " ".join(str(args.get("name") or "").split())[:80]
     if name in ("save_password", "get_password", "delete_password") and not key:

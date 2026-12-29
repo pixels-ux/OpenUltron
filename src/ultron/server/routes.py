@@ -1268,10 +1268,8 @@ async def preload_model(request: Request):
     if is_cloud_model(model_name):
         return {"status": "skipped", "model": model_name}
 
-    engine = request.app.state.engine
-    host = getattr(engine, "_host", "")
-    if not isinstance(host, str) or not host:
-        host = _ollama_host()
+    # Preload is always an Ollama action, even when another engine is active.
+    host = _ollama_host()
     try:
         async with _httpx.AsyncClient(base_url=host, timeout=120.0) as client:
             resp = await client.post(

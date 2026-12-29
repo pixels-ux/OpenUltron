@@ -103,10 +103,22 @@ def state() -> dict[str, Any]:
     data = load()
     try:
         names = vault.vault_names()
-        entries = vault.vault_entries()
+        raw_entries = vault.vault_entries()
     except Exception:
         names = []
-        entries = []
+        raw_entries = []
+    from ultron.server.login_recipes import for_site
+
+    entries = []
+    for entry in raw_entries:
+        recipe = for_site(entry["name"], entry.get("site", ""))
+        entries.append(
+            {
+                **entry,
+                "recipe": recipe["label"] if recipe else "",
+                "login_steps": list(recipe["steps"]) if recipe else [],
+            }
+        )
     return {
         "enabled": data["enabled"],
         "acknowledged_at": data["acknowledged_at"],
