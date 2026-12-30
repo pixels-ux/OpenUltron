@@ -17,6 +17,13 @@ import {
   Search,
   Brain,
   RefreshCw,
+  Pencil,
+  ShieldCheck,
+  Lock,
+  Unlock,
+  Eye,
+  EyeOff,
+  Wand2,
 } from 'lucide-react';
 import { useAppStore, type ThemeMode } from '../lib/store';
 import { deviceTimeZone, listTimeZones, resolveTimeZone, utcOffsetLabel } from '../lib/timezone';
@@ -55,7 +62,22 @@ import {
   testCallAssistant,
   getFullAccess,
   setFullAccess,
+  setFullAccessSettings,
   updateVault,
+  getVaultHealth,
+  setVaultLock,
+  setVaultAutoLock,
+  setVaultFieldLabels,
+  testSavedLogin,
+  checkSavedLoginSessions,
+  importVaultCsv,
+  getVaultBackups,
+  setVaultBackups,
+  runVaultBackup,
+  verifyVaultBackup,
+  resetBrowserProfile,
+  clearLoginHistory,
+  setTemporaryPermission,
   type CloudKeyProvider,
   type InferenceSource,
   type MemoryStats,
@@ -67,6 +89,11 @@ import {
   type ToolPermissionsState,
   type LoginCheckResult,
   type LoginHistoryEntry,
+  type FullAccessLogin,
+  type PasswordHealthEntry,
+  type SessionCheckResult,
+  type SavedLoginTestResult,
+  type VaultBackupState,
 } from '../lib/api';
 import { isAutoUpdateDisabled, setAutoUpdateDisabled } from '../components/Desktop/UpdateChecker';
 
@@ -445,17 +472,45 @@ function FullAccessSection() {
   const [restorePass, setRestorePass] = useState('');
   const [vaultMsg, setVaultMsg] = useState('');
   const restoreRef = useRef<HTMLInputElement | null>(null);
+  const csvRef = useRef<HTMLInputElement | null>(null);
+  const [showPw, setShowPw] = useState(false);
+  const [showEditPw, setShowEditPw] = useState(false);
+  const [editing, setEditing] = useState('');
+  const [editUsername, setEditUsername] = useState('');
+  const [editSite, setEditSite] = useState('');
+  const [editPassword, setEditPassword] = useState('');
+  const [editUserField, setEditUserField] = useState('');
+  const [editPassField, setEditPassField] = useState('');
+  const [editNextButton, setEditNextButton] = useState('');
+  const [testResult, setTestResult] = useState<(SavedLoginTestResult & { name: string }) | null>(null);
+  const [health, setHealth] = useState<{ checked: number; entries: PasswordHealthEntry[] } | null>(null);
+  const [healthBusy, setHealthBusy] = useState(false);
+  const [lockDraft, setLockDraft] = useState('15');
+  const [autoLockDraft, setAutoLockDraft] = useState('15');
+  const [alwaysAskDraft, setAlwaysAskDraft] = useState('');
+  const [sessionResults, setSessionResults] = useState<SessionCheckResult[]>([]);
+  const [sessionBusy, setSessionBusy] = useState(false);
+  const [backups, setBackups] = useState<VaultBackupState | null>(null);
+  const [backupInterval, setBackupInterval] = useState('7');
 
   const load = useCallback(async () => {
     try {
-      const [st, tp, hist] = await Promise.all([
+      const [st, tp, hist, bk] = await Promise.all([
         getFullAccess(),
         getToolPermissions().catch(() => null),
         getLoginHistory(20).catch(() => []),
+        getVaultBackups().catch(() => null),
       ]);
       setState(st);
       if (tp) setPerms(tp);
       setHistory(hist);
+      if (bk) {
+        setBackups(bk);
+        setBackupInterval(String(bk.interval_days || 7));
+      }
+      setLockDraft(String(st.vault_lock_auto_minutes ?? 15));
+      setAutoLockDraft(String(st.auto_lock_minutes ?? 15));
+      setAlwaysAskDraft((st.always_ask_sites || []).join(', '));
       setError('');
     } catch (e: any) {
       setError(e?.message || 'Could not load Full access mode');
@@ -512,6 +567,270 @@ function FullAccessSection() {
       setCheckResults((prev) => prev.filter((r) => r.name !== name));
     } catch (e: any) {
       setError(e?.message || 'Could not remove the password');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const pwStrength = (value: string): string => {
+    if (!value) return '';
+    let kinds = 0;
+    if (/[a-z]/.test(value)) kinds += 1;
+    if (/[A-Z]/.test(value)) kinds += 1;
+    if (/[0-9]/.test(value)) kinds += 1;
+    if (/[^A-Za-z0-9]/.test(value)) kinds += 1;
+    if (value.length < 8 || kinds < 2) return 'Weak';
+    if (value.length >= 16 && kinds >= 3) return 'Strong';
+    return 'Good';
+  };
+
+  const newStrongPassword = (): string => {
+    const sets = ['abcdefghijkmnopqrstuvwxyz', 'ABCDEFGHJKLMNPQRSTUVWXYZ', '23456789', '!@#$%^&*()-_=+'];
+    const all = sets.join('');
+    const bytes = new Uint32Array(18);
+    crypto.getRandomValues(bytes);
+    const chars = sets.map((set, i) => set[bytes[i] % set.length]);
+    for (let i = sets.length; i < 18; i += 1) chars.push(all[bytes[i] % all.length]);
+    for (let i = chars.length - 1; i > 0; i -= 1) {
+      const j = bytes[i] % (i + 1);
+      [chars[i], chars[j]] = [chars[j], chars[i]];
+    }
+    return chars.join('');
+  };
+
+  const generatePassword = () => {
+    setPwValue(newStrongPassword());
+    setShowPw(true);
+  };
+
+  const generateEditPassword = () => {
+    setEditPassword(newStrongPassword());
+    setShowEditPw(true);
+  };
+
+  const startEdit = (entry: FullAccessLogin) => {
+    setEditing(entry.name);
+    setEditUsername(entry.username || '');
+    setEditSite(entry.site || '');
+    setEditPassword('');
+    setShowEditPw(false);
+    setEditUserField(entry.field_labels?.username_field || '');
+    setEditPassField(entry.field_labels?.password_field || '');
+    setEditNextButton(entry.field_labels?.next_button || '');
+    setTestResult(null);
+  };
+
+  const saveEdit = async () => {
+    if (!editing) return;
+    setBusy('edit');
+    setError('');
+    try {
+      await updateVault({
+        action: 'update',
+        name: editing,
+        username: editUsername.trim(),
+        site: editSite.trim(),
+        value: editPassword,
+      });
+      setState(await setVaultFieldLabels({
+        name: editing,
+        site: editSite.trim(),
+        username_field: editUserField.trim(),
+        password_field: editPassField.trim(),
+        next_button: editNextButton.trim(),
+      }));
+      setVaultMsg(`Saved ${editing}.`);
+      setEditing('');
+      setEditPassword('');
+      setHealth(null);
+    } catch (e: any) {
+      setError(e?.message || 'Could not save the saved login');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const runTestLogin = async (name: string) => {
+    setBusy(`test:${name}`);
+    setError('');
+    setVaultMsg('');
+    try {
+      const result = await testSavedLogin(name);
+      setTestResult({ ...result, name });
+      setHistory(await getLoginHistory(20).catch(() => []));
+    } catch (e: any) {
+      setError(e?.message || 'Could not test the saved login');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const runHealthCheck = async () => {
+    setHealthBusy(true);
+    setError('');
+    try {
+      setHealth(await getVaultHealth());
+    } catch (e: any) {
+      setError(e?.message || 'Could not check password health');
+    } finally {
+      setHealthBusy(false);
+    }
+  };
+
+  const toggleVaultLock = async () => {
+    setBusy('lock');
+    setError('');
+    try {
+      setState(await setVaultLock(!state?.vault_locked));
+      setVaultMsg(state?.vault_locked ? 'Unlocked the vault.' : 'Locked the vault.');
+    } catch (e: any) {
+      setError(e?.message || 'Could not change the vault lock');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const saveLockMinutes = async () => {
+    setBusy('lock-min');
+    setError('');
+    try {
+      setState(await setVaultAutoLock(Number(lockDraft) || 0));
+      setVaultMsg('Saved the vault auto-lock time.');
+    } catch (e: any) {
+      setError(e?.message || 'Could not save the vault auto-lock time');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const saveFullAccessSettings = async () => {
+    setBusy('fa-settings');
+    setError('');
+    try {
+      setState(await setFullAccessSettings({
+        auto_lock_minutes: Number(autoLockDraft) || 0,
+        always_ask_sites: alwaysAskDraft.split(',').map((s) => s.trim()).filter(Boolean),
+      }));
+      setVaultMsg('Saved Full access settings.');
+    } catch (e: any) {
+      setError(e?.message || 'Could not save Full access settings');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const runSessionCheck = async () => {
+    setSessionBusy(true);
+    setError('');
+    try {
+      setSessionResults(await checkSavedLoginSessions());
+      setHistory(await getLoginHistory(20).catch(() => []));
+    } catch (e: any) {
+      setError(e?.message || 'Could not check sign-in state');
+    } finally {
+      setSessionBusy(false);
+    }
+  };
+
+  const importCsvFile = async (file: File) => {
+    setBusy('csv');
+    setError('');
+    setVaultMsg('');
+    try {
+      const text = await file.text();
+      const next = await importVaultCsv(text);
+      setState(next);
+      setVaultMsg(`Imported ${next.imported} login${next.imported === 1 ? '' : 's'}${next.skipped ? ` and skipped ${next.skipped}` : ''}.`);
+      setCheckResults([]);
+      setHealth(null);
+    } catch (e: any) {
+      setError(e?.message || 'Could not import the CSV file');
+    } finally {
+      setBusy('');
+      if (csvRef.current) csvRef.current.value = '';
+    }
+  };
+
+  const saveBackupSchedule = async (enabled: boolean) => {
+    setBusy('backup-sched');
+    setError('');
+    setVaultMsg('');
+    try {
+      const next = await setVaultBackups({ enabled, interval_days: Number(backupInterval) || 7 });
+      setBackups(next);
+      setVaultMsg(enabled ? 'Scheduled encrypted backups are on.' : 'Scheduled encrypted backups are off.');
+    } catch (e: any) {
+      setError(e?.message || 'Could not save the backup schedule');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const backupNow = async () => {
+    setBusy('backup-now');
+    setError('');
+    setVaultMsg('');
+    try {
+      const next = await runVaultBackup();
+      setBackups(next);
+      setVaultMsg(next.last_result || 'Backup finished.');
+    } catch (e: any) {
+      setError(e?.message || 'Could not make the backup');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const testBackupRestore = async () => {
+    setBusy('backup-test');
+    setError('');
+    setVaultMsg('');
+    try {
+      const next = await verifyVaultBackup();
+      setBackups(next);
+      setVaultMsg(next.last_result || 'Restore test finished.');
+    } catch (e: any) {
+      setError(e?.message || 'Could not test the backup');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const resetBrowser = async () => {
+    if (!window.confirm('Reset the Ultron browser profile? This signs out of sites in the Ultron browser. Saved logins stay in the vault.')) return;
+    setBusy('browser-reset');
+    setError('');
+    setVaultMsg('');
+    try {
+      setVaultMsg(await resetBrowserProfile());
+    } catch (e: any) {
+      setError(e?.message || 'Could not reset the browser profile');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const clearHistory = async () => {
+    setBusy('history');
+    setError('');
+    try {
+      await clearLoginHistory();
+      setHistory([]);
+      setVaultMsg('Cleared login history.');
+    } catch (e: any) {
+      setError(e?.message || 'Could not clear login history');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const allowTemporaryLogins = async () => {
+    setBusy('perm:passwords');
+    setError('');
+    try {
+      setPerms(await setTemporaryPermission('passwords', 15));
+    } catch (e: any) {
+      setError(e?.message || 'Could not allow saved logins for 15 minutes');
     } finally {
       setBusy('');
     }
@@ -679,14 +998,216 @@ function FullAccessSection() {
           </div>
         </SettingRow>
       )}
+      <SettingRow
+        label="Full access auto-lock"
+        description="Turn Full access mode off after this many idle minutes. Use 0 to never auto-lock."
+      >
+        <div className="flex items-center gap-1.5">
+          <input
+            aria-label="Full access auto-lock minutes"
+            type="number"
+            min={0}
+            max={1440}
+            value={autoLockDraft}
+            onChange={(e) => setAutoLockDraft(e.target.value)}
+            className={`${inputCls} w-20`}
+            style={inputStyle}
+          />
+          <button
+            type="button"
+            className={btnCls}
+            style={btnStyle}
+            disabled={busy === 'fa-settings'}
+            onClick={() => void saveFullAccessSettings()}
+          >
+            Save
+          </button>
+        </div>
+      </SettingRow>
+      <SettingRow
+        label="Always-ask sites"
+        description="Banks and these sites still ask for your yes before filling a saved login, even in Full access mode. Separate with commas."
+      >
+        <div className="flex items-center gap-1.5">
+          <input
+            aria-label="Always-ask sites"
+            value={alwaysAskDraft}
+            onChange={(e) => setAlwaysAskDraft(e.target.value)}
+            placeholder="mybank.com, work-bank.com"
+            className={`${inputCls} w-56`}
+            style={inputStyle}
+            autoComplete="off"
+          />
+          <button
+            type="button"
+            className={btnCls}
+            style={btnStyle}
+            disabled={busy === 'fa-settings'}
+            onClick={() => void saveFullAccessSettings()}
+          >
+            Save
+          </button>
+        </div>
+      </SettingRow>
       <div className="py-3" style={{ borderBottom: '1px solid var(--color-border-subtle)' }}>
         <div className="text-sm" style={{ color: 'var(--color-text)' }}>Saved logins</div>
         <div className="text-xs mt-0.5 mb-2" style={{ color: 'var(--color-text-tertiary)' }}>
-          Stored encrypted on this PC in Ultron's vault. Add the email or username and password for each account, like Gmail, Outlook or any website. Ultron fills them only when Full access mode is on.
+          Stored encrypted on this PC in Ultron's vault. Add the email or username and password for each account, like Gmail, Outlook or any website. Ultron fills them when Full access mode or the saved-logins permission is on.
         </div>
         {state && !state.vault_ready && (
           <div className="text-xs mb-2" style={{ color: 'var(--color-error)' }}>
             The vault needs the cryptography package. Install it with: uv sync --extra security-signing
+          </div>
+        )}
+        {state && (
+          <div className="flex flex-wrap items-center gap-1.5 mb-2 text-[11px]">
+            <span
+              className="px-2 py-1 rounded-md"
+              style={{
+                background: 'var(--color-bg-secondary)',
+                color: state.vault_locked ? 'var(--color-error)' : 'var(--color-success)',
+                border: '1px solid var(--color-border)',
+              }}
+            >
+              {state.vault_locked ? `Vault locked${state.vault_lock_reason ? ` (${state.vault_lock_reason})` : ''}` : 'Vault unlocked'}
+            </span>
+            <button
+              type="button"
+              className={btnCls}
+              style={btnStyle}
+              disabled={busy === 'lock'}
+              onClick={() => void toggleVaultLock()}
+            >
+              {state.vault_locked ? <Unlock size={10} className="inline mr-1" /> : <Lock size={10} className="inline mr-1" />}
+              {state.vault_locked ? 'Unlock vault' : 'Lock vault'}
+            </button>
+            <label className="flex items-center gap-1" style={{ color: 'var(--color-text-secondary)' }}>
+              Auto-lock (min)
+              <input
+                aria-label="Vault auto-lock minutes"
+                type="number"
+                min={0}
+                max={1440}
+                value={lockDraft}
+                onChange={(e) => setLockDraft(e.target.value)}
+                className={`${inputCls} w-16`}
+                style={inputStyle}
+              />
+            </label>
+            <button
+              type="button"
+              className={btnCls}
+              style={btnStyle}
+              disabled={busy === 'lock-min'}
+              onClick={() => void saveLockMinutes()}
+            >
+              Save
+            </button>
+          </div>
+        )}
+        <div className="text-[11px] mb-2" style={{ color: 'var(--color-text-tertiary)' }}>
+          For more than one account on the same site, add each with a different name, like "gmail work" and "gmail personal". CSV import reads Chrome, Apple Passwords or general CSV files on this PC only.
+        </div>
+        {editing && (
+          <div className="rounded-lg p-2.5 mb-2 space-y-1.5" style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}>
+            <div className="text-xs" style={{ color: 'var(--color-text)' }}>Edit saved login: {editing}</div>
+            <div className="flex flex-wrap gap-1.5">
+              <input
+                aria-label="Edit email or username"
+                value={editUsername}
+                onChange={(e) => setEditUsername(e.target.value)}
+                placeholder="you@example.com"
+                className={`${inputCls} w-48`}
+                style={inputStyle}
+                autoComplete="off"
+              />
+              <input
+                aria-label="Edit site address"
+                value={editSite}
+                onChange={(e) => setEditSite(e.target.value)}
+                placeholder="https://example.com"
+                className={`${inputCls} w-44`}
+                style={inputStyle}
+                autoComplete="off"
+              />
+              <input
+                aria-label="New password"
+                type={showEditPw ? 'text' : 'password'}
+                value={editPassword}
+                onChange={(e) => setEditPassword(e.target.value)}
+                placeholder="New password (leave empty to keep)"
+                className={`${inputCls} w-56`}
+                style={inputStyle}
+                autoComplete="new-password"
+              />
+              <button
+                type="button"
+                className={btnCls}
+                style={btnStyle}
+                onClick={() => setShowEditPw((v) => !v)}
+                title={showEditPw ? 'Hide password' : 'Show password'}
+              >
+                {showEditPw ? <EyeOff size={11} /> : <Eye size={11} />}
+              </button>
+              <button
+                type="button"
+                className={btnCls}
+                style={btnStyle}
+                onClick={generateEditPassword}
+                title="Generate a strong password"
+              >
+                <Wand2 size={11} className="inline mr-1" />Generate
+              </button>
+              {editPassword && (
+                <span
+                  className="text-[11px]"
+                  style={{
+                    color: pwStrength(editPassword) === 'Weak'
+                      ? 'var(--color-error)'
+                      : pwStrength(editPassword) === 'Strong'
+                        ? 'var(--color-success)'
+                        : 'var(--color-text-secondary)',
+                  }}
+                >
+                  {pwStrength(editPassword)}
+                </span>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              <input
+                aria-label="Username field label"
+                value={editUserField}
+                onChange={(e) => setEditUserField(e.target.value)}
+                placeholder="Email field label (optional)"
+                className={`${inputCls} w-44`}
+                style={inputStyle}
+                autoComplete="off"
+              />
+              <input
+                aria-label="Password field label"
+                value={editPassField}
+                onChange={(e) => setEditPassField(e.target.value)}
+                placeholder="Password field label (optional)"
+                className={`${inputCls} w-44`}
+                style={inputStyle}
+                autoComplete="off"
+              />
+              <input
+                aria-label="Next button label"
+                value={editNextButton}
+                onChange={(e) => setEditNextButton(e.target.value)}
+                placeholder="Next button label (optional)"
+                className={`${inputCls} w-44`}
+                style={inputStyle}
+                autoComplete="off"
+              />
+            </div>
+            <div className="flex gap-1.5">
+              <button type="button" className={btnCls} style={btnStyle} disabled={busy === 'edit'} onClick={() => void saveEdit()}>
+                {busy === 'edit' ? 'Saving' : 'Save changes'}
+              </button>
+              <button type="button" className={btnCls} style={btnStyle} onClick={() => setEditing('')}>Cancel</button>
+            </div>
           </div>
         )}
         {!!state?.vault_entries?.length && (
@@ -711,6 +1232,25 @@ function FullAccessSection() {
                     </span>
                   )}
                 </span>
+                <button
+                  type="button"
+                  onClick={() => startEdit(entry)}
+                  title={`Edit ${entry.name}`}
+                  className="cursor-pointer"
+                  style={{ color: 'var(--color-text-secondary)' }}
+                >
+                  <Pencil size={10} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void runTestLogin(entry.name)}
+                  disabled={busy === `test:${entry.name}`}
+                  title={`Test login for ${entry.name}`}
+                  className="cursor-pointer disabled:opacity-50"
+                  style={{ color: 'var(--color-text-secondary)' }}
+                >
+                  <RefreshCw size={10} className={busy === `test:${entry.name}` ? 'animate-spin' : ''} />
+                </button>
                 <button
                   type="button"
                   onClick={() => void removePassword(entry.name)}
@@ -777,7 +1317,7 @@ function FullAccessSection() {
           />
           <input
             aria-label="Password value"
-            type="password"
+            type={showPw ? 'text' : 'password'}
             value={pwValue}
             onChange={(e) => setPwValue(e.target.value)}
             placeholder="password"
@@ -785,6 +1325,38 @@ function FullAccessSection() {
             style={inputStyle}
             autoComplete="new-password"
           />
+          <button
+            type="button"
+            className={btnCls}
+            style={btnStyle}
+            onClick={() => setShowPw((v) => !v)}
+            title={showPw ? 'Hide password' : 'Show password'}
+          >
+            {showPw ? <EyeOff size={11} /> : <Eye size={11} />}
+          </button>
+          <button
+            type="button"
+            className={btnCls}
+            style={btnStyle}
+            onClick={generatePassword}
+            title="Generate a strong password"
+          >
+            <Wand2 size={11} className="inline mr-1" />Generate
+          </button>
+          {pwValue && (
+            <span
+              className="text-[11px]"
+              style={{
+                color: pwStrength(pwValue) === 'Weak'
+                  ? 'var(--color-error)'
+                  : pwStrength(pwValue) === 'Strong'
+                    ? 'var(--color-success)'
+                    : 'var(--color-text-secondary)',
+              }}
+            >
+              {pwStrength(pwValue)}
+            </span>
+          )}
           <button
             type="button"
             className={btnCls}
@@ -803,7 +1375,82 @@ function FullAccessSection() {
           >
             {checking ? 'Checking...' : 'Check saved logins'}
           </button>
+          <button
+            type="button"
+            className={btnCls}
+            style={btnStyle}
+            disabled={healthBusy || !state?.vault_entries?.length}
+            onClick={() => void runHealthCheck()}
+          >
+            <ShieldCheck size={11} className="inline mr-1" />
+            {healthBusy ? 'Checking...' : 'Password health'}
+          </button>
+          <button
+            type="button"
+            className={btnCls}
+            style={btnStyle}
+            disabled={sessionBusy || !state?.vault_entries?.length}
+            onClick={() => void runSessionCheck()}
+          >
+            {sessionBusy ? 'Checking...' : 'Check sign-in state'}
+          </button>
+          <input
+            ref={csvRef}
+            type="file"
+            accept=".csv,text/csv"
+            aria-label="Import CSV file"
+            style={{ display: 'none' }}
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) void importCsvFile(file);
+            }}
+          />
+          <button
+            type="button"
+            className={btnCls}
+            style={btnStyle}
+            disabled={busy === 'csv' || !state?.vault_ready}
+            onClick={() => csvRef.current?.click()}
+          >
+            <Upload size={11} className="inline mr-1" />
+            {busy === 'csv' ? 'Importing...' : 'Import CSV'}
+          </button>
         </div>
+        {testResult && (
+          <div className="mt-2 text-[11px] rounded-md px-2 py-1.5" style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}>
+            <span className="font-medium">{testResult.name}</span>
+            {' · '}{testResult.result}{' · '}{formatCallTime(testResult.at)}
+            <div style={{ color: 'var(--color-text-secondary)' }}>{testResult.reply}</div>
+          </div>
+        )}
+        {!!sessionResults.length && (
+          <div className="mt-2 space-y-1.5">
+            {sessionResults.map((r) => (
+              <div key={`session-${r.name}`} className="text-[11px] rounded-md px-2 py-1.5" style={{ background: 'var(--color-bg-secondary)', border: `1px solid ${r.status === 'signed_in' ? 'var(--color-border)' : 'var(--color-error)'}` }}>
+                <span className="font-medium">{r.name}</span>{' · '}
+                <span style={{ color: r.status === 'signed_in' ? 'var(--color-success)' : r.status === 'sign_in_needed' || r.status === 'error' ? 'var(--color-error)' : 'var(--color-text-secondary)' }}>
+                  {r.status === 'signed_in' ? 'Signed in' : r.status === 'sign_in_needed' ? 'Sign-in needed' : r.status === 'waiting' ? 'Waiting for the sign-in window' : r.status === 'error' ? 'Error' : 'Not confirmed'}
+                </span>
+                {r.detail && <div style={{ color: 'var(--color-text-tertiary)' }}>{r.detail}</div>}
+              </div>
+            ))}
+          </div>
+        )}
+        {health && (
+          <div className="mt-2 space-y-1.5">
+            <div className="text-[11px]" style={{ color: 'var(--color-text-secondary)' }}>
+              Checked {health.checked} saved login{health.checked === 1 ? '' : 's'}.
+            </div>
+            {health.entries.length === 0 ? (
+              <div className="text-[11px]" style={{ color: 'var(--color-success)' }}>No weak, reused or old passwords found.</div>
+            ) : health.entries.map((h) => (
+              <div key={`health-${h.name}`} className="text-[11px] rounded-md px-2 py-1.5" style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-error)' }}>
+                <span className="font-medium">{h.name}</span>
+                {h.username ? ` · ${h.username}` : ''} · {h.strength} · {h.issues.join(', ')}
+              </div>
+            ))}
+          </div>
+        )}
         {!!checkResults.length && (
           <div className="mt-2 space-y-1.5">
             {checkResults.map((r) => (
@@ -889,13 +1536,100 @@ function FullAccessSection() {
               {busy === 'restore' ? 'Restoring...' : 'Choose backup file'}
             </button>
           </div>
-          {vaultMsg && (
-            <div className="text-[11px] mt-1.5" style={{ color: 'var(--color-text-secondary)' }}>{vaultMsg}</div>
-          )}
+          <div className="mt-2 pt-2 space-y-1.5" style={{ borderTop: '1px solid var(--color-border-subtle)' }}>
+            <div className="text-[11px]" style={{ color: 'var(--color-text-secondary)' }}>Scheduled local encrypted backups</div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <label className="flex items-center gap-1 text-[11px] cursor-pointer" style={{ color: 'var(--color-text-secondary)' }}>
+                <input
+                  type="checkbox"
+                  checked={!!backups?.enabled}
+                  disabled={busy.startsWith('backup-')}
+                  onChange={(e) => void saveBackupSchedule(e.target.checked)}
+                />
+                Back up automatically every
+              </label>
+              <input
+                aria-label="Backup interval days"
+                type="number"
+                min={1}
+                max={90}
+                value={backupInterval}
+                onChange={(e) => setBackupInterval(e.target.value)}
+                className={`${inputCls} w-16`}
+                style={inputStyle}
+              />
+              <span className="text-[11px]" style={{ color: 'var(--color-text-secondary)' }}>days</span>
+              <button
+                type="button"
+                className={btnCls}
+                style={btnStyle}
+                disabled={busy === 'backup-sched'}
+                onClick={() => void saveBackupSchedule(!!backups?.enabled)}
+              >
+                Save schedule
+              </button>
+              <button
+                type="button"
+                className={btnCls}
+                style={btnStyle}
+                disabled={busy === 'backup-now' || !state?.vault_entries?.length}
+                onClick={() => void backupNow()}
+              >
+                {busy === 'backup-now' ? 'Backing up...' : 'Back up now'}
+              </button>
+              <button
+                type="button"
+                className={btnCls}
+                style={btnStyle}
+                disabled={busy === 'backup-test' || !backups?.file_count}
+                onClick={() => void testBackupRestore()}
+              >
+                {busy === 'backup-test' ? 'Testing...' : 'Test restore'}
+              </button>
+            </div>
+            {backups && (
+              <div className="text-[11px]" style={{ color: 'var(--color-text-tertiary)' }}>
+                {backups.folder} · {backups.file_count} backup{backups.file_count === 1 ? '' : 's'}
+                {backups.last_backup_at ? ` · last backup ${formatCallTime(backups.last_backup_at)}` : ''}
+                {backups.last_result ? ` · ${backups.last_result}` : ''}
+                {backups.last_restore_test_at ? ` · restore test ${backups.restore_test_ok ? 'passed' : 'failed'} at ${formatCallTime(backups.last_restore_test_at)}` : ''}
+              </div>
+            )}
+          </div>
         </div>
+        <div className="flex flex-wrap items-center gap-1.5 mt-2">
+          <button
+            type="button"
+            className={btnCls}
+            style={btnStyle}
+            disabled={busy === 'browser-reset'}
+            onClick={() => void resetBrowser()}
+          >
+            {busy === 'browser-reset' ? 'Resetting...' : 'Reset browser profile'}
+          </button>
+          <span className="text-[11px]" style={{ color: 'var(--color-text-tertiary)' }}>
+            Signs out of sites in the Ultron browser. Saved logins stay safe.
+          </span>
+        </div>
+        {vaultMsg && (
+          <div className="text-[11px] mt-1.5" style={{ color: 'var(--color-text-secondary)' }}>{vaultMsg}</div>
+        )}
         {!!history.length && (
           <div className="mt-3">
-            <div className="text-xs mb-1" style={{ color: 'var(--color-text-secondary)' }}>Recent login activity</div>
+            <div className="flex items-center justify-between mb-1">
+              <div className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
+                Recent login activity · clears after 30 days
+              </div>
+              <button
+                type="button"
+                className={btnCls}
+                style={btnStyle}
+                disabled={busy === 'history'}
+                onClick={() => void clearHistory()}
+              >
+                {busy === 'history' ? 'Clearing...' : 'Clear history'}
+              </button>
+            </div>
             <div className="space-y-0.5 text-[11px]" style={{ color: 'var(--color-text-tertiary)' }}>
               {history.slice(0, 8).map((h, i) => (
                 <div key={`${h.at}-${i}`}>
@@ -928,6 +1662,22 @@ function FullAccessSection() {
               </span>
             </label>
           ))}
+        </div>
+        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            className={btnCls}
+            style={btnStyle}
+            disabled={busy === 'perm:passwords' || enabled || !!perms?.groups.find((g) => g.key === 'passwords' && g.enabled && !g.temporary)}
+            onClick={() => void allowTemporaryLogins()}
+          >
+            {busy === 'perm:passwords' ? 'Allowing...' : 'Allow saved logins for 15 minutes'}
+          </button>
+          <span className="text-[11px]" style={{ color: 'var(--color-text-tertiary)' }}>
+            {perms?.temporary?.some((t) => t.key === 'passwords')
+              ? `Saved logins allowed until ${formatCallTime(perms.temporary.find((t) => t.key === 'passwords')!.expires_at)}.`
+              : 'Temporary access turns off by itself.'}
+          </span>
         </div>
       </div>
     </>

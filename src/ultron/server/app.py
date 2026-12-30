@@ -483,13 +483,18 @@ def create_app(
     app.include_router(research_router)
     app.include_router(analytics_router)
     from ultron import ultron_voice
-    from ultron.server import app_tracker, assistant_tools
+    from ultron.core import vault as ultron_vault
+    from ultron.core import vault_backups
+    from ultron.server import app_tracker, assistant_tools, full_access
     from ultron.server.ultron_brain import ultron_router
 
     app.include_router(ultron_router)
     ultron_voice.warm()  # first spoken reply otherwise waits on scipy's import
     app_tracker.start()  # Windows app-usage sampler (app names only, local DB)
     assistant_tools.start()  # reminders + daily morning brief
+    ultron_vault.start_lock_monitor()  # lock the vault on screen lock or idle
+    full_access.start_auto_lock_monitor()  # turn off Full access when idle
+    vault_backups.start_scheduler()  # local encrypted scheduled backups
     include_all_routes(app)
 
     # Restore SendBlue channel bindings from database on startup

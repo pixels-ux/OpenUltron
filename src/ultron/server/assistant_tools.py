@@ -2172,6 +2172,13 @@ def _full_access_tool(name: str, args: dict[str, Any]) -> str:
             "Full access mode is off and this tool's own permission is off. Ask "
             "the user to turn on Full access mode or Tool permissions in Settings."
         )
+    if name != "run_shell":
+        if vault.is_locked():
+            return (
+                "The vault is locked. Unlock it in Settings > Saved logins, "
+                "then try again."
+            )
+        vault.touch()
     key = " ".join(str(args.get("name") or "").split())[:80]
     if name in ("save_password", "get_password", "delete_password") and not key:
         return "Which saved password? Give its name, like 'gmail'."

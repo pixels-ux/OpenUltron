@@ -360,6 +360,9 @@ class _StepLocator:
         if not self._count:
             raise AssertionError("pressed an empty locator")
         self.page.pressed.append(key)
+        if self.kind == "password" and key == "Enter":
+            self.page.step = 3
+            self.page.url = "https://account.microsoft.com/"
 
     def click(self, timeout=None):
         if not self._count:
@@ -466,8 +469,9 @@ def test_browser_login_two_step_fills_email_clicks_next_then_password(
     assert page.filled == ["you@outlook.com", "s3cret-pass"]
     assert page.pressed == ["Enter"]
     entry = login_history.recent(1)[0]
-    assert entry["result"] == "filled"
-    assert entry["detail"] == "email, Next and password"
+    assert entry["result"] == "signed in"
+    assert "Signed in to" in out
+    assert entry["detail"]
     assert "s3cret-pass" not in out and "you@outlook.com" not in out
     assert "s3cret-pass" not in str(entry)
 

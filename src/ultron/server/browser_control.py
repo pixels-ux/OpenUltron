@@ -24,6 +24,7 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
@@ -132,8 +133,10 @@ TOOLS = [
             "description": (
                 "Fill a saved login on the current sign-in page: type the saved email or username and the saved password. "
                 "If the page asks for the email first, it fills the email, clicks Next or Continue, then fills the password on the next page. "
+                "It presses Enter after the password, waits, and reports if you are signed in, the password is wrong, or a code is needed. "
+                "Pass press_enter false to only fill the fields. "
                 "Works when Full access mode or the saved-logins permission is on. The password is never shown to you or written to logs. "
-                "Use list_passwords to see saved names. Pass username_field and password_field if their labels are unusual."
+                "Use list_passwords to see saved names. Pass username_field, password_field and next_button if their labels are unusual; the labels are saved for that site."
             ),
             "parameters": {
                 "type": "object",
@@ -141,6 +144,7 @@ TOOLS = [
                     "name": {"type": "string"},
                     "username_field": {"type": "string"},
                     "password_field": {"type": "string"},
+                    "next_button": {"type": "string"},
                     "press_enter": {"type": "boolean"},
                 },
                 "required": ["name"],
@@ -582,11 +586,14 @@ def _find_password_field(page: Any, password_field: str, recipe: Any) -> Any:
     return None
 
 
-def _find_next_button(page: Any) -> Any:
+def _find_next_button(page: Any, label: str = "") -> Any:
     """Find an exact Next/Continue button, never a social sign-in button."""
+    from ultron.core import login_fields
+
+    pattern = login_fields.label_regex(label) if label else _NEXT_BUTTON
     for role in ("button", "link"):
         try:
-            loc = page.get_by_role(role, name=_NEXT_BUTTON)
+            loc = page.get_by_role(role, name=pattern)
             if loc.count():
                 return loc.first
         except Exception:
@@ -621,6 +628,160 @@ def _wait_for_login_field(
             time.sleep(0.2)
 
 
+_LOGIN_ERROR = re.compile(
+    r"\b(?:wrong|incorrect|invalid|bad)\s+(?:password|email|username|login|credentials)\b"
+    r"|password is incorrect|couldn't find your account|no account found"
+    r"|incorrect (?:email or password|password)|authentication failed"
+    r"|sign[- ]?in failed|invalid credentials",
+    re.I,
+)
+_SIGNIN_URL = re.compile(
+    r"accounts\.google\.com|login\.(?:live|microsoftonline)\.com|appleid\.apple\.com"
+    r"|/(?:login|signin|sign-in|auth|password)(?:[/?#]|$)",
+    re.I,
+)
+_VERIFY_TEXT = re.compile(
+    r"verification code|enter (?:the )?(?:code|verification)|two[- ]factor|2[- ]step"
+    r"|authenticator|check your phone|tap yes|approve (?:the )?(?:sign[- ]in|request)"
+    r"|security code|code (?:was )?sent",
+    re.I,
+)
+
+
+def _page_title(page: Any) -> str:
+    try:
+        return str(page.title() or "")
+    except Exception:
+        return ""
+
+
+def _page_text(page: Any) -> str:
+    try:
+        return str(page.inner_text("body", timeout=2000) or "")[:4000]
+    except Exception:
+        return ""
+
+
+def _visible_password_count(page: Any) -> int:
+    try:
+        return int(page.locator('input[type="password"]:visible').count())
+    except Exception:
+        return 0
+
+
+def _google_next_step(
+    url: str, text: str = "", title: str = "", has_password: bool = False
+) -> str:
+    """Explain the exact next step on a Google sign-in page."""
+    host = (urlparse(url).hostname or "").lower()
+    if "accounts.google.com" not in host:
+        return ""
+    low = f"{title}\n{text}".lower()
+    if re.search(
+        r"browser or app may not be secure|couldn't sign you in|this browser.*not secure",
+        low,
+    ):
+        return (
+            "Google blocked this password because it sees an automated browser. "
+            "Use browser_sign_in to open a normal Chrome window and sign in by hand."
+        )
+    if re.search(
+        r"check your phone|tap yes|enter the code|verification code|get a verification code"
+        r"|2-step verification|security code|code (?:was )?sent|authenticator",
+        low,
+    ):
+        return (
+            "Google asks for a code or approval. Use browser_sign_in, then check "
+            "your phone or authenticator and finish that step."
+        )
+    if has_password:
+        return (
+            "Google asks for your password. Use browser_sign_in to type it in a "
+            "normal Chrome window."
+        )
+    if re.search(r"email or phone|enter your email|find your account", low):
+        return (
+            "Google asks for your email first. Use browser_sign_in to sign in by "
+            "hand in a normal Chrome window."
+        )
+    return (
+        "Google blocks automated password fill on this page. Use browser_sign_in "
+        "to open a normal Chrome window and finish the sign-in by hand."
+    )
+
+
+def _report_login_result(
+    page: Any, key: str, start_url: str
+) -> tuple[str, str, str] | None:
+    """Wait after submit and classify signed in, wrong password or unconfirmed."""
+    if not hasattr(page, "wait_for_load_state"):
+        return None
+    try:
+        page.wait_for_load_state("domcontentloaded", timeout=8000)
+    except Exception:
+        pass
+    end = time.monotonic() + 6.0
+    while True:
+        url = getattr(page, "url", "") or ""
+        host = urlparse(url).hostname or urlparse(start_url).hostname or ""
+        title = _page_title(page)
+        text = _page_text(page)
+        low = f"{title}\n{text}".lower()
+        pw_visible = _visible_password_count(page)
+        error = _LOGIN_ERROR.search(low)
+        if error and (pw_visible or _SIGNIN_URL.search(url) or "password" in low):
+            return (
+                "wrong password",
+                "site rejected the saved login",
+                f"Wrong password for {key}. The site rejected the saved login.",
+            )
+        if _VERIFY_TEXT.search(low) and not pw_visible:
+            return (
+                "verification needed",
+                "site asks for a code or approval",
+                f"Filled and submitted the saved login for {key}. The site now asks "
+                "for a code or approval. Check your phone or authenticator and "
+                "finish that step.",
+            )
+        if (
+            url
+            and url != "about:blank"
+            and re.match(r"^https?://", url)
+            and not _SIGNIN_URL.search(url)
+            and not pw_visible
+        ):
+            return (
+                "signed in",
+                title[:120] or host,
+                f"Signed in to {host or 'the site'} after filling the saved login for {key}.",
+            )
+        if time.monotonic() >= end:
+            if error:
+                return (
+                    "wrong password",
+                    "site rejected the saved login",
+                    f"Wrong password for {key}. The site rejected the saved login.",
+                )
+            if _VERIFY_TEXT.search(low):
+                return (
+                    "verification needed",
+                    "site asks for a code or approval",
+                    f"Filled and submitted the saved login for {key}. The site now "
+                    "asks for a code or approval. Check your phone or authenticator "
+                    "and finish that step.",
+                )
+            return (
+                "unconfirmed",
+                "could not confirm sign-in",
+                f"Filled and submitted the saved login for {key}, but I couldn't "
+                "confirm the result yet. Check the Ultron browser window.",
+            )
+        try:
+            page.wait_for_timeout(250)
+        except Exception:
+            time.sleep(0.25)
+
+
 def _error(exc: Exception) -> str:
     """A clear reply for a browser failure instead of a crash."""
     lines = str(exc).strip().splitlines()
@@ -628,14 +789,34 @@ def _error(exc: Exception) -> str:
     return f"The Ultron browser couldn't do that: {first}"
 
 
-def run(name: str, args: dict[str, Any], said: str) -> Any:
+def run(
+    name: str,
+    args: dict[str, Any],
+    said: str,
+    *,
+    confirmed: bool = False,
+    user_approved: bool = False,
+) -> Any:
     try:
-        return _run(name, args, said)
+        return _run(
+            name,
+            args,
+            said,
+            confirmed=confirmed,
+            user_approved=user_approved,
+        )
     except Exception as exc:  # noqa: BLE001 - report it, never crash the server
         return _error(exc)
 
 
-def _run(name: str, args: dict[str, Any], said: str) -> Any:
+def _run(
+    name: str,
+    args: dict[str, Any],
+    said: str,
+    *,
+    confirmed: bool = False,
+    user_approved: bool = False,
+) -> Any:
     if name == "browser_sign_in":
         global _manual
         if _manual_open():
@@ -821,6 +1002,12 @@ def _run(name: str, args: dict[str, Any], said: str) -> Any:
             )
         from ultron.core import login_history, vault
 
+        if vault.is_locked():
+            return (
+                "The vault is locked. Unlock it in Settings > Saved logins, "
+                "then try again."
+            )
+        vault.touch()
         key = " ".join(str(args.get("name", "")).split())[:80]
         if not key:
             return "Which saved password? Give its name, like 'gmail'."
@@ -868,13 +1055,19 @@ def _run(name: str, args: dict[str, Any], said: str) -> Any:
         return _w().call(fill)
 
     if name == "browser_login":
-        if not _saved_login_allowed():
+        if not user_approved and not _saved_login_allowed():
             return (
                 "Full access mode is off and the saved-logins permission is off. "
                 "Turn one on in Settings to let me fill saved logins."
             )
         from ultron.core import login_history, vault
 
+        if vault.is_locked():
+            return (
+                "The vault is locked. Unlock it in Settings > Saved logins, "
+                "then try again."
+            )
+        vault.touch()
         key = " ".join(str(args.get("name", "")).split())[:80]
         if not key:
             return "Which saved login? Give its name, like 'gmail'."
@@ -889,12 +1082,36 @@ def _run(name: str, args: dict[str, Any], said: str) -> Any:
         username = entry["username"]
         username_field = str(args.get("username_field", "") or "").strip()[:100]
         password_field = str(args.get("password_field", "") or "").strip()[:100]
-        press_enter = bool(args.get("press_enter"))
+        next_button_arg = str(args.get("next_button", "") or "").strip()[:100]
+        press_enter = bool(args.get("press_enter", True))
         site = entry.get("site", "")
+
+        if not confirmed:
+            from ultron.server import full_access
+
+            if full_access.is_always_ask_site(key, site):
+                site_url = site if "://" in site else f"https://{site}"
+                host = (urlparse(site_url).hostname if site else "") or key
+                return {
+                    "confirm": (
+                        f"I'm about to log in to {host} with the saved login "
+                        f"{key}. Say yes to fill it, or cancel."
+                    ),
+                    "action": "browser_login",
+                    "args": {
+                        "name": key,
+                        "username_field": username_field,
+                        "password_field": password_field,
+                        "next_button": next_button_arg,
+                        "press_enter": press_enter,
+                    },
+                    "always_confirm": True,
+                }
 
         def login(w: _Worker) -> str:
             page = w._page()
             page_url = getattr(page, "url", "") or site
+            from ultron.core import login_fields
             from ultron.server import login_recipes
 
             recipe = login_recipes.for_site(page_url, key, site)
@@ -905,20 +1122,44 @@ def _run(name: str, args: dict[str, Any], said: str) -> Any:
                     r"accounts\.google\.com|/signin|ServiceLogin", page_url, re.I
                 )
             ):
-                login_history.record(
-                    key,
+                tip = _google_next_step(
                     page_url,
-                    "blocked",
-                    "site blocks automated sign-in; use browser_sign_in",
+                    _page_text(page),
+                    _page_title(page),
+                    _visible_password_count(page) > 0,
                 )
-                return (
-                    "Google blocks automated password fill on this page. Use "
-                    "browser_sign_in to open a normal Chrome window, then call "
-                    "browser_check_login after the user closes it."
+                login_history.record(key, page_url, "blocked", tip[:200])
+                return tip
+
+            labels = login_fields.get(site, key, page_url)
+            eff_username = username_field or labels.get("username_field", "")
+            eff_password = password_field or labels.get("password_field", "")
+            next_label = next_button_arg or labels.get("next_button", "")
+            if username_field or password_field or next_button_arg:
+                login_fields.set_for(
+                    page_url or site,
+                    key,
+                    username_field=eff_username,
+                    password_field=eff_password,
+                    next_button=next_label,
                 )
-            pw = _find_password_field(page, password_field, recipe)
+
+            def finish(base_line: str, detail: str, current_url: str) -> str:
+                if not press_enter:
+                    login_history.record(key, current_url, "filled", detail)
+                    return base_line
+                outcome = _report_login_result(page, key, current_url)
+                if outcome is None:
+                    login_history.record(key, current_url, "filled", detail)
+                    return base_line
+                result, out_detail, line = outcome
+                final_url = getattr(page, "url", "") or current_url
+                login_history.record(key, final_url, result, out_detail)
+                return f"{base_line} {line}"
+
+            pw = _find_password_field(page, eff_password, recipe)
             email = (
-                _find_username_field(page, username_field, recipe)
+                _find_username_field(page, eff_username, recipe)
                 if username
                 else None
             )
@@ -936,23 +1177,27 @@ def _run(name: str, args: dict[str, Any], said: str) -> Any:
                         f"Typed the saved password for {key}. I couldn't find the "
                         "email box, so fill your email yourself."
                     )
-                if username:
-                    login_history.record(
-                        key, page_url, "filled", "email and password"
-                    )
-                    return f"Filled the saved email and password for {key}."
-                login_history.record(key, page_url, "filled", "password")
-                return f"Typed the saved password for {key}."
+                base = (
+                    f"Filled the saved email and password for {key}."
+                    if username
+                    else f"Typed the saved password for {key}."
+                )
+                return finish(
+                    base,
+                    "email and password" if username else "password",
+                    page_url,
+                )
 
             # Two-step sign-in: fill the email, click Next, then find the
             # password box on the next page.
             if not username or email is None:
                 return (
                     "I couldn't find the password field on this page. Open the "
-                    "sign-in page first, then try again."
+                    "sign-in page first, then try again. If the form uses "
+                    "different labels, record them in Settings > Saved logins."
                 )
             email.fill(username)
-            next_button = _find_next_button(page)
+            next_button = _find_next_button(page, next_label)
             if next_button is None:
                 login_history.record(
                     key, page_url, "partial", "email filled; Next button not found"
@@ -960,12 +1205,13 @@ def _run(name: str, args: dict[str, Any], said: str) -> Any:
                 return (
                     f"Filled the saved email for {key}, but I couldn't find a "
                     "Next button on this page. Click Next yourself, then ask me "
-                    "to fill the password."
+                    "to fill the password. If the button has a different label, "
+                    "record it in Settings > Saved logins."
                 )
             next_button.click(timeout=10000)
             _wait_after_next(page)
             pw = _wait_for_login_field(
-                page, lambda: _find_password_field(page, password_field, recipe)
+                page, lambda: _find_password_field(page, eff_password, recipe)
             )
             final_url = getattr(page, "url", "") or page_url
             if pw is None:
@@ -978,18 +1224,17 @@ def _run(name: str, args: dict[str, Any], said: str) -> Any:
                 return (
                     f"Filled the saved email for {key} and clicked Next, but I "
                     "couldn't find the password box on the next page. Finish "
-                    "that step yourself, or pass password_field."
+                    "that step yourself, or pass password_field. If the box has "
+                    "a different label, record it in Settings > Saved logins."
                 )
             pw.fill(secret)
             if press_enter:
                 pw.press("Enter")
-            login_history.record(
-                key, final_url, "filled", "email, Next and password"
-            )
-            return (
+            base = (
                 f"Filled the saved email for {key}, clicked Next, and filled "
                 "the saved password on the next page."
             )
+            return finish(base, "email, Next and password", final_url)
 
         return _w().call(login)
 
@@ -1026,6 +1271,8 @@ def execute(action: str, args: dict[str, Any]) -> str:
 
 
 def _execute(action: str, args: dict[str, Any]) -> str:
+    if action == "browser_login":
+        return run("browser_login", args, "", confirmed=True)
     if action == "browser_check_login":
 
         def check(w: _Worker) -> str:
@@ -1073,8 +1320,19 @@ def _execute(action: str, args: dict[str, Any]) -> str:
             from ultron.core import login_history
 
             name = str(args.get("name") or "").strip()[:80] or host or "login check"
+            tip = _google_next_step(url, text, title, pw_fields > 0)
             if signed_out:
-                login_history.record(name, url or host, "sign-in needed", title[:120])
+                login_history.record(
+                    name,
+                    url or host,
+                    "sign-in needed",
+                    (tip or title)[:200],
+                )
+                if tip:
+                    return (
+                        f"Not signed in: {host or 'this site'} still needs a "
+                        f"sign-in. {tip}"
+                    )
                 return (
                     f"Not signed in: {host or 'this site'} still needs a sign-in "
                     f"(url: {url}, title: {title or 'none'}). If Google blocked it, "
@@ -1153,3 +1411,169 @@ def _execute(action: str, args: dict[str, Any]) -> str:
         return _w().call(dev, timeout=90)
 
     return f"Unknown browser action {action}"
+
+
+def reset_profile() -> str:
+    """Clear the Ultron browser profile and stale locks. Vault stays intact."""
+    global _last_f12
+    if _manual_open():
+        return "Close the sign-in window first, then try again."
+    _close_playwright()
+    try:
+        if PROFILE_DIR.exists():
+            shutil.rmtree(PROFILE_DIR)
+        PROFILE_DIR.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        cleared = 0
+        for name in ("SingletonLock", "SingletonSocket", "SingletonCookie"):
+            lock = PROFILE_DIR / name
+            if lock.is_symlink() or lock.exists():
+                try:
+                    lock.unlink()
+                    cleared += 1
+                except OSError:
+                    pass
+        if cleared:
+            _last_f12 = 0.0
+            return (
+                "Cleared the stale browser locks, but some browser files could "
+                f"not be removed: {exc}"
+            )
+        return f"Could not reset the Ultron browser profile: {exc}"
+    _last_f12 = 0.0
+    return "Reset the Ultron browser profile. Saved logins are still in the vault."
+
+
+def test_saved_login(name: str) -> dict[str, Any]:
+    """Open a saved login site and test it from Settings with one click."""
+    from ultron.core import login_history, vault
+
+    key = " ".join(str(name or "").split())[:80]
+    if not key:
+        raise ValueError("Which saved login?")
+    entry = vault.vault_entry(key)
+    if entry is None:
+        raise ValueError(f"No saved login called {key}.")
+    if vault.is_locked():
+        raise ValueError("The vault is locked. Unlock it in Settings first.")
+    site = str(entry.get("site") or "").strip()
+    if not site:
+        raise ValueError(
+            f"No site address saved for {key}. Edit the login and add its site address first."
+        )
+    url = site if site.startswith(("http://", "https://")) else f"https://{site}"
+    parsed = urlparse(url)
+    host = parsed.hostname or ""
+    if (
+        parsed.scheme not in ("http", "https")
+        or not host
+        or not re.fullmatch(r"[A-Za-z0-9.\-]+", host)
+    ):
+        raise ValueError("The saved site address is not valid.")
+    vault.touch()
+    open_out = run("browser_open", {"url": url}, f"open {host}")
+    if not isinstance(open_out, str):
+        open_out = "I need your yes before I open the site."
+    blocked = (
+        "still open" in open_out
+        or "couldn't find" in open_out
+        or "isn't a web address" in open_out
+    )
+    if not blocked:
+        out = run(
+            "browser_login",
+            {"name": key},
+            f"log in on {host}",
+            confirmed=True,
+            user_approved=True,
+        )
+        if isinstance(out, dict):
+            out = str(out.get("confirm") or "Confirm the login first.")
+    else:
+        out = open_out
+    history = login_history.recent(5)
+    latest = next((item for item in history if item.get("name") == key), None)
+    at = latest["at"] if latest else datetime.now().isoformat(timespec="seconds")
+    result = latest["result"] if latest else "failed"
+    return {"result": result, "at": at, "reply": out}
+
+
+def check_saved_login_sessions() -> list[dict[str, Any]]:
+    """Open every saved site and check its real signed-in state."""
+    from ultron.core import login_history, vault
+
+    results: list[dict[str, Any]] = []
+    for entry in vault.vault_entries():
+        name = entry["name"]
+        site = str(entry.get("site") or "").strip()
+        now = datetime.now().isoformat(timespec="seconds")
+        if not site:
+            results.append(
+                {
+                    "name": name,
+                    "site": "",
+                    "status": "error",
+                    "detail": "No site address saved",
+                    "at": now,
+                }
+            )
+            continue
+        url = site if site.startswith(("http://", "https://")) else f"https://{site}"
+        parsed = urlparse(url)
+        host = parsed.hostname or ""
+        if (
+            parsed.scheme not in ("http", "https")
+            or not host
+            or not re.fullmatch(r"[A-Za-z0-9.\-]+", host)
+        ):
+            results.append(
+                {
+                    "name": name,
+                    "site": site,
+                    "status": "error",
+                    "detail": "Site address is not valid",
+                    "at": now,
+                }
+            )
+            continue
+        out = run("browser_check_login", {"url": url, "name": name}, f"check login on {host}")
+        if isinstance(out, dict):
+            out = str(out.get("confirm") or "Check the login first.")
+        login_path = re.search(
+            r"/(?:login|signin|sign-in|auth|password)(?:[/?#]|$)",
+            parsed.path,
+            re.I,
+        )
+        if "Not signed in" in out and login_path and parsed.path not in ("", "/"):
+            origin = f"{parsed.scheme}://{parsed.netloc}/"
+            retry = run(
+                "browser_check_login",
+                {"url": origin, "name": name},
+                f"check login on {host}",
+            )
+            if isinstance(retry, dict):
+                retry = str(retry.get("confirm") or "Check the login first.")
+            if "Signed in to" in retry or "Not signed in" in retry:
+                out = retry
+        if "still open" in out:
+            status = "waiting"
+        elif "No page is open" in out or out.startswith("The Ultron browser couldn't"):
+            status = "error"
+        elif "Not signed in" in out:
+            status = "sign_in_needed"
+        elif "Signed in to" in out:
+            status = "signed_in"
+        else:
+            status = "unknown"
+        history = login_history.recent(5)
+        latest = next((item for item in history if item.get("name") == name), None)
+        results.append(
+            {
+                "name": name,
+                "site": site,
+                "status": status,
+                "detail": out[:300],
+                "at": latest["at"] if latest else now,
+            }
+        )
+    return results

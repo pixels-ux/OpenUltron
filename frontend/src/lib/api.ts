@@ -1406,12 +1406,19 @@ export async function getCallRecording(callSid: string): Promise<Blob> {
   return res.blob();
 }
 
+export interface FullAccessLoginFieldLabels {
+  username_field?: string;
+  password_field?: string;
+  next_button?: string;
+}
+
 export interface FullAccessLogin {
   name: string;
   username: string;
   site: string;
   recipe?: string;
   login_steps?: string[];
+  field_labels?: FullAccessLoginFieldLabels;
 }
 
 export interface FullAccessState {
@@ -1421,6 +1428,11 @@ export interface FullAccessState {
   vault: string[];
   vault_entries: FullAccessLogin[];
   vault_ready: boolean;
+  auto_lock_minutes: number;
+  always_ask_sites: string[];
+  vault_locked: boolean;
+  vault_lock_auto_minutes: number;
+  vault_lock_reason?: string;
 }
 
 async function fullAccessRequest(path: string, init?: RequestInit): Promise<FullAccessState> {
@@ -1441,8 +1453,18 @@ export const setFullAccess = (enabled: boolean, acknowledge = false) =>
     body: JSON.stringify({ enabled, acknowledge }),
   });
 
+export const setFullAccessSettings = (payload: {
+  auto_lock_minutes?: number;
+  always_ask_sites?: string[];
+}) =>
+  fullAccessRequest('/v1/ultron/full-access', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+
 export const updateVault = (payload: {
-  action: 'set' | 'remove';
+  action: 'set' | 'update' | 'remove';
   name: string;
   value?: string;
   username?: string;
@@ -1453,6 +1475,182 @@ export const updateVault = (payload: {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
+
+export interface PasswordHealthEntry {
+  name: string;
+  username: string;
+  site: string;
+  strength: string;
+  issues: string[];
+}
+
+export interface PasswordHealthState {
+  checked: number;
+  entries: PasswordHealthEntry[];
+}
+
+export async function getVaultHealth(): Promise<PasswordHealthState> {
+  const res = await apiFetch('/v1/ultron/vault/health');
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error((data as { detail?: string })?.detail || 'Could not check password health');
+  }
+  return data as PasswordHealthState;
+}
+
+export function setVaultLock(locked: boolean): Promise<FullAccessState> {
+  return fullAccessRequest(locked ? '/v1/ultron/vault/lock' : '/v1/ultron/vault/unlock', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+}
+
+export function setVaultAutoLock(autoLockMinutes: number): Promise<FullAccessState> {
+  return fullAccessRequest('/v1/ultron/vault/settings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ auto_lock_minutes: autoLockMinutes }),
+  });
+}
+
+export function setVaultFieldLabels(payload: {
+  name: string;
+  site?: string;
+  username_field?: string;
+  password_field?: string;
+  next_button?: string;
+}): Promise<FullAccessState> {
+  return fullAccessRequest('/v1/ultron/vault/field_labels', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export interface SavedLoginTestResult {
+  result: string;
+  at: string;
+  reply: string;
+}
+
+export async function testSavedLogin(name: string): Promise<SavedLoginTestResult> {
+  const res = await apiFetch('/v1/ultron/vault/test', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error((data as { detail?: string })?.detail || 'Could not test the saved login');
+  }
+  return data as SavedLoginTestResult;
+}
+
+export interface SessionCheckResult {
+  name: string;
+  site: string;
+  status: 'signed_in' | 'sign_in_needed' | 'waiting' | 'error' | 'unknown';
+  detail: string;
+  at: string;
+}
+
+export async function checkSavedLoginSessions(): Promise<SessionCheckResult[]> {
+  const res = await apiFetch('/v1/ultron/vault/check_sessions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error((data as { detail?: string })?.detail || 'Could not check sign-in state');
+  }
+  return (data as { results?: SessionCheckResult[] }).results || [];
+}
+
+export async function importVaultCsv(
+  content: string,
+): Promise<FullAccessState & { imported: number; names: string[]; skipped: number }> {
+  const res = await apiFetch('/v1/ultron/vault/import', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ content }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error((data as { detail?: string })?.detail || 'Could not import the CSV file');
+  }
+  return data as FullAccessState & { imported: number; names: string[]; skipped: number };
+}
+
+export interface VaultBackupState {
+  enabled: boolean;
+  interval_days: number;
+  last_backup_at: string;
+  last_result: string;
+  last_restore_test_at: string;
+  restore_test_ok: boolean;
+  folder: string;
+  files: Array<{ name: string; size?: number; created_at?: string }>;
+  file_count: number;
+}
+
+async function vaultBackupRequest(path: string, init?: RequestInit): Promise<VaultBackupState> {
+  const res = await apiFetch(path, init);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error((data as { detail?: string })?.detail || 'Could not update vault backups');
+  }
+  return data as VaultBackupState;
+}
+
+export const getVaultBackups = () => vaultBackupRequest('/v1/ultron/vault/backups');
+
+export const setVaultBackups = (payload: { enabled?: boolean; interval_days?: number }) =>
+  vaultBackupRequest('/v1/ultron/vault/backups', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+
+export const runVaultBackup = () =>
+  vaultBackupRequest('/v1/ultron/vault/backups/run', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+
+export const verifyVaultBackup = () =>
+  vaultBackupRequest('/v1/ultron/vault/backups/verify', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+
+export async function resetBrowserProfile(): Promise<string> {
+  const res = await apiFetch('/v1/ultron/browser/reset', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error((data as { detail?: string })?.detail || 'Could not reset the browser profile');
+  }
+  return String((data as { message?: string }).message || 'Browser profile reset.');
+}
+
+export async function clearLoginHistory(): Promise<void> {
+  const res = await apiFetch('/v1/ultron/login_history/clear', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error((data as { detail?: string })?.detail || 'Could not clear login history');
+  }
+}
 
 export interface LocalModel {
   name: string;
@@ -1484,11 +1682,15 @@ export interface ToolPermissionGroup {
   label: string;
   description: string;
   enabled: boolean;
+  temporary?: boolean;
+  expires_at?: string;
+  remaining_seconds?: number;
 }
 
 export interface ToolPermissionsState {
   groups: ToolPermissionGroup[];
   enabled: string[];
+  temporary?: Array<{ key: string; expires_at: string; remaining_seconds: number }>;
 }
 
 export async function getToolPermissions(): Promise<ToolPermissionsState> {
@@ -1506,6 +1708,22 @@ export async function setToolPermission(key: string, enabled: boolean): Promise<
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new Error((data as { detail?: string })?.detail || 'Could not save tool permission');
+  }
+  return data as ToolPermissionsState;
+}
+
+export async function setTemporaryPermission(
+  key: string,
+  minutes: number,
+): Promise<ToolPermissionsState> {
+  const res = await apiFetch('/v1/ultron/tool-permissions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ key, minutes }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error((data as { detail?: string })?.detail || 'Could not save temporary permission');
   }
   return data as ToolPermissionsState;
 }

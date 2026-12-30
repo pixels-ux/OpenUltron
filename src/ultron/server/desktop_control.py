@@ -450,6 +450,12 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
                     )
                 from ultron.core import vault
 
+                if vault.is_locked():
+                    return (
+                        "The vault is locked. Unlock it in Settings > Saved logins, "
+                        "then try again."
+                    )
+                vault.touch()
                 try:
                     secret = vault.vault_get(saved)
                 except Exception as exc:
