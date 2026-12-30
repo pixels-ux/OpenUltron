@@ -271,7 +271,11 @@ export function Orbit() {
 
   const toggleUltronMute = () => {
     keepOpen();
-    const nextMuted = !controls ? false : !controls.meeting_mode;
+    if (!controls) {
+      loadControls();
+      return;
+    }
+    const nextMuted = !controls.meeting_mode;
     setNotice(nextMuted ? 'Ultron muted' : 'Ultron unmuted');
     if (noticeTimer.current !== null) clearTimeout(noticeTimer.current);
     noticeTimer.current = setTimeout(() => {
@@ -474,35 +478,8 @@ export function Orbit() {
     return null;
   }
 
-  // On /ultron, show Orbit's own restore button instead of the Orb orb.
-  if (isUltronPage) {
-    return (
-      <>
-        <style>{ORB_CSS}</style>
-        {orbOpen ? (
-          <button
-            className="orbit-restore accent"
-            onClick={() => setOrbOpen(false)}
-            aria-label="Hide Orbit orb"
-            title="Hide Orbit orb"
-          >
-            <span className="orbit-restore-dot" aria-hidden="true" />
-            Hide Orbit orb
-          </button>
-        ) : (
-          <button
-            className="orbit-restore accent"
-            onClick={() => setOrbOpen(true)}
-            aria-label="Show Orbit orb"
-            title="Show Orbit orb"
-          >
-            <span className="orbit-restore-dot" aria-hidden="true" />
-            Show Orbit orb
-          </button>
-        )}
-      </>
-    );
-  }
+  // Voice mode has its own center orb, so the floating orb is only outside /ultron.
+  if (isUltronPage) return null;
 
   // Show the Orbit orb on every non-/ultron page when Orb is open.
   if (orbOpen) {
@@ -711,7 +688,12 @@ export function Orbit() {
                   </button>
                 </div>
                 <div className="orbit-quick-btn-row">
-                  <button type="button" className="orbit-quick-btn" onClick={toggleUltronMute}>
+                  <button
+                    type="button"
+                    className="orbit-quick-btn"
+                    onClick={toggleUltronMute}
+                    disabled={!controls}
+                  >
                     {controls?.meeting_mode ? 'Unmute Ultron' : 'Mute Ultron'}
                   </button>
                   <button

@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import type React from 'react';
 import { useLocation, useNavigate } from 'react-router';
-import { History, Mic, MicOff, Send, Settings2, Square, X } from 'lucide-react';
+import { History, Mic, MicOff, Send, Settings2, X } from 'lucide-react';
 import {
   addCloudKey,
   authHeaders,
@@ -424,6 +424,9 @@ export function UltronPage() {
   const ctxRef = useRef<AudioContext | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const micStartingRef = useRef(false);
+  const micSessionRef = useRef(0);
+  const micSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
+  const [micOn, setMicOn] = useState(false);
   const micAnalyserRef = useRef<AnalyserNode | null>(null);
   const outAnalyserRef = useRef<AnalyserNode | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
@@ -648,6 +651,7 @@ export function UltronPage() {
    * sentence doesn't cut you off. Returns false when unsupported (→ Whisper).
    */
   const startRecognition = useCallback((): boolean => {
+    if (!streamRef.current) return false; // mic was turned off
     if (recogRef.current) return true; // already listening
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const w = window as any;
@@ -725,7 +729,9 @@ export function UltronPage() {
       }
       // Browsers end even "continuous" sessions now and then: restart right
       // away. Words already heard stay pending; the pause timer still fires.
-      window.setTimeout(() => startRecognitionRef.current(), retryMs);
+      window.setTimeout(() => {
+        if (streamRef.current) startRecognitionRef.current();
+      }, retryMs);
       retryMs = 0;
     };
     r.onstart = () => console.info('[ultron] speech recognition listening', r.lang);
@@ -1087,27 +1093,41 @@ export function UltronPage() {
   const startMic = useCallback(async () => {
     if (meetingRef.current) return;
     if (streamRef.current || micStartingRef.current) return;
+    const session = ++micSessionRef.current;
     micStartingRef.current = true;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
       });
+      // The permission prompt may finish after the user turned the mic off.
+      if (session !== micSessionRef.current || meetingRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       const ctx = ctxRef.current ?? new AudioContext();
       ctxRef.current = ctx;
       await ctx.resume().catch(() => undefined); // created suspended in some browsers
+      if (session !== micSessionRef.current || meetingRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       const mic = ctx.createAnalyser();
       mic.fftSize = 1024;
-      ctx.createMediaStreamSource(stream).connect(mic);
+      const source = ctx.createMediaStreamSource(stream);
+      source.connect(mic);
+      micSourceRef.current = source;
       streamRef.current = stream;
       micAnalyserRef.current = mic;
       vadRef.current.floor = 0.01;
+      setMicOn(true);
       if (phaseRef.current === 'idle') resume();
     } catch (e) {
+      if (session !== micSessionRef.current) return;
       orbRef.current.effort = 'easy';
       orbRef.current.tools = 0;
       say({ role: 'system', text: `Microphone unavailable: ${(e as Error).message}` });
     } finally {
-      micStartingRef.current = false;
+      if (session === micSessionRef.current) micStartingRef.current = false;
     }
   }, [orbBeat, resume, say]);
 
@@ -1196,10 +1216,22 @@ export function UltronPage() {
   }, [location.search, navigate]);
 
   const stopMic = useCallback(() => {
-    void stopRecorder();
+    micSessionRef.current += 1;
+    micStartingRef.current = false;
+    void stopRecorder(); // stops recording and aborts browser recognition
     streamRef.current?.getTracks().forEach((t) => t.stop());
     streamRef.current = null;
+    try {
+      micSourceRef.current?.disconnect();
+    } catch {
+      /* already disconnected */
+    }
+    micSourceRef.current = null;
     micAnalyserRef.current = null;
+    setMicOn(false);
+    setHeardLive('');
+    awakeRef.current = 0;
+    setAwakeUntil(0);
     if (phaseRef.current === 'listening') go('idle');
   }, [go, stopRecorder]);
 
@@ -1230,9 +1262,18 @@ export function UltronPage() {
     if (p === 'thinking' || p === 'speaking') {
       interrupt();
       resume();
-    } else if (streamRef.current) stopMic();
+    } else if (streamRef.current || micStartingRef.current) stopMic();
     else void startMic();
   }, [interrupt, resume, startMic, stopMic]);
+
+  const toggleMic = useCallback(() => {
+    if (meetingRef.current) {
+      document.getElementById('jv-input')?.focus();
+      return;
+    }
+    if (streamRef.current || micStartingRef.current) stopMic();
+    else void startMic();
+  }, [startMic, stopMic]);
 
   const sendTyped = (e: React.FormEvent) => {
     e.preventDefault();
@@ -1360,7 +1401,6 @@ export function UltronPage() {
 
   // ------------------------------------------------------------------- view
   const accent = orbSettings.white ? '#e7ecf3' : ACCENTS[settings.accent].c;
-  const listening = !!streamRef.current && phase !== 'idle';
   const statusText = meetingMode
     ? 'Meeting mode · text only'
     : {
@@ -1455,6 +1495,24 @@ export function UltronPage() {
             <span className="jv-dot" />
             {statusText}
           </div>
+          <button
+            type="button"
+            className={`jv-mic-toggle${micOn ? ' on' : ''}`}
+            onClick={toggleMic}
+            disabled={meetingMode}
+            aria-pressed={micOn}
+            aria-label={meetingMode ? 'Microphone off in Meeting mode' : micOn ? 'Turn off mic' : 'Turn on mic'}
+            title={
+              meetingMode
+                ? 'Microphone is off in Meeting mode'
+                : micOn
+                  ? 'Stop capture and release the microphone'
+                  : 'Start the microphone'
+            }
+          >
+            {micOn ? <MicOff size={14} /> : <Mic size={14} />}
+            <span>{meetingMode ? 'Mic off · Meeting mode' : micOn ? 'Turn off mic' : 'Turn on mic'}</span>
+          </button>
           <p className="jv-live" aria-live="polite">{heardLive && `“${heardLive}”`}</p>
         </div>
 
@@ -1512,13 +1570,19 @@ export function UltronPage() {
       <form className="jv-bar" onSubmit={sendTyped}>
         <button
           type="button"
-          className={`jv-mic ${listening ? 'on' : ''}`}
-          onClick={onCore}
+          className={`jv-mic ${micOn ? 'on' : ''}`}
+          onClick={toggleMic}
           disabled={meetingMode}
-          aria-label={meetingMode ? 'Microphone off in Meeting mode' : listening ? 'Stop listening' : 'Start listening'}
-          title={meetingMode ? 'Microphone is off in Meeting mode' : undefined}
+          aria-label={meetingMode ? 'Microphone off in Meeting mode' : micOn ? 'Turn off mic' : 'Turn on mic'}
+          title={
+            meetingMode
+              ? 'Microphone is off in Meeting mode'
+              : micOn
+                ? 'Turn off mic'
+                : 'Turn on mic'
+          }
         >
-          {meetingMode ? <MicOff size={20} /> : phase === 'speaking' || phase === 'thinking' ? <Square size={18} /> : listening ? <Mic size={20} /> : <MicOff size={20} />}
+          {meetingMode || !micOn ? <MicOff size={20} /> : <Mic size={20} />}
         </button>
         <label className="sr-only" htmlFor="jv-input">Message Ultron</label>
         <input
@@ -1961,6 +2025,10 @@ const CSS = `
 .jv-vibe .jv-rings{opacity:.85;filter:drop-shadow(0 0 16px color-mix(in srgb,var(--acc) 75%,transparent))}
 .jv-vibe .jv-dot{animation:jv-blink .545s ease-in-out infinite}
 .jv-status{display:flex;align-items:center;gap:10px;font:600 13px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.35em;text-transform:uppercase;color:var(--acc)}
+.jv-mic-toggle{display:inline-flex;align-items:center;gap:7px;height:32px;padding:0 12px;border-radius:999px;border:1px solid var(--line);background:var(--panel);color:var(--muted);font:600 11px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.08em;text-transform:uppercase;cursor:pointer;transition:all .2s}
+.jv-mic-toggle:hover:not(:disabled){color:var(--text);border-color:var(--acc)}
+.jv-mic-toggle.on{border-color:var(--acc);color:var(--acc);box-shadow:0 0 14px color-mix(in srgb,var(--acc) 30%,transparent)}
+.jv-mic-toggle:disabled{opacity:.5;cursor:default}
 .jv-live{min-height:1.6em;max-width:min(560px,80vw);margin:0;text-align:center;font-size:17px;color:var(--text);opacity:.9;overflow-wrap:anywhere}
 .jv-dot{width:8px;height:8px;border-radius:50%;background:var(--acc);box-shadow:0 0 10px var(--acc)}
 .jv-listening .jv-dot,.jv-speaking .jv-dot{animation:jv-blink 1.2s ease-in-out infinite}

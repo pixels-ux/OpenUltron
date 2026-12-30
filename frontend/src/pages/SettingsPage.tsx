@@ -44,6 +44,7 @@ import {
   saveToolCredentials,
   deleteToolCredential,
   isTauri,
+  authHeaders,
   getCallAssistant,
   getCallModels,
   getLocalModels,
@@ -2606,6 +2607,16 @@ export function SettingsPage() {
   const settings = useAppStore((s) => s.settings);
   const orbOpen = useAppStore((s) => s.orbOpen);
   const setOrbOpen = useAppStore((s) => s.setOrbOpen);
+  const orbSettings = useAppStore((s) => s.orbSettings);
+  const setOrbSettings = useAppStore((s) => s.setOrbSettings);
+  const setWhiteOrb = (white: boolean) => {
+    setOrbSettings({ white });
+    fetch('/v1/ultron/quick_controls', {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ key: 'transparent_orb', value: white }),
+    }).catch(() => undefined);
+  };
   const timeZones = useMemo(listTimeZones, []);
   const updateSettings = useAppStore((s) => s.updateSettings);
   const conversations = useAppStore((s) => s.conversations);
@@ -2907,6 +2918,25 @@ export function SettingsPage() {
                   />
                 </button>
               </div>
+            </SettingRow>
+            <SettingRow
+              label="White orb"
+              description="Use the white orb look. Off by default."
+            >
+              <button
+                type="button"
+                role="switch"
+                aria-checked={orbSettings.white}
+                aria-label="White orb"
+                onClick={() => { setWhiteOrb(!orbSettings.white); showSaved(); }}
+                className="relative inline-flex h-6 w-11 items-center rounded-full transition-colors cursor-pointer"
+                style={{ background: orbSettings.white ? 'var(--color-accent)' : 'var(--color-bg-tertiary)' }}
+              >
+                <span
+                  className="inline-block h-5 w-5 rounded-full bg-white transition-transform"
+                  style={{ transform: orbSettings.white ? 'translateX(22px)' : 'translateX(2px)' }}
+                />
+              </button>
             </SettingRow>
             <p className="text-xs mt-3" style={{ color: 'var(--color-text-tertiary)' }}>
               The orb stays on after reload. Hide it any time; use the Show orb tab to bring it back. Hover for Quick settings, right-click to unmute, left-click for Voice Mode.
