@@ -514,6 +514,7 @@ def _modules() -> tuple[Any, ...]:
         errands_control,
         history_control,
         integrations_control,
+        mark_lviii_actions,
         mark_tools,
     )
 
@@ -535,6 +536,7 @@ def _modules() -> tuple[Any, ...]:
         artifacts_control,
         integrations_control,
         history_control,
+        mark_lviii_actions,
         mark_tools,
     ]
     return tuple(mods)
