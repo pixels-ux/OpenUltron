@@ -69,7 +69,9 @@ from ultron.power_mode import (
     CHOICES,
     DEFAULT_CHOICE,
     LABELS,
+    SETTINGS_VERSION,
     meeting_mode,
+    migrate_settings,
     mode_for_choice,
     normalize_choice,
     profile,
@@ -107,6 +109,7 @@ _DEFAULTS = {
     "accent": "ultron",
     "transparent_orb": False,
     "meeting_mode": False,
+    "settings_version": SETTINGS_VERSION,
     "orb": dict(DEFAULT_ORB_SETTINGS),
 }
 _HALLUCINATION = re.compile(
@@ -125,6 +128,29 @@ _STT_HINTS = "Ultron, bug bounty, recon, scope, findings, Telegram, Gmail, calen
 _VIRTUAL = re.compile(
     r"virtual|oculus|vad|stereo mix|sound mapper|hands-free|cable|voicemeeter", re.I
 )
+# Keep wake listening on the built-in mic by default. Opening a Bluetooth
+# headset mic switches it to call mode and lowers playback quality.
+_WIRELESS_MIC = re.compile(
+    r"airpods|bose|beats|bluetooth|wireless|earbud|buds|wh-|wf-|qc ultra", re.I
+)
+_BUILTIN_MIC = re.compile(
+    r"built-in|builtin|internal|macbook|built in|realtek|conexant|"
+    r"smart sound|microphone array|high definition audio|hd audio",
+    re.I,
+)
+
+
+def _boost_audio(audio: np.ndarray) -> np.ndarray:
+    """Raise quiet microphone speech to a clear level for Whisper."""
+    if audio.size == 0:
+        return audio
+    peak = float(np.max(np.abs(audio)))
+    if peak <= 0.004:
+        return audio
+    gain = min(0.9 / peak, 80.0)
+    if gain <= 1.0:
+        return audio
+    return (audio * gain).astype(np.float32)
 
 
 # -- settings / environment --------------------------------------------------------
@@ -132,10 +158,17 @@ _VIRTUAL = re.compile(
 
 def load_settings() -> dict:
     try:
-        s = {**_DEFAULTS, **json.loads(SETTINGS.read_text(encoding="utf-8"))}
+        raw = json.loads(SETTINGS.read_text(encoding="utf-8"))
+        migrated = migrate_settings(raw)
+        s = {**_DEFAULTS, **migrated}
         if s["voice"] == "en-GB-RyanNeural":  # the old Ultron voice -> Ultron's
             s["voice"] = ""
         s["orb"] = normalize_orb_settings(s.get("orb"))
+        if migrated != raw:
+            try:
+                save_settings(s)
+            except OSError:
+                pass
         return s
     except (OSError, ValueError):
         return {**_DEFAULTS, "orb": dict(DEFAULT_ORB_SETTINGS)}
@@ -679,12 +712,16 @@ def pick_mic(wanted: str) -> int | None:
         if hit is not None:
             return hit
     default = sd.default.device[0]
-    if (
-        default is not None
-        and default >= 0
-        and not _VIRTUAL.search(sd.query_devices(default)["name"])
-    ):
-        return default
+    if default is not None and default >= 0:
+        default_name = sd.query_devices(default)["name"]
+        if not _VIRTUAL.search(default_name):
+            if _WIRELESS_MIC.search(default_name):
+                builtin = next(
+                    (i for i, n in mics if _BUILTIN_MIC.search(n)), None
+                )
+                if builtin is not None:
+                    return builtin
+            return default
     return next((i for i, n in mics if not _VIRTUAL.search(n)), None)
 
 
@@ -705,6 +742,32 @@ class Ears:
     def __init__(self, app: UltronApp):
         self.app = app
         self.restart = threading.Event()
+        self._uses_wireless_mic = False
+
+    def _done(self) -> bool:
+        done = getattr(self.app, "done", False)
+        return done.is_set() if hasattr(done, "is_set") else bool(done)
+
+    def _pause_state(self) -> str | None:
+        """Why the microphone must stay closed, or None when it can listen.
+
+        Closing the input stream releases the device, so other audio keeps its
+        full quality. The stream reopens by itself when listening is needed.
+        """
+        s = self.app.s
+        if (
+            not s.get("listening", True)
+            or s.get("meeting_mode")
+            or meeting_mode()
+            or getattr(self.app, "hud_listening", False)
+        ):
+            return "paused"
+        mouth = getattr(self.app, "mouth", None)
+        if mouth is not None and mouth.speaking:
+            return "speaking"
+        if getattr(self.app, "audio_playing", False) and self._uses_wireless_mic:
+            return "paused"
+        return None
 
     def _models(self):
         from faster_whisper import WhisperModel
@@ -721,6 +784,7 @@ class Ears:
 
     @staticmethod
     def is_wake(wake, audio: np.ndarray) -> bool:
+        audio = _boost_audio(audio)
         segs, _ = wake.transcribe(
             audio,
             language="en",
@@ -738,9 +802,27 @@ class Ears:
 
         wake, stt = self._models()
         log.info("Ears ready")
-        while True:
+        while not self._done():
             self.restart.clear()
+            pause = self._pause_state()
+            if pause:
+                self.app.set_state(pause)
+                time.sleep(0.2)
+                continue
             dev = pick_mic(self.app.s["mic"])
+            try:
+                info = (
+                    sd.query_devices(dev)
+                    if dev is not None
+                    else sd.query_devices(kind="input")
+                )
+                mic_name = str(info.get("name") or "")
+            except Exception:
+                mic_name = ""
+            # A Bluetooth headset mic switches playback to call mode. Keep
+            # listening during media with a built-in mic; pause for wireless.
+            self._uses_wireless_mic = bool(_WIRELESS_MIC.search(mic_name))
+            error = False
             try:
                 with sd.InputStream(
                     samplerate=SR,
@@ -749,17 +831,15 @@ class Ears:
                     blocksize=CHUNK,
                     device=dev,
                 ) as stream:
-                    log.info(
-                        "Listening on %s",
-                        sd.query_devices(dev)["name"]
-                        if dev is not None
-                        else "default mic",
-                    )
+                    log.info("Listening on %s", mic_name or "default mic")
                     self._loop(stream, wake, stt)
             except Exception:
                 log.warning("Microphone error; retrying in 5 s", exc_info=True)
                 self.app.set_state("error")
-                time.sleep(5)
+                error = True
+            if self._done():
+                break
+            time.sleep(5 if error else 0.15)
 
     def _loop(self, stream, wake, stt) -> None:
         s = self.app.s
@@ -768,16 +848,16 @@ class Ears:
         # The 0.4 s before the trigger: the soft start of "Ul-tron" is under the
         # loudness bar, and Whisper hears nothing without it.
         pre: collections.deque = collections.deque(maxlen=5)
-        while not self.restart.is_set():
+        while not self.restart.is_set() and not self._done():
+            pause = self._pause_state()
+            if pause:
+                self.app.set_state(pause)
+                return
             chunk = stream.read(CHUNK)[0][:, 0]
-            if (
-                not s["listening"]
-                or self.app.hud_listening
-                or s.get("meeting_mode")
-                or meeting_mode()
-            ):
-                self.app.set_state("paused")
-                continue
+            pause = self._pause_state()
+            if pause:
+                self.app.set_state(pause)
+                return
             level = float(np.sqrt(np.mean(chunk.astype(np.float32) ** 2)))
             follow = (
                 not mouth.speaking
@@ -795,6 +875,9 @@ class Ears:
                 # Up to 1.6 s, or until 0.48 s of silence. Staying in needs a lower bar than
                 # getting in: a quiet laptop mic dips below the trigger level mid-word.
                 while len(frames) < 20 and quiet < 6:
+                    if self._pause_state():
+                        self.app.set_state(self._pause_state() or "paused")
+                        return
                     c = stream.read(CHUNK)[0][:, 0]
                     frames.append(c)
                     lv = float(np.sqrt(np.mean(c.astype(np.float32) ** 2)))
@@ -828,6 +911,10 @@ class Ears:
         start = last_voice = time.time()
         voiced = bool(frames)
         while time.time() - start < 20:
+            pause = self._pause_state()
+            if pause:
+                self.app.set_state(pause)
+                return
             chunk = stream.read(CHUNK)[0][:, 0]
             frames.append(chunk)
             if float(np.sqrt(np.mean(chunk.astype(np.float32) ** 2))) > max(
@@ -843,6 +930,7 @@ class Ears:
                     self.app.conversing = True
                 return
         audio = np.concatenate(frames).astype(np.float32) / 32768.0
+        audio = _boost_audio(audio)
         self.app.set_state("thinking")
         # beam 5 + the words Ultron hears most: as fast as greedy here, fewer mishearings
         # ("bug boundary"). For more accuracy set ULTRON_DESKTOP_STT=small (about 4x slower on CPU).
@@ -2729,6 +2817,7 @@ class UltronApp:
         self.s["power_mode"] = normalize_choice(self.s.get("power_mode"))
         self.effective_mode = mode_for_choice(self.s["power_mode"])
         self.music_playing = False
+        self.audio_playing = False
 
     def _image(self, rgb):
         from PIL import Image, ImageDraw
@@ -2926,14 +3015,22 @@ class UltronApp:
 
     def _sync_music_state(self) -> None:
         try:
-            r = httpx.get(f"{API}/v1/ultron/quick_controls", timeout=1.5)
+            r = httpx.get(f"{API}/v1/ultron/quick_controls", timeout=2.5)
             if r.is_success:
-                self._set_music_playing(bool(r.json().get("music_playing")))
+                data = r.json()
+                self._set_music_playing(bool(data.get("music_playing")))
+                self.audio_playing = bool(
+                    data.get("audio_playing", data.get("music_playing"))
+                )
         except Exception:
             pass
 
     def _quick_sync(self) -> None:
+        from ultron.quick_controls import touch_native_orb
+
         while not self.done:
+            if self.s.get("widget", True):
+                touch_native_orb("desktop")
             self._merge_shared_settings()
             self._sync_music_state()
             time.sleep(0.8)

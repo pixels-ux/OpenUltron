@@ -10,12 +10,34 @@ export function useSpeech() {
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const streamRef = useRef<MediaStream | null>(null);
+  const mountedRef = useRef(true);
 
   // Check if speech backend is available on mount
   useEffect(() => {
     fetchSpeechHealth()
       .then((health) => setAvailable(health.available))
       .catch(() => setAvailable(false));
+  }, []);
+
+  // Release the microphone if the page closes while recording.
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      const recorder = mediaRecorderRef.current;
+      if (recorder && recorder.state !== 'inactive') {
+        recorder.ondataavailable = null;
+        recorder.onstop = null;
+        try {
+          recorder.stop();
+        } catch {
+          /* already stopped */
+        }
+      }
+      streamRef.current?.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+      mediaRecorderRef.current = null;
+    };
   }, []);
 
   const startRecording = useCallback(async (): Promise<void> => {
@@ -28,6 +50,10 @@ export function useSpeech() {
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (!mountedRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       streamRef.current = stream;
 
       const recorder = new MediaRecorder(stream);
@@ -41,6 +67,7 @@ export function useSpeech() {
       mediaRecorderRef.current = recorder;
       setState('recording');
     } catch (err) {
+      if (!mountedRef.current) return;
       setError('Microphone access denied');
       setState('idle');
     }

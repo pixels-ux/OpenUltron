@@ -1,9 +1,10 @@
 """Always-on-top Orbit desktop orb (macOS AppKit).
 
-Runs the floating orb as its own lightweight native process, without the full
-desktop app or its tray/voice loop. The orb uses the same ``ultron_orb`` AppKit
-window (floating NSPanel on every Space), the same hover Quick settings card,
-drag-to-move, click-to-open, and right-click mute toggle as the web Orbit.
+Runs the floating orb as its own lightweight native process. It uses the same
+``ultron_orb`` AppKit window (floating NSPanel on every Space), the same hover
+Quick settings card, drag-to-move, click-to-open, and right-click mute toggle
+as the web Orbit. When the full desktop app is not running, Orbit also runs the
+local "Ultron" voice loop so its Listening switch works on its own.
 
 All Quick settings switches (meeting mode, white orb, listening, power mode)
 are read from and written to the real Ultron backend at
@@ -19,13 +20,18 @@ import os
 import signal
 import sys
 import threading
+import time
 import webbrowser
 from pathlib import Path
 from urllib.parse import quote
 
 from ultron.core.paths import get_config_dir
 from ultron.orb_render import ACCENTS, normalize_orb_settings
-from ultron.power_mode import mode_for_choice, normalize_choice
+from ultron.power_mode import (
+    migrate_settings,
+    mode_for_choice,
+    normalize_choice,
+)
 
 API_DEFAULT = "http://127.0.0.1:8000"
 STATE_FILE = get_config_dir() / "orbit_state.json"
@@ -51,6 +57,27 @@ def _write_json(path: Path, data: dict) -> None:
         os.replace(tmp, path)
     except OSError:
         log.warning("Could not write %s", path, exc_info=True)
+
+
+def _desktop_app_running() -> bool:
+    """True when the full desktop tray app holds its single-instance lock."""
+    if sys.platform != "darwin":
+        return False
+    path = get_config_dir() / "desktop.lock"
+    if not path.exists():
+        return False
+    try:
+        import fcntl
+
+        with open(path, "r+") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                return True
+            fcntl.flock(lock, fcntl.LOCK_UN)
+    except OSError:
+        return False
+    return False
 
 
 def _hud_base(api: str) -> str:
@@ -85,6 +112,36 @@ def open_hud(query: str = "", api: str = API_DEFAULT) -> None:
     threading.Thread(target=go, daemon=True, name="ultron-orbit-open").start()
 
 
+class _OrbitVoiceApp:
+    """Small desktop-app shim so standalone Orbit can use the same Ears loop."""
+
+    def __init__(self, controller: "OrbitController") -> None:
+        from ultron import ultron_desktop as desktop
+
+        desktop.API = controller.api
+        self.controller = controller
+        self.done = controller.done
+        self.s = desktop.load_settings()
+        with controller._lock:
+            controls = dict(controller.controls)
+        self.s["listening"] = bool(controls.get("listening", True))
+        self.s["meeting_mode"] = bool(controls.get("meeting_mode"))
+        self.hud_listening = False
+        self.audio_playing = bool(
+            controls.get("audio_playing", controls.get("music_playing"))
+        )
+        self.conversing = False
+        self.state = "idle"
+        self.mouth = desktop.Mouth(self.s)
+        self.brain = desktop.Brain(self.mouth)
+        self.ears = desktop.Ears(self)
+
+    def set_state(self, state: str) -> None:
+        if state != self.state:
+            self.state = state
+            self.controller.voice_state = state
+
+
 class OrbitController:
     """Owns the standalone orb's state file, commands and backend quick controls."""
 
@@ -117,11 +174,16 @@ class OrbitController:
         self.done = threading.Event()
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
+        self.voice: _OrbitVoiceApp | None = None
+        self.voice_state = "idle"
+        self.audio_playing = False
+        self.hud_listening = False
+        self._events_at = 0.0
 
     # -- desktop.json (orb look, visibility, dragged position) -----------
 
     def _read_desktop(self) -> dict:
-        data = _read_json(self.desktop_path)
+        data = migrate_settings(_read_json(self.desktop_path))
         data.setdefault("orb", normalize_orb_settings(data.get("orb")))
         data.setdefault("widget", True)
         return data
@@ -146,6 +208,9 @@ class OrbitController:
             return None
         with self._lock:
             self.controls = dict(data)
+            self.audio_playing = bool(
+                data.get("audio_playing", data.get("music_playing"))
+            )
         return data
 
     def set_control(self, key: str, value) -> dict | None:
@@ -198,7 +263,9 @@ class OrbitController:
         listening = bool(controls.get("listening", True))
         meeting = bool(controls.get("meeting_mode"))
         return {
-            "state": "idle" if (listening and not meeting) else "paused",
+            "state": (self.voice_state or "idle")
+            if (listening and not meeting)
+            else "paused",
             "widget": widget,
             "pos": desktop.get("pos"),
             "power_mode": effective,
@@ -308,14 +375,65 @@ class OrbitController:
             except Exception:
                 log.warning("Orbit command failed: %s", data, exc_info=True)
 
+    def _sync_voice(self) -> None:
+        voice = self.voice
+        if voice is None:
+            return
+        with self._lock:
+            controls = dict(self.controls)
+        voice.s["listening"] = bool(controls.get("listening", True))
+        voice.s["meeting_mode"] = bool(controls.get("meeting_mode"))
+        voice.hud_listening = self.hud_listening
+        voice.audio_playing = self.audio_playing
+
+    def _poll_events(self) -> None:
+        voice = self.voice
+        if voice is None:
+            return
+        now = time.monotonic()
+        if now - self._events_at < 2.0:
+            return
+        self._events_at = now
+        try:
+            import httpx
+
+            r = httpx.get(
+                f"{self.api}/v1/ultron/events",
+                params={"client": "orbit"},
+                timeout=1.5,
+            )
+            if not r.is_success:
+                return
+            data = r.json()
+        except Exception:
+            return
+        if not isinstance(data, dict):
+            return
+        self.hud_listening = bool(data.get("hud_listening"))
+        for ev in data.get("events", []):
+            if not isinstance(ev, dict):
+                continue
+            text = str(ev.get("text") or "").strip()
+            if text and time.time() - float(ev.get("ts") or 0) < 600:
+                voice.mouth.say(text)
+
     def poll_once(self) -> None:
         self.handle_pending_commands()
         self.fetch_controls()
+        self._sync_voice()
+        self._poll_events()
         self.write_state()
+
+    def _mark_alive(self) -> None:
+        from ultron.quick_controls import touch_native_orb
+
+        if self._read_desktop().get("widget", True):
+            touch_native_orb("orbit")
 
     def _run(self) -> None:
         while not self.done.is_set():
             try:
+                self._mark_alive()
                 self.poll_once()
             except Exception:
                 log.warning("Orbit poll failed", exc_info=True)
@@ -324,6 +442,19 @@ class OrbitController:
     def start(self) -> None:
         if self._thread is not None:
             return
+        if not _desktop_app_running():
+            try:
+                self.voice = _OrbitVoiceApp(self)
+                threading.Thread(
+                    target=self.voice.ears.run,
+                    daemon=True,
+                    name="ultron-orbit-ears",
+                ).start()
+            except Exception:
+                log.warning("Orbit voice listener unavailable", exc_info=True)
+                self.voice = None
+        else:
+            log.info("Desktop app owns voice listening; Orbit voice loop is off")
         self._thread = threading.Thread(
             target=self._run, daemon=True, name="ultron-orbit-controller"
         )

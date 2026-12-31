@@ -22,6 +22,7 @@ MODES = ("balanced", "performance", "saver")
 CHOICES = ("auto", *MODES)
 DEFAULT_CHOICE = "auto"
 DEFAULT_MODE = "balanced"
+SETTINGS_VERSION = 2
 LABELS = {
     "auto": "Automatic (adapter / battery)",
     "balanced": "Balanced",
@@ -62,6 +63,26 @@ PROFILES: dict[str, dict[str, Any]] = {
 def normalize_choice(value: Any) -> str:
     choice = str(value or "").strip().lower()
     return choice if choice in CHOICES else DEFAULT_CHOICE
+
+
+def migrate_settings(data: Any) -> dict[str, Any]:
+    """Return desktop settings with current defaults applied.
+
+    Version 2 turns White orb and Meeting mode off for older saved settings.
+    Later user changes are kept because the saved record then has version 2.
+    """
+    if not isinstance(data, dict):
+        return {}
+    out = dict(data)
+    try:
+        version = int(out.get("settings_version") or 1)
+    except (TypeError, ValueError):
+        version = 1
+    if version < SETTINGS_VERSION:
+        out["meeting_mode"] = False
+        out["transparent_orb"] = False
+        out["settings_version"] = SETTINGS_VERSION
+    return out
 
 
 def on_ac_power() -> bool | None:
@@ -164,7 +185,8 @@ def current_choice() -> str:
         data = json.loads(SETTINGS.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return DEFAULT_CHOICE
-    return normalize_choice(data.get("power_mode") if isinstance(data, dict) else None)
+    data = migrate_settings(data)
+    return normalize_choice(data.get("power_mode"))
 
 
 def current_mode() -> str:
@@ -177,7 +199,7 @@ def meeting_mode() -> bool:
         data = json.loads(SETTINGS.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
-    return bool(data.get("meeting_mode")) if isinstance(data, dict) else False
+    return bool(migrate_settings(data).get("meeting_mode"))
 
 
 def profile(mode: Any = None) -> dict[str, Any]:

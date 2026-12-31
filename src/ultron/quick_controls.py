@@ -26,18 +26,25 @@ from ultron.power_mode import (
     LABELS,
     current_choice,
     meeting_mode,
+    migrate_settings,
     normalize_choice,
     on_battery,
 )
 
 SETTINGS = get_config_dir() / "desktop.json"
+NATIVE_ORB_FILE = get_config_dir() / "native_orb.json"
+_NATIVE_ORB_TTL = 5.0
 BOOL_KEYS = ("meeting_mode", "transparent_orb", "listening", "private_voice")
 
 _MUSIC_TTL = 1.5
+_AUDIO_TTL = 1.0
 _browser_active_at: dict[str, float] = {}
 _BROWSER_GRACE_S = 3.0
 _music_lock = threading.Lock()
 _music_cache: dict[str, Any] = {"at": 0.0, "playing": False}
+_audio_cache: dict[str, Any] = {"at": 0.0, "playing": False}
+_WIN_MEDIA_TTL = 1.0
+_win_media_cache: dict[str, Any] = {"at": 0.0, "info": {}, "last": ""}
 
 _MUSIC_APP_IDS = {
     "com.spotify.client",
@@ -686,10 +693,10 @@ return "0"
     return _run_text(["osascript", "-e", script], 0.9) == "1"
 
 
-def _windows_music_playing() -> bool:
+def _windows_media_info() -> tuple[dict[str, Any], str]:
     shell = shutil.which("powershell") or shutil.which("powershell.exe")
     if not shell:
-        return False
+        return {}, ""
     out = _run_text(
         [
             shell,
@@ -703,7 +710,6 @@ def _windows_music_playing() -> bool:
         1.5,
     )
     lines = [line.strip() for line in out.strip().splitlines() if line.strip()]
-    info: dict[str, Any] = {}
     for line in reversed(lines):
         if not line.startswith("{"):
             continue
@@ -712,8 +718,26 @@ def _windows_music_playing() -> bool:
         except ValueError:
             continue
         if isinstance(parsed, dict):
-            info = parsed
-            break
+            return parsed, ""
+    return {}, (lines[-1] if lines else "")
+
+
+def _windows_media_info_cached() -> tuple[dict[str, Any], str]:
+    """Reuse one PowerShell media query for both music and any-audio checks."""
+    now = time.monotonic()
+    if now - float(_win_media_cache.get("at", 0.0)) < _WIN_MEDIA_TTL:
+        return (
+            dict(_win_media_cache.get("info") or {}),
+            str(_win_media_cache.get("last") or ""),
+        )
+    info, last = _windows_media_info()
+    _win_media_cache["at"] = time.monotonic()
+    _win_media_cache["info"] = info
+    _win_media_cache["last"] = last
+    return info, last
+
+
+def _windows_music_result(info: dict[str, Any], last: str) -> bool:
     if info:
         if str(info.get("status") or "").lower() != "playing":
             return False
@@ -726,13 +750,22 @@ def _windows_music_playing() -> bool:
             )
         return _is_music_app(source)
     # A fallback line from an older PowerShell without media properties.
-    last = lines[-1] if lines else ""
     if not last.startswith("1|"):
         return False
     source = last[2:]
     if _windows_browser_label(source):
         return _windows_browser_music_playing(source, "", "")
     return _is_music_app(source)
+
+
+def _windows_audio_result(info: dict[str, Any], last: str) -> bool:
+    if info:
+        return str(info.get("status") or "").lower() == "playing"
+    return last.startswith("1|")
+
+
+def _windows_music_playing() -> bool:
+    return _windows_music_result(*_windows_media_info())
 
 
 def _linux_music_playing() -> bool:
@@ -763,7 +796,7 @@ def _detect_music() -> bool:
     if sys.platform == "darwin":
         return _mac_music_playing()
     if sys.platform == "win32":
-        return _windows_music_playing()
+        return _windows_music_result(*_windows_media_info_cached())
     return _linux_music_playing()
 
 
@@ -779,12 +812,96 @@ def music_playing() -> bool:
         return playing
 
 
+def _detect_audio_playing() -> bool:
+    """True while any media is playing, not only music apps."""
+    if sys.platform == "darwin":
+        cli = shutil.which("nowplaying-cli")
+        if cli:
+            raw = _run_text([cli, "get-raw"], 1.0)
+            if raw:
+                try:
+                    data = json.loads(raw)
+                    if isinstance(data, dict):
+                        rate = data.get("kMRMediaRemoteNowPlayingInfoPlaybackRate")
+                        if rate is not None:
+                            return abs(float(rate)) >= 0.5
+                except (TypeError, ValueError):
+                    pass
+        script = """
+if application "Music" is running then
+    tell application "Music"
+        if player state is playing then return "1"
+    end tell
+end if
+if application "Spotify" is running then
+    tell application "Spotify"
+        if player state is playing then return "1"
+    end tell
+end if
+return "0"
+"""
+        return _run_text(["osascript", "-e", script], 0.9) == "1"
+    if sys.platform == "win32":
+        return _windows_audio_result(*_windows_media_info_cached())
+    cli = shutil.which("playerctl")
+    if not cli:
+        return False
+    for args in (
+        ["--all-players", "metadata", "--format", "{{status}}|{{playerName}}"],
+        ["metadata", "--format", "{{status}}|{{playerName}}"],
+    ):
+        out = _run_text([cli, *args], 0.7)
+        if out:
+            return any(
+                line.partition("|")[0].strip().lower() == "playing"
+                for line in out.splitlines()
+                if "|" in line
+            )
+    return False
+
+
+def audio_playing() -> bool:
+    """True while any app or browser is playing audio (cached briefly)."""
+    with _music_lock:
+        now = time.monotonic()
+        if now - float(_audio_cache.get("at", 0.0)) < _AUDIO_TTL:
+            return bool(_audio_cache.get("playing"))
+        playing = _detect_audio_playing()
+        _audio_cache["at"] = time.monotonic()
+        _audio_cache["playing"] = playing
+        return playing
+
+
+def touch_native_orb(source: str = "desktop") -> None:
+    """Mark that a native desktop orb is on screen, so the web orb hides."""
+    try:
+        NATIVE_ORB_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = NATIVE_ORB_FILE.with_name(
+            f".{NATIVE_ORB_FILE.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+        )
+        tmp.write_text(
+            json.dumps({"source": source, "at": time.time()}), encoding="utf-8"
+        )
+        os.replace(tmp, NATIVE_ORB_FILE)
+    except OSError:
+        pass
+
+
+def native_orb_active() -> bool:
+    try:
+        data = json.loads(NATIVE_ORB_FILE.read_text(encoding="utf-8"))
+        at = float(data.get("at", 0.0)) if isinstance(data, dict) else 0.0
+    except (OSError, ValueError, TypeError):
+        return False
+    return time.time() - at < _NATIVE_ORB_TTL
+
+
 def _read() -> dict[str, Any]:
     try:
         data = json.loads(SETTINGS.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
+        data = {}
+    return migrate_settings(data)
 
 
 def _write(data: dict[str, Any]) -> None:
@@ -814,7 +931,7 @@ def state() -> dict[str, Any]:
     """Everything the Quick settings card needs to draw itself."""
     data = _read()
     return {
-        "meeting_mode": meeting_mode(),
+        "meeting_mode": bool(data.get("meeting_mode")),
         "white_orb": bool(data.get("transparent_orb")),
         "listening": bool(data.get("listening", True)),
         "private_voice": bool(data.get("private_voice")),
@@ -822,6 +939,8 @@ def state() -> dict[str, Any]:
         "on_battery": on_battery(),
         "accent": current_accent(data),
         "music_playing": music_playing(),
+        "audio_playing": audio_playing(),
+        "native_orb": native_orb_active(),
         "power_modes": [{"value": c, "label": LABELS[c]} for c in CHOICES],
         # The Quick settings row is always shown, like on the desktop orb hover card.
         "actions": quick_actions.actions_for_hud()

@@ -501,7 +501,11 @@ export function UltronPage() {
       fetch('/v1/ultron/quick_controls', { headers: authHeaders() })
         .then((r) => (r.ok ? r.json() : null))
         .then((data) => {
-          if (stopped || !data || typeof data.accent !== 'string' || !(data.accent in ACCENTS)) return;
+          if (stopped || !data) return;
+          if (typeof data.white_orb === 'boolean' && useAppStore.getState().orbSettings.white !== data.white_orb) {
+            setOrbSettings({ white: data.white_orb });
+          }
+          if (typeof data.accent !== 'string' || !(data.accent in ACCENTS)) return;
           const backendAccent = data.accent as Accent;
           const localAccent = settingsRef.current.accent;
           if (!accentInitRef.current) {
@@ -1234,6 +1238,16 @@ export function UltronPage() {
     setAwakeUntil(0);
     if (phaseRef.current === 'listening') go('idle');
   }, [go, stopRecorder]);
+
+  // Release the microphone when the tab is hidden, so background pages do not
+  // hold the input device open while you listen to other things.
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.hidden && streamRef.current) stopMic();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [stopMic]);
 
   useEffect(() => {
     if (!meetingMode) return;

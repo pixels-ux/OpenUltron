@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useLocation } from 'react-router';
 import type { CSSProperties, FormEvent, PointerEvent as ReactPointerEvent } from 'react';
 import { useAppStore } from '../lib/store';
 import { authHeaders } from '../lib/api';
@@ -26,6 +27,7 @@ interface QuickControls {
   private_voice: boolean;
   power_mode: string;
   music_playing?: boolean;
+  native_orb?: boolean;
   power_modes: Array<{ value: string; label: string }>;
   actions: QuickAction[];
   enabled: string[];
@@ -94,6 +96,7 @@ const ORB_CSS = `
 `;
 
 export function Orbit() {
+  const location = useLocation();
   const navigate = (path: string) => window.location.assign(path);
   const store = useAppStore;
   const settings = store((s) => s.orbSettings);
@@ -127,7 +130,7 @@ export function Orbit() {
   const suppressClickRef = useRef(false);
   const pendingAccentRef = useRef<Accent | null>(null);
 
-  const isUltronPage = window.location.pathname === '/ultron' || window.location.pathname.startsWith('/ultron/');
+  const isUltronPage = location.pathname === '/ultron' || location.pathname.startsWith('/ultron/');
   const accentColor = settings.white ? '#e7ecf3' : ACCENTS[theme.accent].c;
   const mode = theme.orb ?? 'neural';
   const panelVisible = hover || orbQuickSettingsOpen;
@@ -474,12 +477,15 @@ export function Orbit() {
   };
 
   // The desktop orb window embeds only OrbVisual from /orbit-orb.
-  if (window.location.pathname === '/orbit-orb') {
+  if (location.pathname === '/orbit-orb') {
     return null;
   }
 
   // Voice mode has its own center orb, so the floating orb is only outside /ultron.
   if (isUltronPage) return null;
+
+  // The desktop app has its own native orb. Do not show a second web orb.
+  if (controls?.native_orb) return null;
 
   // Show the Orbit orb on every non-/ultron page when Orb is open.
   if (orbOpen) {

@@ -636,7 +636,9 @@ def test_meeting_mode_stops_desktop_speech_and_server_listen(tmp_path, monkeypat
     assert mouth.q.empty()
 
     monkeypatch.setattr(power_mode, "SETTINGS", tmp_path / "desktop.json")
-    (tmp_path / "desktop.json").write_text(json.dumps({"meeting_mode": True}))
+    (tmp_path / "desktop.json").write_text(
+        json.dumps({"meeting_mode": True, "settings_version": 2})
+    )
     assert power_mode.meeting_mode() is True
     saved = dict(assistant_tools._HUD_LISTENING)
     assistant_tools._HUD_LISTENING.update(seen=0.0, listen=0.0)
