@@ -206,6 +206,8 @@ def _front_app() -> str | None:
 def _app(app: str) -> str | None:
     """The process name to drive: the one asked for, else the frontmost app."""
     want = (app or "").strip()
+    if not shutil.which("osascript"):
+        return want or "active"
     if not want or want.lower() in {"active", "current", "this", "front"}:
         return _front_app()
     r = _osa(
