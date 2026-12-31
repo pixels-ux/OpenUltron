@@ -58,6 +58,10 @@ import {
   getLoginHistory,
   buildMemoryBackend,
   getCallRecording,
+  getTodos,
+  addTodo,
+  completeTodo,
+  deleteTodo,
   markCallHeard,
   saveCallAssistantSettings,
   testCallAssistant,
@@ -83,6 +87,7 @@ import {
   type InferenceSource,
   type MemoryStats,
   type CallAssistantState,
+  type TodoItem,
   type CallAssistantSettings,
   type CallMessage,
   type FullAccessState,
@@ -1681,6 +1686,163 @@ function FullAccessSection() {
           </span>
         </div>
       </div>
+    </>
+  );
+}
+
+function TodosSection() {
+  const [todos, setTodos] = useState<TodoItem[]>([]);
+  const [text, setText] = useState('');
+  const [due, setDue] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      setTodos(await getTodos());
+      setError('');
+    } catch (e: any) {
+      setError(e?.message || 'Could not load to-dos');
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const add = async () => {
+    if (!text.trim() || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      setTodos(await addTodo(text.trim(), due.trim()));
+      setText('');
+      setDue('');
+    } catch (e: any) {
+      setError(e?.message || 'Could not add to-do');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const complete = async (id: number) => {
+    setError('');
+    try {
+      setTodos(await completeTodo(id));
+    } catch (e: any) {
+      setError(e?.message || 'Could not complete to-do');
+    }
+  };
+
+  const remove = async (id: number) => {
+    setError('');
+    try {
+      setTodos(await deleteTodo(id));
+    } catch (e: any) {
+      setError(e?.message || 'Could not delete to-do');
+    }
+  };
+
+  const inputCls = 'text-xs px-2 py-1.5 rounded-lg outline-none';
+  const inputStyle: React.CSSProperties = {
+    background: 'var(--color-bg-secondary)',
+    color: 'var(--color-text)',
+    border: '1px solid var(--color-border)',
+  };
+  const btnCls = 'px-2.5 py-1.5 rounded-lg text-[11px] cursor-pointer disabled:opacity-50';
+  const btnStyle: React.CSSProperties = {
+    background: 'var(--color-bg-tertiary)',
+    color: 'var(--color-text)',
+    border: '1px solid var(--color-border)',
+  };
+
+  return (
+    <>
+      {error && (
+        <div className="text-xs mb-2" style={{ color: 'var(--color-error)' }}>{error}</div>
+      )}
+      <div className="flex flex-wrap items-center gap-1.5 mb-3">
+        <input
+          aria-label="New to-do"
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => { if (e.key === 'Enter') void add(); }}
+          placeholder="New to-do"
+          className={`${inputCls} flex-1 min-w-40`}
+          style={inputStyle}
+        />
+        <input
+          aria-label="Due date"
+          value={due}
+          onChange={(e) => setDue(e.target.value)}
+          onKeyDown={(e) => { if (e.key === 'Enter') void add(); }}
+          placeholder="Due: today, tomorrow, YYYY-MM-DD"
+          className={`${inputCls} w-52`}
+          style={inputStyle}
+        />
+        <button
+          type="button"
+          onClick={() => void add()}
+          disabled={busy || !text.trim()}
+          className={btnCls}
+          style={btnStyle}
+        >
+          Add
+        </button>
+      </div>
+      {todos.length === 0 ? (
+        <div className="text-xs" style={{ color: 'var(--color-text-tertiary)' }}>
+          No to-dos yet. Ask Ultron to add one, or type one here.
+        </div>
+      ) : (
+        <div className="space-y-1.5">
+          {todos.map((t) => (
+            <div
+              key={t.id}
+              className="flex items-center gap-2 text-xs px-2 py-1.5 rounded"
+              style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}
+            >
+              <button
+                type="button"
+                aria-label={t.done ? `Completed ${t.text}` : `Complete ${t.text}`}
+                disabled={t.done}
+                onClick={() => void complete(t.id)}
+                className="inline-flex items-center justify-center rounded cursor-pointer disabled:cursor-default"
+                style={{
+                  width: 16,
+                  height: 16,
+                  border: '1px solid var(--color-border)',
+                  background: t.done ? 'var(--color-success)' : 'var(--color-bg)',
+                  color: 'white',
+                }}
+              >
+                {t.done && <Check size={11} />}
+              </button>
+              <span
+                className="flex-1"
+                style={{
+                  color: t.done ? 'var(--color-text-tertiary)' : 'var(--color-text)',
+                  textDecoration: t.done ? 'line-through' : 'none',
+                }}
+              >
+                {t.text}
+              </span>
+              {t.due && (
+                <span style={{ color: 'var(--color-text-tertiary)' }}>{t.due}</span>
+              )}
+              <button
+                type="button"
+                aria-label={`Delete ${t.text}`}
+                onClick={() => void remove(t.id)}
+                className="cursor-pointer"
+                style={{ color: 'var(--color-text-tertiary)', background: 'transparent' }}
+              >
+                <Trash2 size={12} />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
     </>
   );
 }
@@ -3348,6 +3510,11 @@ export function SettingsPage() {
           {/* Call assistant */}
           <Section title="Call assistant">
             <CallAssistantSection />
+          </Section>
+
+          {/* To-dos */}
+          <Section title="To-dos">
+            <TodosSection />
           </Section>
 
           {/* Data */}

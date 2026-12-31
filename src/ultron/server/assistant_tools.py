@@ -122,6 +122,30 @@ TOOLS = [
         ["id_or_text"],
     ),
     _fn(
+        "add_todo",
+        "Add a task to the user's to-do list. 'due' is optional: 'today', 'tomorrow', "
+        "'YYYY-MM-DD' or 'YYYY-MM-DD HH:MM'.",
+        {"text": _S, "due": _S},
+        ["text"],
+    ),
+    _fn(
+        "list_todos",
+        "List the user's open to-do items. Set include_done=true to also show finished items.",
+        {"include_done": {"type": "boolean"}},
+    ),
+    _fn(
+        "complete_todo",
+        "Mark a to-do item as done by its id or words.",
+        {"id_or_text": _S},
+        ["id_or_text"],
+    ),
+    _fn(
+        "delete_todo",
+        "Delete a to-do item by its id or words.",
+        {"id_or_text": _S},
+        ["id_or_text"],
+    ),
+    _fn(
         "calendar_events",
         "The user's Google Calendar events for a day ('today', 'tomorrow' or YYYY-MM-DD).",
         {"day": _S, "days": _I},
@@ -135,7 +159,7 @@ TOOLS = [
     ),
     _fn(
         "morning_brief",
-        "Everything for a morning brief: weather, unread mail, today's calendar, reminders and top news.",
+        "Everything for a morning brief: weather, unread mail, today's calendar, reminders, to-dos and top news.",
         {
             "city": {
                 "type": "string",
@@ -451,6 +475,106 @@ def _recent_calls(limit: int = 5) -> list[dict[str, Any]]:
             }
         )
     return out
+
+
+def _normalize_todo_due(raw: Any) -> str:
+    text = " ".join(str(raw or "").strip().replace("T", " ").split())
+    if not text:
+        return ""
+    low = text.lower()
+    if low == "today":
+        return date.today().isoformat()
+    if low == "tomorrow":
+        return (date.today() + timedelta(days=1)).isoformat()
+    for fmt in ("%Y-%m-%d", "%Y-%m-%d %H:%M"):
+        try:
+            return datetime.strptime(text, fmt).strftime(fmt)
+        except ValueError:
+            continue
+    raise ValueError(
+        "Due must be 'today', 'tomorrow', 'YYYY-MM-DD' or 'YYYY-MM-DD HH:MM'."
+    )
+
+
+def _todo_dict(row: tuple[Any, ...]) -> dict[str, Any]:
+    return {
+        "id": int(row[0]),
+        "text": str(row[1]),
+        "due": str(row[2] or ""),
+        "done": bool(row[3]),
+        "created": float(row[4] or 0),
+    }
+
+
+def todo_list(include_done: bool = False) -> list[dict[str, Any]]:
+    with _lock, db() as con:
+        sql = "SELECT id, text, due, done, created FROM todos"
+        if not include_done:
+            sql += " WHERE done=0"
+        sql += " ORDER BY done, CASE WHEN due='' THEN 1 ELSE 0 END, due, id"
+        rows = con.execute(sql).fetchall()
+    return [_todo_dict(r) for r in rows]
+
+
+def todo_add(text: str, due: str = "") -> dict[str, Any]:
+    clean = " ".join(str(text or "").split())[:200]
+    if not clean:
+        raise ValueError("Tell me what to add to the to-do list.")
+    due_text = _normalize_todo_due(due)
+    created = time.time()
+    with _lock, db() as con:
+        cur = con.execute(
+            "INSERT INTO todos (text, due, done, created) VALUES (?,?,0,?)",
+            (clean, due_text, created),
+        )
+        todo_id = int(cur.lastrowid or 0)
+        con.execute(
+            "DELETE FROM todos WHERE id <= (SELECT MAX(id) - 300 FROM todos)"
+        )
+    return {
+        "id": todo_id,
+        "text": clean,
+        "due": due_text,
+        "done": False,
+        "created": created,
+    }
+
+
+def _todo_match(con: Any, key: str) -> tuple[Any, ...] | None:
+    if key.isdigit():
+        return con.execute(
+            "SELECT id, text, due, done, created FROM todos WHERE id=?",
+            (int(key),),
+        ).fetchone()
+    return con.execute(
+        "SELECT id, text, due, done, created FROM todos "
+        "WHERE done=0 AND text LIKE ? ORDER BY id DESC LIMIT 1",
+        (f"%{key}%",),
+    ).fetchone()
+
+
+def todo_complete(id_or_text: str) -> dict[str, Any] | None:
+    key = str(id_or_text or "").strip()
+    if not key:
+        return None
+    with _lock, db() as con:
+        row = _todo_match(con, key)
+        if row is None:
+            return None
+        con.execute("UPDATE todos SET done=1 WHERE id=?", (row[0],))
+        return _todo_dict((row[0], row[1], row[2], 1, row[4]))
+
+
+def todo_delete(id_or_text: str) -> dict[str, Any] | None:
+    key = str(id_or_text or "").strip()
+    if not key:
+        return None
+    with _lock, db() as con:
+        row = _todo_match(con, key)
+        if row is None:
+            return None
+        con.execute("DELETE FROM todos WHERE id=?", (row[0],))
+        return _todo_dict(row)
 
 
 def _telegram(text: str) -> None:
@@ -2342,6 +2466,40 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
                 ).rowcount
         return f"Cancelled {n} reminder(s)." if n else "No matching reminder."
 
+    if name == "add_todo":
+        if not _asked(
+            said,
+            r"\b(to-?do|task|list|note (this|that) down|remind me to|put .* on)\b",
+        ):
+            return "Only add to-dos when the user asks."
+        try:
+            item = todo_add(str(args.get("text", "")), str(args.get("due", "") or ""))
+        except ValueError as exc:
+            return str(exc)
+        due = f" (due {item['due']})" if item["due"] else ""
+        return f"Added to-do #{item['id']}: {item['text']}{due}"
+
+    if name == "list_todos":
+        return {"todos": todo_list(bool(args.get("include_done")))}
+
+    if name == "complete_todo":
+        if not _asked(
+            said, r"\b(to-?do|task|done|complete|finish|tick|mark|check off)\b"
+        ):
+            return "Only complete to-dos when the user asks."
+        item = todo_complete(str(args.get("id_or_text", "")))
+        if item is None:
+            return "No matching open to-do."
+        return f"Marked done: {item['text']}"
+
+    if name == "delete_todo":
+        if not _asked(said, r"\b(to-?do|task|delete|remove|drop|cancel)\b"):
+            return "Only delete to-dos when the user asks."
+        item = todo_delete(str(args.get("id_or_text", "")))
+        if item is None:
+            return "No matching to-do."
+        return f"Deleted to-do: {item['text']}"
+
     if name == "calendar_events":
         return _untrusted(
             "the user's calendar (event titles may come from other people)",
@@ -2393,7 +2551,8 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             for r in run("list_reminders", {}, "")["reminders"]
             if r["when"].endswith("today")
         ]
-        return _untrusted("weather, inbox, calendar and news", brief)
+        brief["todos"] = todo_list()
+        return _untrusted("weather, inbox, calendar, calls, news and to-dos", brief)
 
     if name == "read_screen":
         if not _asked(
@@ -3027,6 +3186,7 @@ if __name__ == "__main__":  # self-check of the gates (no side effects)
     assert run(
         "set_reminder", {"text": "x", "in_minutes": 5}, "open google"
     ).startswith("Only")
+    assert run("add_todo", {"text": "x"}, "open google").startswith("Only")
     assert run("read_clipboard", {}, "open notepad").startswith("Only")
     assert run("read_screen", {}, "send it").startswith("Only")
     assert _parse_when("2030-01-02 18:30", None) == datetime(2030, 1, 2, 18, 30)

@@ -431,6 +431,7 @@ _GUARD = (
     "call_mcp_tool, watch_app, list_watches, remove_watch. "
     "You can search history: search_conversations, read_thread, list_conversations, forget_conversations. "
     "You also have memory (remember, recall, forget), reminders (set_reminder, list_reminders, cancel_reminder), "
+    "to-dos (add_todo, list_todos, complete_todo, delete_todo), "
     "Google Calendar (calendar_events, add_calendar_event), morning_brief, read_screen (private, local), "
     "media_control, set_brightness, files (find_files, open_file, move_file, read_document, create_docx, "
     "create_pdf, create_xlsx, create_pptx, write_file, edit_file, rename_file, delete_file, organize_files, "
@@ -2023,6 +2024,15 @@ class _CallTestRequest(BaseModel):
     question: str = ""
 
 
+class _TodoRequest(BaseModel):
+    text: str = ""
+    due: str = ""
+
+
+class _TodoKeyRequest(BaseModel):
+    id_or_text: str = ""
+
+
 class _FullAccessRequest(BaseModel):
     enabled: bool | None = None
     acknowledge: bool = False
@@ -2611,6 +2621,63 @@ def ultron_calls_settings(
         return call_assistant.save_settings(patch)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@ultron_router.get("/v1/ultron/todos")
+def ultron_todos(request: Request, include_done: bool = True) -> dict[str, Any]:
+    """List the user's to-dos."""
+    _check(request)
+    from ultron.server import assistant_tools
+
+    return {"todos": assistant_tools.todo_list(include_done=include_done)}
+
+
+@ultron_router.post("/v1/ultron/todos")
+def ultron_todos_add(req: _TodoRequest, request: Request) -> dict[str, Any]:
+    """Add a local to-do item from Settings or the assistant."""
+    _check(request, json_body=True)
+    from ultron.server import assistant_tools
+
+    try:
+        item = assistant_tools.todo_add(req.text, req.due)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "todo": item,
+        "todos": assistant_tools.todo_list(include_done=True),
+    }
+
+
+@ultron_router.post("/v1/ultron/todos/complete")
+def ultron_todos_complete(
+    req: _TodoKeyRequest, request: Request
+) -> dict[str, Any]:
+    """Mark a to-do as done."""
+    _check(request, json_body=True)
+    from ultron.server import assistant_tools
+
+    item = assistant_tools.todo_complete(req.id_or_text)
+    if item is None:
+        raise HTTPException(status_code=404, detail="No matching open to-do.")
+    return {
+        "todo": item,
+        "todos": assistant_tools.todo_list(include_done=True),
+    }
+
+
+@ultron_router.post("/v1/ultron/todos/delete")
+def ultron_todos_delete(req: _TodoKeyRequest, request: Request) -> dict[str, Any]:
+    """Delete a to-do item."""
+    _check(request, json_body=True)
+    from ultron.server import assistant_tools
+
+    item = assistant_tools.todo_delete(req.id_or_text)
+    if item is None:
+        raise HTTPException(status_code=404, detail="No matching to-do.")
+    return {
+        "todo": item,
+        "todos": assistant_tools.todo_list(include_done=True),
+    }
 
 
 @ultron_router.get("/v1/ultron/events")

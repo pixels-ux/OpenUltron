@@ -1396,6 +1396,70 @@ export async function testCallAssistant(payload: {
   return String((data as { result?: string })?.result || '');
 }
 
+// ---------------------------------------------------------------------------
+// To-dos
+// ---------------------------------------------------------------------------
+
+export interface TodoItem {
+  id: number;
+  text: string;
+  due: string;
+  done: boolean;
+  created?: number;
+}
+
+export async function getTodos(): Promise<TodoItem[]> {
+  const res = await apiFetch('/v1/ultron/todos');
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error((data as { detail?: string })?.detail || 'Could not load to-dos');
+  }
+  const todos = (data as { todos?: TodoItem[] }).todos;
+  return Array.isArray(todos) ? todos : [];
+}
+
+export async function addTodo(text: string, due = ''): Promise<TodoItem[]> {
+  const res = await apiFetch('/v1/ultron/todos', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text, due }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error((data as { detail?: string })?.detail || 'Could not add to-do');
+  }
+  const todos = (data as { todos?: TodoItem[] }).todos;
+  return Array.isArray(todos) ? todos : [];
+}
+
+export async function completeTodo(id: number): Promise<TodoItem[]> {
+  const res = await apiFetch('/v1/ultron/todos/complete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id_or_text: String(id) }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error((data as { detail?: string })?.detail || 'Could not complete to-do');
+  }
+  const todos = (data as { todos?: TodoItem[] }).todos;
+  return Array.isArray(todos) ? todos : [];
+}
+
+export async function deleteTodo(id: number): Promise<TodoItem[]> {
+  const res = await apiFetch('/v1/ultron/todos/delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id_or_text: String(id) }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error((data as { detail?: string })?.detail || 'Could not delete to-do');
+  }
+  const todos = (data as { todos?: TodoItem[] }).todos;
+  return Array.isArray(todos) ? todos : [];
+}
+
 export async function getCallModels(): Promise<string[]> {
   const res = await apiFetch('/v1/ultron/calls/models');
   const data = await res.json().catch(() => ({}));
