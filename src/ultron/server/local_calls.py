@@ -609,7 +609,6 @@ def _speak(session: dict[str, Any], text: str, *, then_end: bool = False) -> boo
 
 def _record_voicemail(session: dict[str, Any], text: str) -> None:
     session["voicemail_text"] = text
-    session["recorded"] = True
     call_assistant.add_message(
         session["call_id"],
         session["caller"],
@@ -620,6 +619,7 @@ def _record_voicemail(session: dict[str, Any], text: str) -> None:
         adapter=session["adapter"],
         kind="voicemail",
     )
+    session["recorded"] = True
     label = session.get("label") or session.get("caller") or "an unknown caller"
     call_assistant._push_call_event(f"New voicemail from {label}. Check your calls.")
     call_assistant._notify(f"\U0001f4dd Voicemail from {label}: {text}")
@@ -694,7 +694,6 @@ def _finish_session(session: dict[str, Any], reason: str, detail: str = "") -> N
         history = [dict(m) for m in session["history"]]
         if history:
             user_lines = [str(m.get("content") or "") for m in history if m.get("role") == "user"]
-            session["recorded"] = True
             call_assistant.add_message(
                 session["call_id"],
                 session["caller"],
@@ -706,6 +705,7 @@ def _finish_session(session: dict[str, Any], reason: str, detail: str = "") -> N
                 adapter=session["adapter"],
                 kind="call",
             )
+            session["recorded"] = True
     label = session.get("label") or session.get("caller") or "unknown caller"
     if reason == "ended":
         call_assistant._push_call_event(f"Call with {label} ended.")

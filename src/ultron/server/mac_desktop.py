@@ -622,7 +622,7 @@ def _type(text: str) -> str | None:
 
 
 def run(name: str, args: dict[str, Any], said: str) -> Any:
-    if not shutil.which("osascript"):
+    if name != "desktop_type" and not shutil.which("osascript"):
         return "macOS didn't allow it: osascript is missing."
 
     app = _app(str(args.get("app", "") or ""))
@@ -714,6 +714,8 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
                 "unless Full access mode is on. Turn it on in Settings, or type "
                 "that yourself."
             )
+        if not shutil.which("osascript"):
+            return "macOS didn't allow it: osascript is missing."
         error = _focus(app)
         if error:
             return error
