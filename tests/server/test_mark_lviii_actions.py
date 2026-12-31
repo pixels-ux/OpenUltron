@@ -30,13 +30,18 @@ def test_mark_lviii_actions_discover():
 
 def test_bridge_registers_missing_tools_not_ultron_collisions():
     expected = {
-        "background_tasks", "browser_control", "code_helper", "computer_control",
+        "background_tasks", "code_helper", "computer_control",
         "computer_settings", "desktop_control", "dev_agent", "file_controller",
         "file_processor", "flight_finder", "game_updater", "reminder",
         "send_message", "video_player", "weather_report", "youtube_video",
         "background_monitor", "system_monitor", "list_cameras",
         "audio_devices", "undo_last",
     }
+    # browser_control only loads when Playwright is installed.
+    import importlib.util
+
+    if importlib.util.find_spec("playwright") is not None:
+        expected.add("browser_control")
     assert expected <= bridge.NAMES
     # Existing Ultron tools keep their own implementations.
     assert not ({"open_app", "web_search", "window_control", "routines"} & bridge.NAMES)

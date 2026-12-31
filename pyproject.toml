@@ -332,6 +332,12 @@ markers = [
     "modal: requires Modal token + network; runs real swebench harness on Modal",
 ]
 
+[tool.coverage.run]
+omit = [
+    "src/ultron/mark_lviii/*",
+    "*/ultron/mark_lviii/*",
+]
+
 [tool.ruff]
 target-version = "py310"
 src = ["src", "tests"]
