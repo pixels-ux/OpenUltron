@@ -406,7 +406,7 @@ def test_api_failure_before_first_healthy_probe_does_not_leave_gui_running(
     )
     monkeypatch.setattr(gui_cmd, "_daemon_pid_alive", lambda port: False)
 
-    result = CliRunner().invoke(gui_cmd.gui, ["--no-browser"])
+    result = CliRunner().invoke(gui_cmd.gui, ["--no-server", "--no-browser"])
 
     assert result.exit_code == 1
     assert "failed to start" in result.output

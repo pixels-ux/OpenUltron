@@ -616,7 +616,7 @@ def gui(frontend_port: int, api_port: int, no_server: bool, no_browser: bool) ->
                 watch_api = True
                 failures = 0
                 continue
-            if not watch_api and not launched_api:
+            if not watch_api and not launched_api and _daemon_pid_alive(api_port):
                 continue
             failures += 1
             if failures < _API_FAILURES_BEFORE_DOWN or _daemon_pid_alive(api_port):
