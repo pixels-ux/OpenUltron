@@ -484,6 +484,11 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
                     f"{target} is not installed. Opened WhatsApp Web in your "
                     "browser. Sign in there if it asks."
                 )
+            from ultron.mark_features.desktop_actions import open_installed
+
+            installed = open_installed(target)
+            if installed:
+                return installed
             return f"I couldn't find an app called {target} in Applications."
         r = subprocess.run(
             ["open", "-a", app], capture_output=True, text=True, timeout=30

@@ -323,6 +323,16 @@ _WMO = {
 
 
 def get_weather(location: str) -> dict[str, Any]:
+    try:
+        return _get_weather_open_meteo(location)
+    except Exception:
+        from ultron.mark_features import weather_met
+
+        result = weather_met.fetch_weather(location)
+        return result
+
+
+def _get_weather_open_meteo(location: str) -> dict[str, Any]:
     location = str(location or "").strip()[:100]
     if not location:
         return {"error": "No location given"}
@@ -504,6 +514,7 @@ def _modules() -> tuple[Any, ...]:
         errands_control,
         history_control,
         integrations_control,
+        mark_tools,
     )
 
     # desktop_control drives Windows UI Automation; importing it on macOS
@@ -524,6 +535,7 @@ def _modules() -> tuple[Any, ...]:
         artifacts_control,
         integrations_control,
         history_control,
+        mark_tools,
     ]
     return tuple(mods)
 
