@@ -1795,7 +1795,10 @@ function CallAssistantSection() {
   const contactEntries = Object.entries(contacts);
   const enabled = !!state?.settings.enabled;
   const takeMessages = state ? !!state.settings.take_messages : true;
+  const localCalls = state ? state.settings.local_calls !== false : true;
   const setup = state?.setup;
+  const localEnabled = setup?.local?.enabled !== false;
+  const localWhatsappReady = localEnabled && !!setup?.local?.whatsapp_available;
 
   const copyWebhook = () => {
     if (!setup?.voice_webhook) return;
@@ -1914,20 +1917,26 @@ function CallAssistantSection() {
                 height: 7,
                 borderRadius: '50%',
                 display: 'inline-block',
-                background: setup.inbound_ready ? 'var(--color-success)' : 'var(--color-error)',
+                background: setup.inbound_ready || localWhatsappReady
+                  ? 'var(--color-success)'
+                  : 'var(--color-error)',
               }}
             />
             <span style={{ color: 'var(--color-text)' }}>
-              {setup.inbound_ready ? 'Twilio is ready to answer calls.' : 'Twilio is not set up yet.'}
+              {setup.inbound_ready
+                ? 'Twilio is ready to answer calls.'
+                : localWhatsappReady
+                  ? 'Local WhatsApp bridge is ready. Twilio is not set up.'
+                  : 'No call answering is set up yet.'}
             </span>
           </div>
           {setup.missing.length > 0 && (
             <div className="mt-1" style={{ color: 'var(--color-text-tertiary)' }}>
-              Missing: {setup.missing.join(', ')}
+              Twilio missing: {setup.missing.join(', ')}
             </div>
           )}
           <div className="mt-1.5 flex items-center gap-1.5 flex-wrap">
-            <span style={{ color: 'var(--color-text-secondary)' }}>Voice webhook:</span>
+            <span style={{ color: 'var(--color-text-secondary)' }}>Twilio voice webhook:</span>
             <code
               className="px-1.5 py-0.5 rounded break-all"
               style={{ background: 'var(--color-bg)', color: 'var(--color-text)' }}
@@ -1940,17 +1949,29 @@ function CallAssistantSection() {
           </div>
           <div className="mt-1" style={{ color: 'var(--color-text-tertiary)' }}>
             {setup.outbound_ready
-              ? 'Outbound calls are ready.'
-              : 'Outbound calls also need TWILIO_ACCOUNT_SID, TWILIO_PHONE_NUMBER and a Public URL.'}
+              ? 'Twilio outbound calls are ready.'
+              : 'Twilio outbound calls need TWILIO_ACCOUNT_SID, TWILIO_PHONE_NUMBER and a Public URL.'}
           </div>
           <div className="mt-1" style={{ color: 'var(--color-text-tertiary)' }}>
-            Test with: python scripts/test_call_assistant.py check
+            Local WhatsApp calls: {setup.local?.enabled === false
+              ? 'off'
+              : setup.local?.whatsapp_available
+                ? 'bridge connected'
+                : 'no bridge connected'}
+          </div>
+          <div className="mt-1" style={{ color: 'var(--color-text-tertiary)' }}>
+            Normal phone calls: {setup.outbound_ready
+              ? 'Twilio is ready.'
+              : (setup.local?.normal_phone_note || 'Not set up. Normal phone calls need Twilio.')}
+          </div>
+          <div className="mt-1" style={{ color: 'var(--color-text-tertiary)' }}>
+            Twilio check: python scripts/test_call_assistant.py check
           </div>
         </div>
       )}
       <SettingRow
         label="Answer calls"
-        description="Ultron answers calls through Twilio Voice. Off: calls are not answered (or forwarded if a number is set)."
+        description="Answer incoming calls. Twilio handles normal phone calls. The local bridge handles WhatsApp calls. Off: calls are not answered."
       >
         <div className="flex items-center gap-3">
           <span className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
@@ -1969,6 +1990,32 @@ function CallAssistantSection() {
             <span
               className="inline-block h-5 w-5 rounded-full bg-white transition-transform"
               style={{ transform: enabled ? 'translateX(22px)' : 'translateX(2px)' }}
+            />
+          </button>
+        </div>
+      </SettingRow>
+
+      <SettingRow
+        label="Answer WhatsApp calls here"
+        description="Answer incoming WhatsApp voice calls on this PC. This uses the connected WhatsApp bridge and the speech tools on this PC. Normal phone calls need Twilio."
+      >
+        <div className="flex items-center gap-3">
+          <span className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
+            {state ? (localCalls ? 'On' : 'Off') : 'Loading...'}
+          </span>
+          <button
+            type="button"
+            role="switch"
+            aria-label="Answer WhatsApp calls here"
+            aria-checked={localCalls}
+            disabled={!state || busy === 'local_calls'}
+            onClick={() => { if (state) void patch('local_calls', { local_calls: !localCalls }); }}
+            className="relative inline-flex h-6 w-11 items-center rounded-full transition-colors cursor-pointer disabled:opacity-50"
+            style={{ background: localCalls ? 'var(--color-accent)' : 'var(--color-bg-tertiary)' }}
+          >
+            <span
+              className="inline-block h-5 w-5 rounded-full bg-white transition-transform"
+              style={{ transform: localCalls ? 'translateX(22px)' : 'translateX(2px)' }}
             />
           </button>
         </div>
@@ -2080,7 +2127,7 @@ function CallAssistantSection() {
 
       <SettingRow
         label="Call model"
-        description="Pick any model to answer calls. Cloud uses the cloud brain with local Ollama as the backup. Any installed Ollama model answers on this PC. Slow answers go to voicemail before Twilio times out."
+        description="Pick any model to answer calls. Cloud uses the cloud brain with local Ollama as the backup. Any installed Ollama model answers on this PC. Slow answers go to voicemail."
       >
         <select
           aria-label="Call model"
@@ -2111,7 +2158,7 @@ function CallAssistantSection() {
 
       <SettingRow
         label="Public URL"
-        description="Public HTTPS address of this server (tunnel) for outbound calls, e.g. https://abc.trycloudflare.com. Set the Voice webhook to this URL + /webhooks/twilio/voice."
+        description="Public HTTPS address of this server (tunnel) for Twilio outbound calls, e.g. https://abc.trycloudflare.com. Set the Twilio Voice webhook to this URL + /webhooks/twilio/voice."
       >
         <div className="flex items-center gap-1.5">
           <input
@@ -2137,7 +2184,7 @@ function CallAssistantSection() {
 
       <SettingRow
         label="Voice"
-        description="Twilio Polly voice for the greeting, answers, voicemails and outbound calls."
+        description="Twilio Polly voice for normal phone calls. Local WhatsApp calls use the speech voice on this PC."
       >
         <select
           aria-label="Voice"
@@ -2211,7 +2258,7 @@ function CallAssistantSection() {
 
       <SettingRow
         label="Forward number"
-        description="Calls go here when Answer calls is off. When it is on, callers who say urgent or emergency are connected to it too."
+        description="Twilio calls go here when Answer calls is off. When it is on, Twilio callers who say urgent or emergency are connected to it too."
       >
         <div className="flex items-center gap-1.5">
           <input
@@ -2375,7 +2422,7 @@ function CallAssistantSection() {
       <div className="py-3" style={{ borderBottom: '1px solid var(--color-border-subtle)' }}>
         <div className="text-sm" style={{ color: 'var(--color-text)' }}>Test call</div>
         <div className="text-xs mt-0.5 mb-2" style={{ color: 'var(--color-text-tertiary)' }}>
-          Place a real outbound call. Needs Twilio keys and a Public URL.
+          Place a real outbound call. Uses Twilio, or the connected local WhatsApp bridge when Twilio is not set up.
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           <input
@@ -2430,7 +2477,7 @@ function CallAssistantSection() {
             <div className="text-sm" style={{ color: 'var(--color-text)' }}>Voicemails & recent calls</div>
             <div className="text-xs mt-0.5" style={{ color: 'var(--color-text-tertiary)' }}>
               {messages.length === 0
-                ? 'No voicemails yet.'
+                ? 'No calls or voicemails yet.'
                 : `${messages.length} recent${state?.unheard ? `, ${state.unheard} new` : ''}`}
             </div>
           </div>
@@ -2470,7 +2517,11 @@ function CallAssistantSection() {
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-medium" style={{ color: 'var(--color-text)' }}>
-                    {outbound ? `Called ${m.caller || 'unknown'}` : `Voicemail from ${m.caller || 'unknown'}`}
+                    {outbound
+                      ? `Called ${m.caller || 'unknown'}`
+                      : m.kind === 'call'
+                        ? `Call from ${m.caller || 'unknown'}`
+                        : `Voicemail from ${m.caller || 'unknown'}`}
                     {!outbound && m.heard === false && (
                       <span
                         className="ml-1.5 px-1.5 py-0.5 rounded-full text-[9px]"
@@ -2522,7 +2573,7 @@ function CallAssistantSection() {
         </div>
       </div>
       <p className="text-xs mt-2" style={{ color: 'var(--color-text-tertiary)' }}>
-        Calls use Twilio Voice. Set TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN and TWILIO_PHONE_NUMBER on the server.
+        Calls use Twilio when it is set up. Local WhatsApp calls use the connected bridge on this PC. Normal phone calls without Twilio are not supported.
       </p>
     </>
   );

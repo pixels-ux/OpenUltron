@@ -331,3 +331,76 @@ class TestReaderLoop:
             }
         )
         bad_handler.assert_called_once()
+
+
+# ---------------------------------------------------------------------------
+# WhatsApp bridge call protocol
+# ---------------------------------------------------------------------------
+
+
+class TestCallProtocol:
+    def test_call_event_registers_writer_and_sends_accept(self, tmp_path, monkeypatch):
+        from ultron.server import call_assistant, local_calls
+
+        monkeypatch.setattr(call_assistant, "SETTINGS", tmp_path / "calls.json")
+        monkeypatch.setattr(call_assistant, "MESSAGES", tmp_path / "messages.json")
+        monkeypatch.setattr(call_assistant, "_push_call_event", lambda *a, **k: None)
+        monkeypatch.setattr(call_assistant, "_notify", lambda *a, **k: None)
+        monkeypatch.setattr(local_calls, "_ADAPTERS", {})
+        monkeypatch.setattr(local_calls, "_SESSIONS", {})
+        monkeypatch.setattr(local_calls, "_DIALING", {})
+
+        ch = WhatsAppBaileysChannel()
+        mock_proc = MagicMock()
+        mock_proc.stdin = MagicMock()
+        ch._process = mock_proc
+        ch._status = ChannelStatus.CONNECTED
+
+        ch._handle_bridge_event(
+            {
+                "type": "call",
+                "action": "incoming",
+                "adapter": "whatsapp",
+                "call_id": "W1",
+                "caller_pn": "+15550001111",
+                "is_video": False,
+            }
+        )
+
+        assert local_calls.available_adapters() == ["whatsapp"]
+        written = mock_proc.stdin.write.call_args[0][0]
+        assert json.loads(written) == {"type": "call.accept", "call_id": "W1"}
+
+        ch._handle_bridge_event({"type": "status", "status": "disconnected"})
+        assert local_calls.available_adapters() == []
+
+    def test_call_audio_event_is_forwarded(self, tmp_path, monkeypatch):
+        from ultron.server import call_assistant, local_calls
+
+        monkeypatch.setattr(call_assistant, "SETTINGS", tmp_path / "calls.json")
+        monkeypatch.setattr(call_assistant, "MESSAGES", tmp_path / "messages.json")
+        monkeypatch.setattr(call_assistant, "_push_call_event", lambda *a, **k: None)
+        monkeypatch.setattr(call_assistant, "_notify", lambda *a, **k: None)
+        monkeypatch.setattr(local_calls, "_ADAPTERS", {})
+        monkeypatch.setattr(local_calls, "_SESSIONS", {})
+        monkeypatch.setattr(local_calls, "_DIALING", {})
+
+        ch = WhatsAppBaileysChannel()
+        ch._handle_bridge_event(
+            {
+                "type": "call",
+                "action": "incoming",
+                "adapter": "whatsapp",
+                "call_id": "W2",
+                "caller_pn": "+15550001111",
+            }
+        )
+        ch._handle_bridge_event(
+            {
+                "type": "call.audio",
+                "adapter": "whatsapp",
+                "call_id": "W2",
+                "pcm": "",
+            }
+        )
+        assert "W2" in local_calls._SESSIONS

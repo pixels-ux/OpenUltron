@@ -295,11 +295,12 @@ TOOLS = [
     ),
     _fn(
         "call_contact",
-        "Phone a saved contact (for example 'mummy') or a phone number with Twilio Voice. "
-        "Ultron says the message, asks a yes/no question, listens for their answer, and "
-        "returns what they said. Use the contact name saved in Settings > Call assistant > "
-        "Contacts; if a name is not saved and you know the number, pass phone with the "
-        "country code (like +15551234567). This is a normal phone call, not a WhatsApp call.",
+        "Call a saved contact (for example 'mummy') or a phone number. With Twilio it places "
+        "a normal phone call. Without Twilio it uses the connected local WhatsApp bridge "
+        "when one is available; otherwise it opens the WhatsApp chat. Ultron says the message, "
+        "asks a yes/no question, listens for their answer, and returns what they said. Use the "
+        "contact name saved in Settings > Call assistant > Contacts; if a name is not saved and "
+        "you know the number, pass phone with the country code (like +15551234567).",
         {"contact": _S, "phone": _S, "message": _S, "question": _S},
         ["message"],
     ),

@@ -73,6 +73,7 @@ _DEFAULT_VOICEMAIL = (
 DEFAULT_SETTINGS: dict[str, Any] = {
     "enabled": True,
     "take_messages": True,
+    "local_calls": True,
     "owner_name": "",
     "greeting": _DEFAULT_GREETING,
     "voicemail_prompt": _DEFAULT_VOICEMAIL,
@@ -148,7 +149,7 @@ def load_settings() -> dict[str, Any]:
     data = _read_json(SETTINGS)
     settings = dict(DEFAULT_SETTINGS)
     if isinstance(data, dict):
-        for key in ("enabled", "take_messages"):
+        for key in ("enabled", "take_messages", "local_calls"):
             if isinstance(data.get(key), bool):
                 settings[key] = data[key]
         for key in (
@@ -206,7 +207,7 @@ def load_settings() -> dict[str, Any]:
 def save_settings(patch: dict[str, Any]) -> dict[str, Any]:
     """Update call assistant settings and return the saved record."""
     settings = load_settings()
-    for key in ("enabled", "take_messages"):
+    for key in ("enabled", "take_messages", "local_calls"):
         if key in patch and isinstance(patch[key], bool):
             settings[key] = patch[key]
     for key in ("owner_name", "greeting", "voicemail_prompt", "model"):
@@ -537,6 +538,13 @@ def status(settings: dict[str, Any] | None = None) -> dict[str, Any]:
         missing.append("TWILIO_PHONE_NUMBER")
     if not public:
         missing.append("Public URL")
+    local: dict[str, Any] = {}
+    try:
+        from ultron.server import local_calls
+
+        local = local_calls.status()
+    except Exception:
+        logger.debug("Could not read local call status", exc_info=True)
     return {
         "twilio_sdk": sdk,
         "account_sid": bool(sid),
@@ -547,6 +555,7 @@ def status(settings: dict[str, Any] | None = None) -> dict[str, Any]:
         "inbound_ready": bool(sdk and token),
         "outbound_ready": bool(sdk and sid and token and number and public),
         "missing": missing,
+        "local": local,
         "voices": [
             {"id": voice, "language": language}
             for voice, language in VOICES.items()
@@ -1210,38 +1219,7 @@ def _open_whatsapp_chat(number: str) -> bool:
         return False
 
 
-def call_contact_tool(args: dict[str, Any]) -> str:
-    """Brain tool: call a saved contact, say a message, report the yes/no answer.
-
-    Without Twilio keys, this opens the WhatsApp chat for the number so the
-    user can press the voice call button. Ultron cannot join that call.
-    """
-    contact = str(args.get("contact") or "").strip()
-    phone_arg = str(args.get("phone") or "").strip()
-    message = " ".join(str(args.get("message") or "").split())
-    question = " ".join(str(args.get("question") or "").split())
-    question = question or "Please answer yes or no."
-    if not message:
-        return "Tell me what to say on the call."
-    label, number = resolve_contact(contact, phone_arg)
-    if not number:
-        who = contact or phone_arg or "that contact"
-        return (
-            f"No phone number saved for {who}. Add {who}'s number with the country "
-            "code in Settings, Call assistant, Contacts, or tell me the number."
-        )
-    result = place_call(number, label, message, question)
-    if not result.get("ok"):
-        error = str(result.get("error") or "The call could not be started.")
-        if _needs_chat_fallback(error) and _open_whatsapp_chat(number):
-            name = label or number
-            return (
-                f"Twilio is not set up, so I opened WhatsApp chat with {name} "
-                f"({number}). Press the voice call button there. I can't join a "
-                "WhatsApp call, so ask the user what was said."
-            )
-        return error
-    name = str(result.get("label") or number)
+def _format_outbound_result(name: str, number: str, result: dict[str, Any]) -> str:
     if result.get("pending"):
         return (
             f"Calling {name} at {number} now. They have not answered yet. "
@@ -1260,3 +1238,60 @@ def call_contact_tool(args: dict[str, Any]) -> str:
     return (
         f"Called {name}. I could not tell if the answer was yes or no.{said}"
     )
+
+
+def call_contact_tool(args: dict[str, Any]) -> str:
+    """Brain tool: call a saved contact, say a message, report the yes/no answer.
+
+    With Twilio, this is a normal phone call. Without Twilio, it uses the
+    connected local WhatsApp bridge when one is available. If no local
+    bridge is connected, it opens the WhatsApp chat for the number.
+    """
+    contact = str(args.get("contact") or "").strip()
+    phone_arg = str(args.get("phone") or "").strip()
+    message = " ".join(str(args.get("message") or "").split())
+    question = " ".join(str(args.get("question") or "").split())
+    question = question or "Please answer yes or no."
+    if not message:
+        return "Tell me what to say on the call."
+    label, number = resolve_contact(contact, phone_arg)
+    if not number:
+        who = contact or phone_arg or "that contact"
+        return (
+            f"No phone number saved for {who}. Add {who}'s number with the country "
+            "code in Settings, Call assistant, Contacts, or tell me the number."
+        )
+    result = place_call(number, label, message, question)
+    if not result.get("ok"):
+        error = str(result.get("error") or "The call could not be started.")
+        if _needs_chat_fallback(error):
+            local_result: dict[str, Any] | None = None
+            try:
+                from ultron.server import local_calls
+
+                if local_calls.can_place_call():
+                    local_result = local_calls.place_local_call(
+                        label or number, number, message, question
+                    )
+            except Exception:
+                logger.exception("Local outbound call failed")
+            if local_result and local_result.get("ok"):
+                name = str(local_result.get("label") or label or number)
+                return _format_outbound_result(name, number, local_result)
+            if local_result and local_result.get("error"):
+                error = str(local_result["error"])
+            if _open_whatsapp_chat(number):
+                name = label or number
+                if local_result and local_result.get("error"):
+                    reason = f"The local call failed: {local_result['error']}. "
+                else:
+                    reason = "Twilio is not set up and no local bridge is connected. "
+                return (
+                    "Normal phone calls need Twilio. "
+                    f"{reason}I opened WhatsApp chat with {name} ({number}). Press "
+                    "the voice call button there. I can't join a WhatsApp call without "
+                    "a connected bridge, so ask the user what was said."
+                )
+        return error
+    name = str(result.get("label") or number)
+    return _format_outbound_result(name, number, result)

@@ -1289,12 +1289,14 @@ export interface CallMessage {
   answer?: string;
   message?: string;
   heard?: boolean;
+  kind?: 'call' | 'voicemail' | string;
   history?: Array<{ role: string; content: string }>;
 }
 
 export interface CallAssistantSettings {
   enabled: boolean;
   take_messages: boolean;
+  local_calls?: boolean;
   owner_name: string;
   greeting: string;
   voicemail_prompt: string;
@@ -1320,6 +1322,13 @@ export interface CallAssistantSetup {
   inbound_ready: boolean;
   outbound_ready: boolean;
   missing: string[];
+  local?: {
+    enabled?: boolean;
+    adapters?: string[];
+    whatsapp_available?: boolean;
+    normal_phone_note?: string;
+    active_calls?: number;
+  };
   voices?: Array<{ id: string; language: string }>;
 }
 

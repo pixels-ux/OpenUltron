@@ -450,8 +450,9 @@ _GUARD = (
     "Use them to actually do what the user asks, doing every step the user listed in order "
     "(e.g. 'open X and press F12' = browser_open X, then browser_devtools once). "
     "To call someone (for example 'call mummy and tell her I am skipping dinner, then tell me what she said yes or no'), "
-    "use call_contact with the saved contact name (like 'mummy') and the message; it is a normal phone call, not a "
-    "WhatsApp voice call. If the user first says to open WhatsApp, open it with open_app (if the app is not "
+    "use call_contact with the saved contact name (like 'mummy') and the message; with Twilio it is a normal phone call, "
+    "and without Twilio it uses the local WhatsApp call bridge when connected. Normal phone calls need Twilio; "
+    "without a connected bridge call_contact opens WhatsApp chat instead. If the user first says to open WhatsApp, open it with open_app (if the app is not "
     "installed, open_app opens WhatsApp Web in the browser, which works once the user is logged in there), then use call_contact. "
     "If the contact has no saved number, ask the user for the full number with country code; do not guess it. "
     "Report only the answer that call_contact returns. "
@@ -1996,6 +1997,7 @@ def ultron_quick_controls_save(
 class _CallSettingsRequest(BaseModel):
     enabled: bool | None = None
     take_messages: bool | None = None
+    local_calls: bool | None = None
     owner_name: str | None = None
     greeting: str | None = None
     voicemail_prompt: str | None = None
@@ -2589,6 +2591,7 @@ def ultron_calls_settings(
     fields = (
         "enabled",
         "take_messages",
+        "local_calls",
         "owner_name",
         "greeting",
         "voicemail_prompt",

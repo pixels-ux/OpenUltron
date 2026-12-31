@@ -84,6 +84,30 @@ class WhatsAppBaileysChannel(BaseChannel):
         self._runtime_dir = _DEFAULT_RUNTIME_DIR
         self._last_qr: str = ""
 
+    # -- local call bridge ------------------------------------------------------
+
+    @staticmethod
+    def _local_calls():
+        try:
+            from ultron.server import local_calls
+
+            return local_calls
+        except Exception:
+            logger.debug("Local call module unavailable", exc_info=True)
+            return None
+
+    def _register_local_calls(self, active: bool) -> None:
+        local_calls = self._local_calls()
+        if local_calls is None:
+            return
+        try:
+            if active:
+                local_calls.register_adapter("whatsapp", self._write_command)
+            else:
+                local_calls.unregister_adapter("whatsapp")
+        except Exception:
+            logger.debug("Could not update local call adapter", exc_info=True)
+
     # -- bridge lifecycle -------------------------------------------------------
 
     def _ensure_bridge(self) -> Path:
@@ -109,10 +133,12 @@ class WhatsAppBaileysChannel(BaseChannel):
         # or if the bundled version is newer.
         pkg_dst = runtime / "package.json"
         pkg_src = _BRIDGE_SRC / "package.json"
+        pkg_changed = False
         if pkg_src.exists() and (
             not pkg_dst.exists() or pkg_src.stat().st_mtime > pkg_dst.stat().st_mtime
         ):
             shutil.copy2(pkg_src, pkg_dst)
+            pkg_changed = True
 
         dist_dst = runtime / "dist"
         dist_src = _BRIDGE_SRC / "dist"
@@ -121,9 +147,9 @@ class WhatsAppBaileysChannel(BaseChannel):
                 shutil.rmtree(dist_dst)
             shutil.copytree(dist_src, dist_dst)
 
-        # Run npm install if node_modules is missing.
+        # Run npm install if node_modules is missing or the bridge dependencies changed.
         node_modules = runtime / "node_modules"
-        if not node_modules.exists():
+        if pkg_changed or not node_modules.exists():
             logger.info("Running npm install in %s", runtime)
             subprocess.run(
                 ["npm", "install", "--production"],
@@ -151,7 +177,7 @@ class WhatsAppBaileysChannel(BaseChannel):
 
         try:
             bridge_js = self._ensure_bridge()
-        except RuntimeError as exc:
+        except Exception as exc:
             logger.error("Bridge setup failed: %s", exc)
             self._status = ChannelStatus.ERROR
             return
@@ -204,6 +230,7 @@ class WhatsAppBaileysChannel(BaseChannel):
             self._reader_thread = None
 
         self._status = ChannelStatus.DISCONNECTED
+        self._register_local_calls(False)
 
     def send(
         self,
@@ -280,6 +307,8 @@ class WhatsAppBaileysChannel(BaseChannel):
             if not self._stop_event.is_set():
                 logger.debug("Reader loop error", exc_info=True)
                 self._status = ChannelStatus.ERROR
+        finally:
+            self._register_local_calls(False)
 
     def _handle_bridge_event(self, event: Dict[str, Any]) -> None:
         """Dispatch a single JSON event from the bridge."""
@@ -289,9 +318,11 @@ class WhatsAppBaileysChannel(BaseChannel):
             new_status = event.get("status", "")
             if new_status == "connected":
                 self._status = ChannelStatus.CONNECTED
+                self._register_local_calls(True)
                 logger.info("WhatsApp Baileys bridge connected")
             elif new_status == "disconnected":
                 self._status = ChannelStatus.DISCONNECTED
+                self._register_local_calls(False)
 
         elif event_type == "qr":
             self._last_qr = event.get("data", "")
@@ -320,6 +351,14 @@ class WhatsAppBaileysChannel(BaseChannel):
                         "message_id": cm.message_id,
                     },
                 )
+
+        elif event_type in ("call", "call.audio"):
+            local_calls = self._local_calls()
+            if local_calls is not None:
+                try:
+                    local_calls.handle_bridge_event(event, send=self._write_command)
+                except Exception:
+                    logger.exception("Local call handler error")
 
         elif event_type == "error":
             logger.error("Bridge error: %s", event.get("message", "unknown"))

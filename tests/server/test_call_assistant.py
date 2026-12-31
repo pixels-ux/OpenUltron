@@ -691,6 +691,7 @@ def test_call_without_twilio_opens_whatsapp_chat(calls, monkeypatch):
     assert opened == ["+919876543210"]
     assert "WhatsApp" in out and "+919876543219" not in out
     assert "voice call button" in out and "can't join" in out
+    assert "Normal phone calls need Twilio" in out
 
 
 def test_call_contact_without_saved_contact_asks_for_number(calls, monkeypatch):
