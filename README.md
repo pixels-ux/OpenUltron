@@ -214,6 +214,8 @@ Or double-click **`Start Ultron.command`**. It installs missing packages on the 
 
 or double-click **`Start Ultron.cmd`**. This installs missing packages on the first run, starts the server hidden, shows the tray icon and floating orb, and opens the HUD. Right-click the orb or tray icon for options (mute mic, private offline voice, quit). Press **Cmd+Shift+Space** on macOS or **Ctrl+Shift+Space** on Windows to turn the mic on and open voice mode.
 
+For the standalone orb with voice only on Windows, run `.venv\Scripts\pythonw.exe -m ultron.ultron_orbit` or double-click **`Start Ultron Orb.cmd`**.
+
 **Any OS (server + HUD in the browser):**
 
 ```bash

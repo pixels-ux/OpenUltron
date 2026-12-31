@@ -236,6 +236,11 @@ def serve(
 
     config = load_config()
 
+    # Meeting mode is text-only and pauses voice. Start every server run with it off.
+    from ultron.power_mode import reset_meeting_mode
+
+    reset_meeting_mode()
+
     # Resolve host/port from CLI args or config
     bind_host = host or config.server.host
     bind_port = port if port is not None else config.server.port

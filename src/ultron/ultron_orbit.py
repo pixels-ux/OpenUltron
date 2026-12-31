@@ -61,6 +61,21 @@ def _write_json(path: Path, data: dict) -> None:
 
 def _desktop_app_running() -> bool:
     """True when the full desktop tray app holds its single-instance lock."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            k32 = ctypes.windll.kernel32
+            k32.OpenMutexW.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_wchar_p]
+            k32.OpenMutexW.restype = ctypes.c_void_p
+            k32.CloseHandle.argtypes = [ctypes.c_void_p]
+            handle = k32.OpenMutexW(0x00100000, False, "Local\\UltronDesktop")
+            if handle:
+                k32.CloseHandle(handle)
+                return True
+        except Exception:
+            pass
+        return False
     if sys.platform != "darwin":
         return False
     path = get_config_dir() / "desktop.lock"
@@ -140,6 +155,120 @@ class _OrbitVoiceApp:
         if state != self.state:
             self.state = state
             self.controller.voice_state = state
+
+
+class _OrbitUiApp:
+    """App adapter so the Windows Tk orb can draw the standalone Orbit."""
+
+    is_orbit_only = True
+
+    def __init__(self, controller: "OrbitController") -> None:
+        self.controller = controller
+        self.s: dict = {}
+        self._refresh()
+
+    @property
+    def done(self) -> bool:
+        return self.controller.done.is_set()
+
+    @property
+    def state(self) -> str:
+        self._refresh()
+        try:
+            return str(self.controller.state().get("state") or "starting")
+        except Exception:
+            return "starting"
+
+    @property
+    def music_playing(self) -> bool:
+        with self.controller._lock:
+            return bool(self.controller.controls.get("music_playing"))
+
+    def _refresh(self) -> None:
+        controller = self.controller
+        desktop = controller._read_desktop()
+        orb = normalize_orb_settings(desktop.get("orb"))
+        with controller._lock:
+            controls = dict(controller.controls)
+        self.s = {
+            **desktop,
+            "orb": orb,
+            "widget": bool(desktop.get("widget", True)),
+            "widget_pos": desktop.get("pos"),
+            "transparent_orb": bool(controls.get("white_orb")),
+            "meeting_mode": bool(controls.get("meeting_mode")),
+            "listening": bool(controls.get("listening", True)),
+            "private_voice": bool(controls.get("private_voice")),
+            "power_mode": normalize_choice(controls.get("power_mode")),
+        }
+
+    def _later(self, fn) -> None:
+        threading.Thread(target=fn, daemon=True, name="ultron-orbit-ui").start()
+
+    def toggle(self, key: str) -> None:
+        self._later(
+            lambda: self.controller.handle_command({"cmd": "toggle", "key": key})
+        )
+
+    def set_quick_control(self, key: str, value) -> None:
+        if key not in ("meeting_mode", "transparent_orb", "listening", "private_voice"):
+            return
+        self._later(lambda: self.controller.set_control(key, bool(value)))
+
+    def toggle_mute(self) -> bool:
+        with self.controller._lock:
+            controls = dict(self.controller.controls)
+        muted = not bool(controls.get("meeting_mode"))
+
+        def work() -> None:
+            self.controller.set_control("meeting_mode", muted)
+            self.controller.set_control("listening", not muted)
+
+        self._later(work)
+        return muted
+
+    def set_power_mode(self, choice: str) -> None:
+        self._later(lambda: self.controller.set_control("power_mode", choice))
+
+    def set_orb_settings(self, partial: dict) -> None:
+        self._later(
+            lambda: self.controller.handle_command(
+                {"cmd": "orb_settings", "orb": dict(partial or {})}
+            )
+        )
+
+    def set_orb_visible(self, show: bool) -> None:
+        self._later(
+            lambda: self.controller.handle_command(
+                {"cmd": "show_orb", "show": bool(show)}
+            )
+        )
+
+    def toggle_widget(self) -> None:
+        self._later(lambda: self.controller.handle_command({"cmd": "toggle_widget"}))
+
+    def ask_async(self, text: str) -> None:
+        text = str(text or "").strip()
+        if text:
+            self._later(
+                lambda: self.controller.handle_command({"cmd": "ask", "text": text})
+            )
+
+    def open_settings(self) -> None:
+        self._later(
+            lambda: self.controller.handle_command({"cmd": "open_settings"})
+        )
+
+    def open_hud(self) -> None:
+        self._later(lambda: self.controller.handle_command({"cmd": "open"}))
+
+    def save_widget_position(self, pos: list[int]) -> None:
+        self._later(
+            lambda: self.controller.handle_command({"cmd": "move", "pos": list(pos)})
+        )
+
+    def quit(self) -> None:
+        self.controller.stop()
 
 
 class OrbitController:
@@ -464,24 +593,66 @@ class OrbitController:
         self.done.set()
 
 
+def _run_windows_orb(controller: OrbitController) -> int:
+    """Run the standalone Windows orb with the same Tk orb as the desktop app."""
+    from ultron.ultron_desktop import Widget
+
+    try:
+        import ctypes
+
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    except Exception:
+        pass
+    ui = _OrbitUiApp(controller)
+    widget = Widget(ui)
+    controller.start()
+    try:
+        widget.run()
+    finally:
+        controller.stop()
+    return 0
+
+
 def main() -> int:
-    if sys.platform != "darwin":
-        print("The always-on-top Orbit desktop orb is currently available on macOS.")
+    if sys.platform not in ("darwin", "win32"):
+        print("The always-on-top Orbit desktop orb is available on macOS and Windows.")
         return 1
 
     config_dir = get_config_dir()
     config_dir.mkdir(parents=True, exist_ok=True)
-    try:
-        import fcntl
-
-        lock = open(config_dir / "orbit.lock", "w")  # noqa: SIM115 -- held for life
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            print("The Orbit desktop orb is already running.")
+    lock = None
+    if sys.platform == "win32":
+        if _desktop_app_running():
+            print("The Ultron desktop app already shows the orb.")
             return 0
-    except Exception:
-        lock = None  # type: ignore[assignment]
+        try:
+            import ctypes
+
+            k32 = ctypes.windll.kernel32
+            k32.CreateMutexW.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_int,
+                ctypes.c_wchar_p,
+            ]
+            k32.CreateMutexW.restype = ctypes.c_void_p
+            lock = k32.CreateMutexW(None, False, "Local\\UltronOrbit")
+            if k32.GetLastError() == 183:
+                print("The Orbit desktop orb is already running.")
+                return 0
+        except Exception:
+            lock = None
+    else:
+        try:
+            import fcntl
+
+            lock = open(config_dir / "orbit.lock", "w")  # noqa: SIM115 -- held for life
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                print("The Orbit desktop orb is already running.")
+                return 0
+        except Exception:
+            lock = None  # type: ignore[assignment]
 
     logging.basicConfig(
         filename=config_dir / "orbit.log",
@@ -490,11 +661,16 @@ def main() -> int:
     )
     logging.getLogger("httpx").setLevel(logging.WARNING)
 
+    from ultron.power_mode import reset_meeting_mode
+
+    reset_meeting_mode()
     controller = OrbitController()
     try:
         controller.poll_once()
     except Exception:
         log.warning("Initial Orbit sync failed", exc_info=True)
+    if sys.platform == "win32":
+        return _run_windows_orb(controller)
 
     from ultron import ultron_orb
 

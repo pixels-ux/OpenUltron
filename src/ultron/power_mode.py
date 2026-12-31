@@ -11,8 +11,10 @@ Balanced while it runs on battery. The three manual choices always win.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
+import threading
 from typing import Any
 
 from ultron.core.paths import get_config_dir
@@ -83,6 +85,31 @@ def migrate_settings(data: Any) -> dict[str, Any]:
         out["transparent_orb"] = False
         out["settings_version"] = SETTINGS_VERSION
     return out
+
+
+def reset_meeting_mode() -> bool:
+    """Turn Meeting mode off when Ultron starts. Keep all other settings."""
+    try:
+        data = json.loads(SETTINGS.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(data, dict) or not data.get("meeting_mode"):
+        return False
+    data["meeting_mode"] = False
+    tmp = SETTINGS.with_name(
+        f".{SETTINGS.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+    )
+    try:
+        SETTINGS.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
+        os.replace(tmp, SETTINGS)
+    except OSError:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return False
+    return True
 
 
 def on_ac_power() -> bool | None:

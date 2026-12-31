@@ -131,7 +131,10 @@ _VIRTUAL = re.compile(
 # Keep wake listening on the built-in mic by default. Opening a Bluetooth
 # headset mic switches it to call mode and lowers playback quality.
 _WIRELESS_MIC = re.compile(
-    r"airpods|bose|beats|bluetooth|wireless|earbud|buds|wh-|wf-|qc ultra", re.I
+    r"airpods|bose|beats|bluetooth|wireless|earbud|buds|wh-|wf-|qc ultra|"
+    r"jbl|sony|galaxy|pixel|freebuds|redmi|oneplus|soundcore|skullcandy|"
+    r"sennheiser|momentum",
+    re.I,
 )
 _BUILTIN_MIC = re.compile(
     r"built-in|builtin|internal|macbook|built in|realtek|conexant|"
@@ -164,6 +167,9 @@ def load_settings() -> dict:
         if s["voice"] == "en-GB-RyanNeural":  # the old Ultron voice -> Ultron's
             s["voice"] = ""
         s["orb"] = normalize_orb_settings(s.get("orb"))
+        if s.get("meeting_mode"):
+            s["meeting_mode"] = False
+            migrated = {**migrated, "meeting_mode": False}
         if migrated != raw:
             try:
                 save_settings(s)
@@ -1285,7 +1291,7 @@ class Widget:
         self.hover_poll_job = None
         self._accent_hex = None
         self.menu = tk.Menu(self.win, tearoff=0)
-        self.menu.add_command(label="Open Ultron", command=open_hud)
+        self.menu.add_command(label="Open Ultron", command=self._open_hud)
         self.menu.add_command(label="Text input", command=self.show_text_input)
         self.menu.add_checkbutton(
             label="White orb",
@@ -1308,6 +1314,9 @@ class Widget:
                 command=lambda c=choice: app.set_power_mode(c),
             )
         self.menu.add_cascade(label="Power mode", menu=self.power_menu)
+        if getattr(app, "is_orbit_only", False):
+            self.menu.add_separator()
+            self.menu.add_command(label="Quit Orbit", command=app.quit)
         if _MAC:
             # No menu-bar icon on macOS, so the orb's menu holds the tray items.
             self.menu.add_command(
@@ -2266,7 +2275,7 @@ class Widget:
 
     def _open_ultron_click(self):
         self._hide_hover()
-        open_hud()
+        self._open_hud()
 
     def _toggle_mute_click(self):
         next_muted = self.app.toggle_mute()
@@ -2484,7 +2493,7 @@ class Widget:
         self.edge_canvas.pack()
         self.edge_img = self.edge_canvas.create_image(0, 0, anchor="nw")
         self.edge_menu = tk.Menu(self.edge, tearoff=0)
-        self.edge_menu.add_command(label="Open Ultron", command=open_hud)
+        self.edge_menu.add_command(label="Open Ultron", command=self._open_hud)
         self.edge_menu.add_command(label="Text input", command=self.show_text_input)
         self.edge_menu.add_command(
             label="Show floating widget",
@@ -2494,7 +2503,7 @@ class Widget:
         )
         self.edge_menu.add_separator()
         self.edge_menu.add_command(label="Quit Ultron", command=self.app.quit)
-        self.edge_canvas.bind("<Button-1>", lambda _e: open_hud())
+        self.edge_canvas.bind("<Button-1>", lambda _e: self._open_hud())
         self.edge_canvas.bind(
             "<Button-3>", lambda e: self.edge_menu.tk_popup(e.x_root, e.y_root)
         )
@@ -2506,6 +2515,13 @@ class Widget:
         self.edge_open = 0.0
         self.edge_tick = 0
         self.edge_frames: dict[str, list] = {}
+
+    def _open_hud(self):
+        opener = getattr(self.app, "open_hud", None)
+        if callable(opener):
+            opener()
+        else:
+            open_hud()
 
     def _popup_menu(self, e):
         self._hover_cancel_show()
@@ -2528,13 +2544,18 @@ class Widget:
 
     def _up(self, _e):
         if self.press and self.press[4]:
-            self.app.s["widget_pos"] = [self.win.winfo_x(), self.win.winfo_y()]
+            pos = [self.win.winfo_x(), self.win.winfo_y()]
+            self.app.s["widget_pos"] = pos
             orb = normalize_orb_settings(self.app.s.get("orb"))
             orb["position"] = "free"
             self.app.s["orb"] = orb
-            save_settings(self.app.s)
+            saver = getattr(self.app, "save_widget_position", None)
+            if callable(saver):
+                saver(pos)
+            else:
+                save_settings(self.app.s)
         else:
-            open_hud()
+            self._open_hud()
         self.press = None
 
     def _frame(self):

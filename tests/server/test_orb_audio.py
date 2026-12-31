@@ -291,3 +291,195 @@ def test_native_orb_heartbeat_hides_web_orb(tmp_path, monkeypatch) -> None:
     assert quick_controls.native_orb_active() is True
     path.write_text(json.dumps({"source": "desktop", "at": time.time() - 10}))
     assert quick_controls.native_orb_active() is False
+
+
+def test_startup_turns_meeting_mode_off_and_keeps_other_settings(tmp_path, monkeypatch) -> None:
+    from ultron import power_mode, ultron_desktop as desktop
+
+    path = tmp_path / "desktop.json"
+    monkeypatch.setattr(desktop, "SETTINGS", path)
+    monkeypatch.setattr(power_mode, "SETTINGS", path)
+    path.write_text(
+        json.dumps(
+            {
+                "meeting_mode": True,
+                "settings_version": 2,
+                "transparent_orb": True,
+                "widget": True,
+            }
+        )
+    )
+    settings = desktop.load_settings()
+    assert settings["meeting_mode"] is False
+    saved = json.loads(path.read_text())
+    assert saved["meeting_mode"] is False
+    assert saved["transparent_orb"] is True
+    assert saved["widget"] is True
+
+    path.write_text(json.dumps({"meeting_mode": True, "accent": "violet"}))
+    assert power_mode.reset_meeting_mode() is True
+    saved = json.loads(path.read_text())
+    assert saved["meeting_mode"] is False
+    assert saved["accent"] == "violet"
+    assert power_mode.reset_meeting_mode() is False
+
+
+def test_windows_pick_mic_prefers_builtin_over_bluetooth(monkeypatch) -> None:
+    from ultron import ultron_desktop as desktop
+
+    devices = [
+        {
+            "name": "Microphone Array (Realtek(R) Audio)",
+            "max_input_channels": 1,
+            "hostapi": 0,
+        },
+        {
+            "name": "Headset (WH-1000XM5)",
+            "max_input_channels": 1,
+            "hostapi": 0,
+        },
+        {
+            "name": "Speakers (Realtek(R) Audio)",
+            "max_input_channels": 0,
+            "hostapi": 0,
+        },
+    ]
+
+    def query_devices(index=None, kind=None):
+        if index is None:
+            return devices
+        return devices[index]
+
+    fake_sd = SimpleNamespace(
+        query_hostapis=lambda: [{"name": "MME"}],
+        query_devices=query_devices,
+        default=SimpleNamespace(device=(1, 2)),
+    )
+    monkeypatch.setitem(sys.modules, "sounddevice", fake_sd)
+    assert desktop.pick_mic("") == 0
+    assert desktop.pick_mic("WH-1000XM5") == 1
+
+
+def test_windows_audio_playing_sees_video_but_not_music(monkeypatch) -> None:
+    from ultron import quick_controls
+
+    payload = {
+        "status": "Playing",
+        "source": "Microsoft.ZuneVideo_8wekyb3d8bbwe!Microsoft.ZuneVideo",
+        "title": "Video",
+        "artist": "",
+    }
+    monkeypatch.setattr(quick_controls.sys, "platform", "win32")
+    monkeypatch.setattr(quick_controls.shutil, "which", lambda _name: "powershell")
+    monkeypatch.setattr(
+        quick_controls,
+        "_run_text",
+        lambda cmd, timeout=1.5: json.dumps(payload),
+    )
+    monkeypatch.setattr(
+        quick_controls, "_win_media_cache", {"at": 0.0, "info": {}, "last": ""}
+    )
+    monkeypatch.setattr(
+        quick_controls, "_audio_cache", {"at": 0.0, "playing": False}
+    )
+    monkeypatch.setattr(
+        quick_controls, "_music_cache", {"at": 0.0, "playing": False}
+    )
+    assert quick_controls.audio_playing() is True
+    assert quick_controls.music_playing() is False
+
+
+def test_orbit_ui_app_maps_controls_and_commands(tmp_path, monkeypatch) -> None:
+    from ultron import ultron_orbit as orbit
+
+    desktop_file = tmp_path / "desktop.json"
+    desktop_file.write_text(
+        json.dumps(
+            {
+                "widget": True,
+                "pos": [10, 20],
+                "orb": {"accent": "violet"},
+            }
+        )
+    )
+    controller = orbit.OrbitController(
+        api="http://127.0.0.1:9",
+        state_path=tmp_path / "orbit_state.json",
+        cmd_path=tmp_path / "orbit_cmd.json",
+        desktop_path=desktop_file,
+    )
+    controller.controls = {
+        "listening": True,
+        "meeting_mode": False,
+        "white_orb": True,
+        "private_voice": False,
+        "power_mode": "saver",
+        "music_playing": True,
+    }
+    calls: list[object] = []
+    monkeypatch.setattr(controller, "handle_command", lambda data: calls.append(data))
+    monkeypatch.setattr(
+        controller,
+        "set_control",
+        lambda key, value: calls.append(("set", key, value)),
+    )
+
+    ui = orbit._OrbitUiApp(controller)
+    assert ui.done is False
+    assert ui.s["widget"] is True
+    assert ui.s["widget_pos"] == [10, 20]
+    assert ui.s["transparent_orb"] is True
+    assert ui.s["meeting_mode"] is False
+    assert ui.s["listening"] is True
+    assert ui.s["power_mode"] == "saver"
+    assert ui.music_playing is True
+    assert ui.state == "idle"
+
+    assert ui.toggle_mute() is True
+    ui.toggle("meeting_mode")
+    ui.ask_async("hello")
+    ui.save_widget_position([30, 40])
+    deadline = time.time() + 2.0
+    while time.time() < deadline and len(calls) < 5:
+        time.sleep(0.02)
+    assert ("set", "meeting_mode", True) in calls
+    assert ("set", "listening", False) in calls
+    assert {"cmd": "toggle", "key": "meeting_mode"} in calls
+    assert {"cmd": "ask", "text": "hello"} in calls
+    assert {"cmd": "move", "pos": [30, 40]} in calls
+    ui.quit()
+    assert ui.done is True
+
+
+def test_windows_orbit_runner_uses_tk_widget(tmp_path, monkeypatch) -> None:
+    from ultron import ultron_desktop as desktop
+    from ultron import ultron_orbit as orbit
+
+    events: list[object] = []
+
+    class FakeWidget:
+        def __init__(self, app) -> None:
+            events.append(("init", app))
+            self.app = app
+
+        def run(self) -> None:
+            events.append(("run", self.app.state))
+
+    monkeypatch.setattr(desktop, "Widget", FakeWidget)
+    controller = orbit.OrbitController(
+        api="http://127.0.0.1:9",
+        state_path=tmp_path / "orbit_state.json",
+        cmd_path=tmp_path / "orbit_cmd.json",
+        desktop_path=tmp_path / "desktop.json",
+    )
+    monkeypatch.setattr(controller, "start", lambda: events.append("start"))
+    monkeypatch.setattr(controller, "stop", lambda: events.append("stop"))
+    monkeypatch.setattr(controller, "state", lambda: {"state": "idle"})
+
+    assert orbit._run_windows_orb(controller) == 0
+    assert [event[0] if isinstance(event, tuple) else event for event in events] == [
+        "init",
+        "start",
+        "run",
+        "stop",
+    ]
