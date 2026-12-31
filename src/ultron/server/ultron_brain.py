@@ -2658,7 +2658,7 @@ def ultron_todos_complete(
 
     item = assistant_tools.todo_complete(req.id_or_text)
     if item is None:
-        raise HTTPException(status_code=404, detail="No matching open to-do.")
+        raise HTTPException(status_code=404, detail="No matching to-do.")
     return {
         "todo": item,
         "todos": assistant_tools.todo_list(include_done=True),

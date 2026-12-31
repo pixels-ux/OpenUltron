@@ -41,6 +41,19 @@ def test_todo_crud_and_due_dates(todos):
     assert [t["text"] for t in todos.todo_list(include_done=True)] == ["Buy milk"]
 
 
+def test_todo_lookup_escapes_wildcards_and_matches_done_items(todos):
+    percent = todos.todo_add("Finish 100% report")
+    other = todos.todo_add("Other task")
+    assert todos.todo_delete("_") is None
+    assert len(todos.todo_list()) == 2
+    assert todos.todo_delete("100%")["id"] == percent["id"]
+
+    todos.todo_complete(str(other["id"]))
+    removed = todos.todo_delete("other")
+    assert removed is not None and removed["id"] == other["id"]
+    assert todos.todo_list(include_done=True) == []
+
+
 def test_todo_due_validation(todos):
     with pytest.raises(ValueError):
         todos.todo_add("Bad due", "someday")
@@ -63,11 +76,17 @@ def test_todo_tools_need_user_request(todos):
     assert todos.run("complete_todo", {"id_or_text": "milk"}, "open google").startswith(
         "Only complete to-dos"
     )
+    assert todos.run("delete_todo", {"id_or_text": "milk"}, "open google").startswith(
+        "Only delete to-dos"
+    )
     completed = todos.run(
         "complete_todo", {"id_or_text": "milk"}, "mark buy milk done"
     )
     assert completed == "Marked done: Buy milk"
     assert todos.run("list_todos", {}, "")["todos"] == []
+    assert todos.run("delete_todo", {"id_or_text": "milk"}, "delete milk") == (
+        "Deleted to-do: Buy milk"
+    )
 
 
 def test_todo_routes(todos):
@@ -89,15 +108,23 @@ def test_todo_routes(todos):
 
     bad = client.post("/v1/ultron/todos", json={"text": "X", "due": "someday"})
     assert bad.status_code == 400
+    blank = client.post("/v1/ultron/todos", json={"text": "   "})
+    assert blank.status_code == 400
 
     completed = client.post(
         "/v1/ultron/todos/complete", json={"id_or_text": str(todo["id"])}
     )
     assert completed.status_code == 200
     assert completed.json()["todo"]["done"] is True
+    open_only = client.get("/v1/ultron/todos", params={"include_done": False})
+    assert open_only.json() == {"todos": []}
 
     missing = client.post("/v1/ultron/todos/complete", json={"id_or_text": "nope"})
     assert missing.status_code == 404
+    missing_delete = client.post(
+        "/v1/ultron/todos/delete", json={"id_or_text": "nope"}
+    )
+    assert missing_delete.status_code == 404
 
     deleted = client.post(
         "/v1/ultron/todos/delete", json={"id_or_text": str(todo["id"])}

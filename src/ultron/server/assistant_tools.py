@@ -546,15 +546,20 @@ def _todo_match(con: Any, key: str) -> tuple[Any, ...] | None:
             "SELECT id, text, due, done, created FROM todos WHERE id=?",
             (int(key),),
         ).fetchone()
+    escaped = key.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     return con.execute(
         "SELECT id, text, due, done, created FROM todos "
-        "WHERE done=0 AND text LIKE ? ORDER BY id DESC LIMIT 1",
-        (f"%{key}%",),
+        "WHERE text LIKE ? ESCAPE '\\' ORDER BY id DESC LIMIT 1",
+        (f"%{escaped}%",),
     ).fetchone()
 
 
+def _todo_key(id_or_text: Any) -> str:
+    return str(id_or_text or "").strip()[:200]
+
+
 def todo_complete(id_or_text: str) -> dict[str, Any] | None:
-    key = str(id_or_text or "").strip()
+    key = _todo_key(id_or_text)
     if not key:
         return None
     with _lock, db() as con:
@@ -566,7 +571,7 @@ def todo_complete(id_or_text: str) -> dict[str, Any] | None:
 
 
 def todo_delete(id_or_text: str) -> dict[str, Any] | None:
-    key = str(id_or_text or "").strip()
+    key = _todo_key(id_or_text)
     if not key:
         return None
     with _lock, db() as con:
@@ -2468,8 +2473,7 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
 
     if name == "add_todo":
         if not _asked(
-            said,
-            r"\b(to-?do|task|list|note (this|that) down|remind me to|put .* on)\b",
+            said, r"\b(to-?do|task|list|note (this|that) down|remind me to)\b"
         ):
             return "Only add to-dos when the user asks."
         try:
@@ -2489,7 +2493,7 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             return "Only complete to-dos when the user asks."
         item = todo_complete(str(args.get("id_or_text", "")))
         if item is None:
-            return "No matching open to-do."
+            return "No matching to-do."
         return f"Marked done: {item['text']}"
 
     if name == "delete_todo":
@@ -2530,6 +2534,7 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             "email": lambda: ultron_brain.check_email(3),
             "calendar": lambda: calendar_events("today"),
             "calls": lambda: _recent_calls(5),
+            "todos": lambda: todo_list(),
             "news": lambda: [
                 {"title": n.get("title"), "source": n.get("source")}
                 for n in __import__("ddgs")
@@ -2551,7 +2556,6 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             for r in run("list_reminders", {}, "")["reminders"]
             if r["when"].endswith("today")
         ]
-        brief["todos"] = todo_list()
         return _untrusted("weather, inbox, calendar, calls, news and to-dos", brief)
 
     if name == "read_screen":
