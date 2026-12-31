@@ -155,7 +155,16 @@ def _ultron_ask(system: str, turns: list, decls: list | None) -> dict:
         r.raise_for_status()
         msg = r.json()["choices"][0]["message"]
     except Exception:
-        msg = ultron_brain._local(messages, max_tokens=1200, tools=False)
+        # Ollama (OpenAI-compatible endpoint) with the task's own tools.
+        try:
+            local = dict(body)
+            local["model"] = ultron_brain._local_model_name()
+            r = httpx.post(f"{ultron_brain.LOCAL_URL}/v1/chat/completions",
+                           json=local, timeout=180)
+            r.raise_for_status()
+            msg = r.json()["choices"][0]["message"]
+        except Exception:
+            msg = ultron_brain._local(messages, max_tokens=1200, tools=False)
     text = str((msg or {}).get("content") or "").strip()
     calls = []
     for i, tc in enumerate((msg or {}).get("tool_calls") or []):

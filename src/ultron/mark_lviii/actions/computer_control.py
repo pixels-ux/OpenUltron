@@ -1,4 +1,5 @@
 #computer_control.py
+import base64
 import io
 import json
 import platform
@@ -461,21 +462,12 @@ def _close_app(app_name: str, confirmed_index: int | None = None) -> str:
 
 
 def _screen_find(description: str) -> tuple[int, int] | None:
-    api_key = _get_api_key()
-    if not api_key:
-        print("[ComputerControl] ⚠️ No API key for screen_find")
-        return None
-
     try:
-        from google import genai
-        from google.genai import types as gtypes
-
         _require_pyautogui()
         w, h  = pyautogui.size()
         img   = pyautogui.screenshot()
         buf   = io.BytesIO()
         img.save(buf, format="PNG")
-        image_bytes = buf.getvalue()
 
         prompt = (
             f"This is a screenshot of a {w}×{h} pixel screen. "
@@ -485,8 +477,10 @@ def _screen_find(description: str) -> tuple[int, int] | None:
         )
 
         from ultron.mark_lviii.core import gemini
+        image_part = {"inline_data": {"mime_type": "image/png",
+                                      "data": base64.b64encode(buf.getvalue()).decode("ascii")}}
         response = gemini.call(
-            [gtypes.Part.from_bytes(data=image_bytes, mime_type="image/png"), prompt],
+            [image_part, prompt],
             tier=gemini.FAST, timeout_ms=20_000,
         )
         if response is None:

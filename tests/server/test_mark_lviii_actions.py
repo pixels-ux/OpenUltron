@@ -68,6 +68,88 @@ def test_gemini_side_call_uses_ultron_chat(monkeypatch):
     assert reply is not None and reply.text == "fallback answer"
 
 
+def test_image_call_uses_ollama_vision(monkeypatch):
+    from ultron.mark_lviii.core import gemini
+
+    seen = {}
+
+    def fake_vision(system, user, images):
+        seen["images"] = images
+        seen["user"] = user
+        return "Red"
+
+    monkeypatch.setattr(gemini, "_ollama_vision_call", fake_vision)
+    reply = gemini._ultron_call([
+        {"inline_data": {"mime_type": "image/png", "data": "YWJj"}},
+        "What color?",
+    ])
+    assert reply is not None and reply.text == "Red"
+    assert seen["images"] == ["YWJj"] and seen["user"] == "What color?"
+
+
+def test_image_call_returns_none_when_vision_fails(monkeypatch):
+    from ultron.mark_lviii.core import gemini
+
+    def fail_vision(system, user, images):
+        raise RuntimeError("no vision")
+
+    monkeypatch.setattr(gemini, "_ollama_vision_call", fail_vision)
+    assert gemini._ultron_call([
+        {"inline_data": {"mime_type": "image/png", "data": "YWJj"}},
+        "What color?",
+    ]) is None
+
+
+def test_audio_call_returns_none_without_local_model(monkeypatch):
+    from ultron.mark_lviii.core import gemini
+    from ultron.server import ultron_brain
+
+    monkeypatch.setattr(
+        ultron_brain, "_chat",
+        lambda messages, tools=False: (_ for _ in ()).throw(AssertionError("must not ask text model")),
+    )
+    assert gemini._ultron_call([
+        {"mime_type": "audio/wav", "data": b"RIFF"},
+        "Transcribe this audio",
+    ]) is None
+
+
+def test_task_turn_uses_ollama_tools_when_cloud_fails(monkeypatch):
+    import httpx
+    from ultron.mark_lviii.core.tasks import brain
+
+    calls = []
+
+    class _Resp:
+        def __init__(self, data):
+            self._data = data
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self._data
+
+    def fake_post(url, json=None, timeout=None):
+        calls.append((url, json))
+        if ":20128" in str(url) or "omni" in str(url).lower():
+            raise RuntimeError("cloud down")
+        return _Resp({"choices": [{"message": {
+            "content": "",
+            "tool_calls": [{"id": "c1", "type": "function", "function": {
+                "name": "ping", "arguments": '{"value":"hello"}'}}],
+        }}]})
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    decls = [{"name": "ping", "description": "ping",
+              "parameters": {"type": "OBJECT", "properties": {"value": {"type": "STRING"}}}}]
+    out = brain._ultron_ask("sys", [{"role": "user", "text": "call ping"}], decls)
+    assert out["calls"][0]["name"] == "ping"
+    local = [c for u, c in calls if not str(u).endswith("20128/v1/chat/completions")]
+    assert local and local[-1]["tools"][0]["function"]["name"] == "ping"
+    assert local[-1]["model"]
+
+
 def test_ultron_tool_list_has_no_duplicate_names_and_includes_port():
     from ultron.server import ultron_brain
 

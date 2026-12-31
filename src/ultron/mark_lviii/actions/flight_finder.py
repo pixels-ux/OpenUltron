@@ -148,9 +148,6 @@ def _parse_flights_with_gemini(
     destination: str,
     date:        str,
 ) -> list[dict]:
-    from google import genai as _genai
-    from google.genai import types
-
     prompt  = (
         f"Extract flight options from {origin} to {destination} on {date} "
         f"from this Google Flights page text:\n\n{raw_text[:12000]}\n\n"
@@ -166,15 +163,15 @@ def _parse_flights_with_gemini(
             prompt,
             tier=gemini.SMART,
             timeout_ms=30_000,
-            config=types.GenerateContentConfig(
-                system_instruction=(
-                    "You are a flight data extraction expert. "
-                    "Extract flight information from raw webpage text. "
-                    "Return ONLY valid JSON — no markdown, no explanation."
-                )
-            ),
+            config={"system_instruction": (
+                "You are a flight data extraction expert. "
+                "Extract flight information from raw webpage text. "
+                "Return ONLY valid JSON — no markdown, no explanation."
+            )},
         )
-        text     = re.sub(r"```(?:json)?", "", response.text).strip().rstrip("`").strip()
+        if response is None:
+            return []
+        text     = re.sub(r"```(?:json)?", "", (response.text or "")).strip().rstrip("`").strip()
         flights  = json.loads(text)
         return flights if isinstance(flights, list) else []
     except Exception as e:

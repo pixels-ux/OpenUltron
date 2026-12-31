@@ -534,27 +534,35 @@ def _process_audio(path: Path, action: str, params: dict, speak=None) -> str:
             return f"Info failed: {e}"
 
     if action == "transcribe":
+        result = None
         try:
-            model   = _gemini_client()
-            content = path.read_bytes()
-            mime    = {
-                "mp3": "audio/mp3", "wav": "audio/wav",
-                "ogg": "audio/ogg", "m4a": "audio/mp4",
-                "aac": "audio/aac", "flac": "audio/flac",
-            }.get(path.suffix.lstrip(".").lower(), "audio/mpeg")
-            response = model.generate_content([
-                "Transcribe all speech in this audio file accurately.",
-                {"mime_type": mime, "data": content}
-            ])
-            result = response.text.strip()
-            if params.get("save", True):
-                out = _output_path(path, "transcript", ".txt")
-                out.write_text(result, encoding="utf-8")
-                return f"Transcription saved: {out.name}\n\nPreview: {result[:300]}"
-            return result
-        except Exception as e:
-            return f"Transcription failed: {e}"
-
+            from ultron.speech.faster_whisper import FasterWhisperBackend
+            fmt = path.suffix.lstrip(".").lower() or "wav"
+            backend = FasterWhisperBackend(model_size="base")
+            result = backend.transcribe(path.read_bytes(), format=fmt).text.strip()
+        except Exception as local_err:
+            print(f"[FileProcessor] local Whisper unavailable: {local_err}")
+        if result is None:
+            try:
+                model   = _gemini_client()
+                content = path.read_bytes()
+                mime    = {
+                    "mp3": "audio/mp3", "wav": "audio/wav",
+                    "ogg": "audio/ogg", "m4a": "audio/mp4",
+                    "aac": "audio/aac", "flac": "audio/flac",
+                }.get(path.suffix.lstrip(".").lower(), "audio/mpeg")
+                response = model.generate_content([
+                    "Transcribe all speech in this audio file accurately.",
+                    {"mime_type": mime, "data": content}
+                ])
+                result = response.text.strip()
+            except Exception as e:
+                return f"Transcription failed: {e} (local Whisper is not available, and the active model has no audio input)"
+        if params.get("save", True):
+            out = _output_path(path, "transcript", ".txt")
+            out.write_text(result, encoding="utf-8")
+            return f"Transcription saved: {out.name}\n\nPreview: {result[:300]}"
+        return result
     if action == "convert":
         fmt = params.get("format", "mp3").lstrip(".")
         try:

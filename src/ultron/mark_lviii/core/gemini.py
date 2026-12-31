@@ -493,7 +493,7 @@ def _carries_recording(contents) -> bool:
         if blob is not None:
             mime = getattr(blob, "mime_type", None)
         elif isinstance(item, dict):
-            inline = item.get("inline_data") or item.get("inlineData")
+            inline = item.get("inline_data") or item.get("inlineData") or item
             if isinstance(inline, dict):
                 mime = inline.get("mime_type") or inline.get("mimeType")
         if isinstance(mime, str) and mime.startswith(("audio/", "video/")):
@@ -712,39 +712,94 @@ def _provider_call(model: str, contents, config, timeout_ms: int):
 
 
 
-def _plain_contents(contents, config=None) -> tuple[str, str]:
-    """Turn Mark-LVIII contents/config into (system, user text) for Ultron."""
-    system = ""
-    if isinstance(config, dict):
-        system = str(config.get("system_instruction") or "")
-    parts = []
-    if isinstance(contents, str):
-        parts.append(contents)
-    elif isinstance(contents, (list, tuple)):
-        for item in contents:
-            if isinstance(item, str):
-                parts.append(item)
-            elif isinstance(item, dict):
-                c = item.get("content")
-                if isinstance(c, str):
-                    parts.append(c)
+def _plain_contents(contents, config=None) -> tuple[str, str, list[str]]:
+    """Turn Mark-LVIII contents/config into (system, user text, image base64s)."""
+    import base64
+    import io
+
+    system = str(config.get("system_instruction") or "") if isinstance(config, dict) else ""
+    parts: list[str] = []
+    images: list[str] = []
+
+    def inline_part(item):
+        if isinstance(item, dict):
+            blob = item.get("inline_data")
+            if not isinstance(blob, dict) and item.get("mime_type") and item.get("data") is not None:
+                blob = item
+        else:
+            blob = getattr(item, "inline_data", None)
+        return blob
+
+    def add(item) -> None:
+        if isinstance(item, str):
+            parts.append(item)
+            return
+        # PIL Image (file_processor passes [prompt, PIL.Image]).
+        if hasattr(item, "save") and hasattr(item, "mode") and hasattr(item, "size"):
+            try:
+                buf = io.BytesIO()
+                img = item if item.mode in ("RGB", "RGBA") else item.convert("RGB")
+                img.save(buf, format="PNG")
+                images.append(base64.b64encode(buf.getvalue()).decode("ascii"))
+                return
+            except Exception:
+                pass
+        blob = inline_part(item)
+        if blob is not None:
+            mime = str((blob.get("mime_type") if isinstance(blob, dict)
+                        else getattr(blob, "mime_type", "")) or "")
+            data = blob.get("data") if isinstance(blob, dict) else getattr(blob, "data", b"")
+            b64 = data if isinstance(data, str) else base64.b64encode(data or b"").decode("ascii")
+            if mime.startswith("image/") or not mime:
+                images.append(b64)
             else:
-                txt = getattr(item, "text", None)
-                if isinstance(txt, str):
-                    parts.append(txt)
-                else:
-                    parts.append(str(item))
-    else:
-        txt = getattr(contents, "text", None)
-        parts.append(txt if isinstance(txt, str) else str(contents))
-    return system, "\n".join(parts)
+                parts.append(f"[{mime or 'binary'} attachment omitted: local chat has no audio/video input]")
+            return
+        if isinstance(item, dict):
+            for key in ("content", "text", "prompt"):
+                if isinstance(item.get(key), str):
+                    parts.append(item[key])
+                    return
+        txt = getattr(item, "text", None)
+        parts.append(txt if isinstance(txt, str) else str(item))
+
+    for item in (contents if isinstance(contents, (list, tuple)) else [contents]):
+        add(item)
+    return system, "\n".join(parts), images
+
+
+def _ollama_vision_call(system: str, user: str, images: list[str]) -> str:
+    """Read images with the local Ollama vision model (qwen3.5 supports vision)."""
+    import httpx
+    from ultron.server import ultron_brain
+
+    messages = []
+    if system:
+        messages.append({"role": "system", "content": system})
+    messages.append({"role": "user", "content": user, "images": images})
+    body = {"model": ultron_brain._local_model_name(), "messages": messages,
+            "stream": False, "options": {"num_predict": 1200}}
+    r = httpx.post(f"{ultron_brain.LOCAL_URL}/api/chat", json=body, timeout=120)
+    r.raise_for_status()
+    return str((r.json().get("message") or {}).get("content") or "").strip()
 
 
 def _ultron_call(contents, config=None):
-    """Answer a Mark-LVIII side call with Ultron's existing chat model."""
+    """Answer a Mark-LVIII side call with Ultron's chat model or local Ollama."""
     try:
         from ultron.server import ultron_brain
-        system, user = _plain_contents(contents, config)
+        if _carries_recording(contents):
+            print("[Gemini] local chat cannot read audio/video")
+            return None
+        system, user, images = _plain_contents(contents, config)
+        if images:
+            try:
+                answer = _ollama_vision_call(system, user, images)
+                if answer:
+                    return _Reply(answer)
+            except Exception as e:
+                print(f"[Gemini] Ollama vision failed: {type(e).__name__}: {e}")
+            return None
         messages = []
         if system:
             messages.append({"role": "system", "content": system})
@@ -755,7 +810,6 @@ def _ultron_call(contents, config=None):
     except Exception as e:
         print(f"[Gemini] Ultron fallback failed: {type(e).__name__}: {e}")
         return None
-
 
 def call(contents, tier: str = FAST, config=None,
          timeout_ms: int = DEFAULT_TIMEOUT_MS, key: str = "",

@@ -461,9 +461,6 @@ def _screen_debug_action(description, file_path, player, speak=None) -> str:
             print(f"[Code] ⚠️ Could not read file: {err}")
 
     try:
-        from google.genai import types
-
-        image_bytes  = screenshot_path.read_bytes()
         image_base64 = _image_to_base64(screenshot_path)
 
         user_question = description or "What error or problem do you see on the screen? How can it be fixed?"
@@ -485,13 +482,13 @@ Please:
 Be specific and actionable. If you see an error message, quote it exactly."""
 
         contents = [
-            types.Part.from_bytes(data=image_bytes, mime_type="image/png"),
+            {"inline_data": {"mime_type": "image/png", "data": image_base64}},
             analysis_prompt,
         ]
 
         response = gemini.call(contents, tier=gemini.SMART, timeout_ms=45_000)
         if response is None:
-            return "Sir, I couldn't reach Gemini to analyse that screenshot."
+            return "Sir, I couldn't reach a model to analyse that screenshot."
 
         analysis = (response.text or "").strip()
         print(f"[Code] ✅ Screen analysis complete")
