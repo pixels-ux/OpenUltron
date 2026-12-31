@@ -317,7 +317,10 @@ def _app_volume(app: str, value) -> str:
     if not app:
         return outcome.ask("window_control", "which app's sound")
     from . import appidentity
-    from pycaw.pycaw import AudioUtilities
+    try:
+        from pycaw.pycaw import AudioUtilities
+    except ImportError:
+        return outcome.failed("window_control", "per-app volume on Windows needs the optional pycaw package", app=app)
     pids = {m.pid for m in appidentity.running(app) if not m.is_self}
     want = appidentity.fold(app)
     sessions = [s for s in AudioUtilities.GetAllSessions()

@@ -58,7 +58,7 @@ def taskbar_windows() -> list[dict]:
                 except Exception:
                     name = product = ""
                 out.append({"hwnd": int(hwnd), "pid": pid, "process": name, "title": title,
-                            "product": "", "minimized": bool(user32.IsIconic(hwnd))})
+                            "product": name, "minimized": bool(user32.IsIconic(hwnd))})
             except Exception:
                 continue
     except Exception:
